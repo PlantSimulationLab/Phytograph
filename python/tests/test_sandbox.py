@@ -103,3 +103,26 @@ def test_run_tree_qsm_inside_the_sandbox(confined):
     assert rec["status"] == "ok"
     assert rec["engine"]["key"] and rec["engine"]["libhelios_sha256"]
     assert (out / "qsm_treeqsm.csv").read_text().startswith("ID,parentID,branchID")
+
+
+def test_run_with_steps_and_exports_inside_the_sandbox(confined):
+    """The steps file is read, and every .npz is written, from inside the
+    confinement: the steps file sits in the writable folder, the exports in --out."""
+    import numpy as np
+    prof, env, work, out = confined
+    steps = work / "steps.json"
+    steps.write_text(json.dumps([{"op": "translate", "dx": 500000.0, "dy": 0.0, "dz": 0.0},
+                                 {"op": "crop", "min": [499000, -50, -50],
+                                  "max": [501000, 50, 50]}]))
+    argv = [sys.executable, "-m", "phytograph", "run", "tree_qsm", "--in", str(TREE),
+            "--out", str(out), "--work", str(work), "--threads", "2",
+            "--steps", str(steps), "--export-prepared",
+            "--param", "remove_ground=false", "--param", "wood_method=null",
+            "--param", "max_points=2000"]
+    proc = sandboxed(prof, argv, env)
+    assert proc.returncode == 0, proc.stderr[-4000:]
+    rec = json.loads((out / "record.json").read_text())
+    assert [s["op"] for s in rec["steps"][:2]] == ["steps.translate", "steps.crop"]
+    assert {"prepared.npz", "fitted.npz", "qsm_treeqsm.csv"} <= set(rec["outputs"])
+    with np.load(out / "fitted.npz") as z:
+        assert z["xyz"].shape == (2000, 3) and z["xyz"][:, 0].min() > 499000

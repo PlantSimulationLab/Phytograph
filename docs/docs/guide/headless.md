@@ -12,19 +12,29 @@ python -m phytograph run tree_qsm \
     --threads 2 --param fork_symmetry=0.85
 ```
 
-It writes `results/qsm_treeqsm.csv`, `results/qsm.json` and `results/record.json`.
+It writes `results/qsm_treeqsm.csv`, `results/qsm.json`, `results/fitted.npz`
+(the exact points the QSM was fitted to) and `results/record.json`.
 The exit status says how it went:
 
 | Status | Meaning |
 |---|---|
 | 0 | Success. |
-| 1 | Anything else; the record has `status: "error"` and the message. |
-| 2 | Bad usage: an unknown recipe, a misspelled `--param`, a missing input file. |
+| 1 | Anything else, including a step of `--steps` that failed while running; the record has `status: "error"` and the message. |
+| 2 | Bad usage: an unknown recipe, a misspelled `--param`, a missing input file, or a bad step (an unknown op or keyword, a column the cloud does not have). No record is written. |
 | 3 | The recipe's check failed (`RecipeError`). The record is still written, with `status: "failed"`. |
 | 4 | No engine is installed (see [Install it first](#install-it-first)). |
 
-Recipes `run` supports: `tree_qsm` (writes the TreeQSM-layout CSV and the QSM as
-JSON) and `plot_inventory` (writes `inventory.csv`).
+The recipes `run` supports, and what each writes into `--out` besides the record:
+
+| Recipe | Writes |
+|---|---|
+| `tree_qsm` | `qsm_treeqsm.csv` (see [The QSM file](#the-qsm-file)), `qsm.json` (cylinders, shoots, metrics), `fitted.npz` |
+| `tree_qsms` | One `tree_<id>_treeqsm.csv` and one `tree_<id>_fitted.npz` per tree, and `qsms.json`, an index of both with each tree's metrics and the trees that failed |
+| `plot_trees` | `trees.npz`: the whole cloud with `tree_instance`, `ground_class` and `height_above_ground` |
+| `plot_inventory` | `inventory.csv` |
+
+`run --help` prints the same table; it comes from `SUPPORTED` in
+`backend-api/oneshot.py`, the one place that says what `run` can do.
 
 ## How it works
 
@@ -49,16 +59,112 @@ That has three consequences:
 
 | Option | Meaning |
 |---|---|
-| `RECIPE` | `tree_qsm` or `plot_inventory`. |
+| `RECIPE` | `tree_qsm`, `tree_qsms`, `plot_trees` or `plot_inventory`. |
 | `--in FILE` | The point cloud. Any format the app imports. |
 | `--out DIR` | Where the outputs go. |
+| `--steps FILE.json` | Edits applied to the opened cloud before the recipe (see [Preparing the cloud](#preparing-the-cloud-steps)). |
+| `--export-prepared` | Also write `prepared.npz`, the cloud after the steps, as the recipe received it. |
 | `--work DIR` | Writable folder for everything else the engine writes (see [Paths](#paths)). |
 | `--record PATH` | Where the record goes (default `OUT/record.json`). |
-| `--param K=V` | A recipe keyword. `V` is parsed as JSON, else taken as a string (`--param wood_method=null`). An unknown keyword exits 2. |
+| `--param K=V` | A recipe keyword. `V` is parsed as JSON, else taken as a string (`--param wood_method=null`). An unknown keyword exits 2, and so does one `run` sets itself (`points_path`, `points_dir`). |
 | `--import K=V` | An import option for the file, as `pg.Backend.open` takes it (`--import source_units=mm`). |
 | `--threads N` | Cap on every thread pool (see [Threads](#threads)). |
 | `--ml-device cpu\|auto` | ML segmentation device. The default is `cpu`, because GPU kernels can change the last digits. |
 | `--engine PATH`, `--source` | Which engine, as for `pg.Backend(executable=..., source=...)`. |
+
+## Preparing the cloud (`--steps`)
+
+`--steps FILE.json` is a JSON list of edits applied, in order, to the cloud
+after it is opened and before the recipe runs. Each step is an object with an
+`op` and that op's keywords, which are the keywords of the `Cloud` method of the
+same name (`help(pg.Cloud.segment_wood)` lists them):
+
+```json
+[
+  {"op": "translate", "dx": -500000.0, "dy": -4200000.0, "dz": 0.0},
+  {"op": "crop", "min": [-15, -15, -2], "max": [15, 15, 40]},
+  {"op": "select", "where": {"Scalar_field_3": [1]}}
+]
+```
+
+| Op | Does | Keywords |
+|---|---|---|
+| `transform` | Applies a 4x4 affine, world coordinates. | `matrix` (4x4, or 16 row-major numbers) |
+| `translate` | Moves the cloud. | `dx`, `dy`, `dz` (meters) |
+| `crop` | Keeps the points inside a box. | `min`, `max` (`[x, y, z]`), `invert` |
+| `filter` | Keeps the points passing a box AND every `where` condition. | `box`, `where`, `invert` |
+| `select` | Keeps the points whose column takes one of the given values. | `where` only |
+| `denoise` | Flags outliers in `noise_class`; it deletes nothing. | as `Cloud.denoise` |
+| `segment_ground` | Adds `ground_class`. | as `Cloud.segment_ground` |
+| `segment_wood` | Adds `wood_class`. | as `Cloud.segment_wood` |
+| `segment_trees` | Adds `tree_instance`. | as `Cloud.segment_trees` (`seeds` as a list of `[x, y, z]`) |
+| `compute_normals` | Adds `nx`, `ny`, `nz`, `curvature`, `verticality`. | as `Cloud.compute_normals` |
+
+Any other op is refused with exit 2 before the engine loads. Every step's
+keywords are bound against the real method before the cloud is opened, so an
+unknown keyword, a missing one, or one the chosen `method` does not use also
+exits 2, as `--param` does.
+
+**`where`.** A list (or a single number) is a set of class values, matched
+after rounding, so it works on a label column stored as floats. An object
+`{"min": lo, "max": hi}` is an inclusive range, and either end may be left
+out; only `filter` takes ranges. A list is never read as a range. `intensity`
+is 0-1 and takes only a range. A `where` naming a column the cloud does not
+have exits 2 and lists the columns it does have, and a `select` whose values no
+point carries exits 2 and lists the values present.
+
+**Column names.** A column keeps the name the importer gives it, which is the
+name `prepared.npz` and `Cloud.columns` show. An ASCII file's header name is
+cleaned to letters, digits and underscores: `Scalar field #3` becomes
+`Scalar_field_3`, `Reflectance[dB]` becomes `Reflectance_dB`. A column with no
+header name is `col_<N>`, N counted from 1 (the fourth column is `col_4`). A
+header whose names contain spaces must be comma-separated, or the names are
+split at the spaces and the file is refused. When unsure, run once with
+`--export-prepared` and read the names from `prepared.npz`.
+
+**Order.** `denoise` only flags; follow it with
+`{"op": "select", "where": {"noise_class": [1]}}` to delete the noise.
+`segment_trees` expects `ground_class` (run `segment_ground` first) and, for
+stem seeds, `height_above_ground`, which only the recipes add; a plot is
+usually better left to `plot_trees` or `tree_qsms`, which do the whole order.
+A cloud that already carries a wood label can be reduced to wood with
+`select` and run with `--param wood_method=null`.
+
+**In the record.** Each step is in the record's `steps` as `steps.<op>`, with
+the keywords it was given and a summary ending in `points` (the count after
+it), before the recipe's own steps. `input.prepared_points` and
+`input.prepared_columns` describe the cloud the recipe received, and
+`steps_file` holds the file's path and sha256. A step that fails while running
+is recorded with its error, and `run` exits 1.
+
+## The points a result was built from
+
+Every point file `run` writes is an uncompressed `.npz` that `numpy.load`
+reads, so a harness never parses a point-cloud format:
+
+| Array | Meaning |
+|---|---|
+| `xyz` | (n, 3) float64, world coordinates in meters (the import's shift is added back). |
+| `colors` | (n, 3) 0-1, when the cloud has colors. |
+| `intensity` | (n,) 0-1, when present. |
+| one per column | (n,) under the column's name, in the type the source declared (else int32 for whole numbers). |
+
+Row i of every array is the same point. Sky/miss points are left out, as they
+are from every tool. The same points always give the same bytes.
+
+- `prepared.npz` (`--export-prepared`): the cloud after the steps, exactly as
+  the recipe received it.
+- `fitted.npz` (`tree_qsm`) and `tree_<id>_fitted.npz` (`tree_qsms`): the exact
+  points passed to the QSM, after ground removal, wood extraction and thinning.
+  Its row count is the `points_used` the QSM reports (in the record's `qsm`
+  step), which is `max_points` whenever the tree was thinned. It is written
+  just before the fit, so a run whose QSM check fails still has it.
+- `trees.npz` (`plot_trees`): the whole cloud with the columns the recipe added.
+
+In a script the same files come from `cloud.to_npz(path)`, and from
+`recipes.tree_qsm(cloud, points_path=...)` and
+`recipes.tree_qsms(cloud, points_dir=...)`. Every file `run` wrote is listed in
+the record's `outputs` with its sha256, a failed run's included.
 
 ## Install it first
 
@@ -179,7 +285,8 @@ integer is an error, not "use every core".
 ## Reproducibility
 
 The same input, parameters and seed on the same engine build (`key`) and the
-same `--threads` give byte-identical outputs. The record's `outputs` holds
+same `--threads` (and the same steps file) give byte-identical outputs,
+`.npz` files included. The record's `outputs` holds
 their sha256, so a harness can compare runs without opening the files. The
 `tree_qsm` path has no unseeded randomness:
 

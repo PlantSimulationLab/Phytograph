@@ -10,8 +10,13 @@ script. The package is a thin client: `pg.Backend()` starts a private engine pro
 it over loopback HTTP. The engine is a ~400 MB download, fetched once per version and cached; set
 `PHYTOGRAPH_BACKEND_CACHE` to put that cache somewhere specific, or run
 `python -m phytograph download` ahead of time. This skill matches the package version it ships in.
-With no network or inside a sandbox, run one recipe with no server at all:
-`python -m phytograph run tree_qsm --in F --out D --work W` (docs: guide/headless).
+
+**Two ways in; pick by where the code runs.** In an ordinary script or notebook, use
+`pg.Backend()` as below. Inside a confined harness (no network, not even loopback; writes only
+to named folders; nothing may keep running), use
+`python -m phytograph run RECIPE --in F --out D --work W` instead: one recipe in one process,
+no server, optional `--steps` to prepare the cloud, and `.npz` files of the exact points used.
+Read [references/headless-run.md](references/headless-run.md) before using it.
 
 ```python
 import phytograph as pg
@@ -114,6 +119,8 @@ move. Read the one for the tool you ran before reporting its numbers.
 - [references/lad.md](references/lad.md): leaf area density inputs and its traps.
 - [references/not-in-the-api.md](references/not-in-the-api.md): what only the app does, and the
   workarounds.
+- [references/headless-run.md](references/headless-run.md): `python -m phytograph run` in a
+  sandbox: steps file, `.npz` exports, exit codes, advisories.
 
 ## When something here is wrong
 
