@@ -64,6 +64,23 @@ def _write_rows(path: PathLike, rows: Iterable[Dict[str, Any]]) -> Path:
     return p
 
 
+def write_npz(path: PathLike, arrays: Dict[str, np.ndarray]) -> Path:
+    """Write ``arrays`` as an uncompressed ``.npz`` that ``numpy.load`` reads,
+    byte-identical for identical arrays: members in the given order, a fixed
+    zip timestamp, no pickles (``numpy.savez`` stamps nothing either on
+    today's numpy, but it is not promised). Each member is ``<name>.npy``."""
+    import zipfile
+    p = Path(path).expanduser()
+    with zipfile.ZipFile(p, "w", compression=zipfile.ZIP_STORED) as z:
+        for name, arr in arrays.items():
+            info = zipfile.ZipInfo(f"{name}.npy", date_time=(1980, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_STORED
+            info.external_attr = 0o644 << 16
+            with z.open(info, "w", force_zip64=True) as f:
+                np.lib.format.write_array(f, np.ascontiguousarray(arr), allow_pickle=False)
+    return p
+
+
 # --------------------------------------------------------------------------
 @dataclass
 class Mesh:

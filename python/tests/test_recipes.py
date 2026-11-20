@@ -126,3 +126,64 @@ def test_tree_qsm_spells_out_cloud_qsm_keywords_with_the_same_defaults():
     assert {k: tq[k].default for k in qsm} == qsm
     with pytest.raises(TypeError):
         recipes.tree_qsm(None, fork_symetry=0.9)
+
+
+TREE = E2E_FIXTURES / "noisy-tree.xyz"
+
+
+def test_tree_qsm_writes_exactly_the_points_it_fitted_with_their_columns(backend, tmp_path):
+    """`points_path` is the cloud handed to Cloud.qsm: thinned to max_points,
+    every column carried through the thinning, in world coordinates."""
+    with backend.open(TREE) as src:
+        pts = src.positions
+    label = (pts[:, 2] > np.median(pts[:, 2])).astype(np.int32) + 1
+    shift = np.array([612000.0, 4270000.0, 85.0])           # a georeferenced frame
+    with backend.from_numpy(pts + shift, columns={"label": label}) as tree:
+        q, rec = recipes.tree_qsm(tree, remove_ground=False, wood_method=None,
+                                  max_points=2000, points_path=tmp_path / "fitted.npz")
+    with np.load(tmp_path / "fitted.npz") as z:
+        assert z["xyz"].shape == (2000, 3) and z["xyz"].dtype == np.float64
+        assert set(z["label"]) <= {1, 2} and len(z["label"]) == 2000
+        fitted = z["xyz"]
+    qsm_step = next(s for s in rec.steps if s.op == "qsm")
+    assert qsm_step.summary["points_used"] == 2000
+    export = next(s for s in rec.steps if s.op == "export_points")
+    assert export.summary["points"] == 2000
+    assert [s.op for s in rec.steps][-3:] == ["thin", "export_points", "qsm"]
+    # Every fitted point is an input point (thinning picks, it never moves).
+    src_rows = {tuple(r) for r in np.round(pts + shift, 4)}
+    assert all(tuple(r) in src_rows for r in np.round(fitted, 4))
+    # The cylinders are in the same frame as the points.
+    ends = np.array([c["start"] for c in q.cylinders], dtype=float)
+    assert np.all(ends >= fitted.min(0) - 0.5) and np.all(ends <= fitted.max(0) + 0.5)
+
+
+def test_to_npz_is_byte_identical_for_the_same_points(backend, tmp_path):
+    with backend.open(TREE) as c:
+        a, b = c.to_npz(tmp_path / "a.npz"), c.to_npz(tmp_path / "b.npz")
+        assert a.read_bytes() == b.read_bytes()
+        with np.load(a) as z:
+            assert list(z.files)[0] == "xyz"
+            assert np.array_equal(z["xyz"], c.positions)
+
+
+def test_tree_qsms_fits_every_stem_and_writes_each_trees_points(backend, tmp_path):
+    with backend.open(FOREST) as c:
+        qsms, rec = recipes.tree_qsms(c, wood_method=None, max_points=3000,
+                                      points_dir=tmp_path)
+    assert len(qsms) == 3
+    heights = sorted(q.metrics["tree_height_m"] for q in qsms.values())
+    assert heights == pytest.approx(sorted(h for *_, h in STEMS), abs=0.75)
+    for tid, q in qsms.items():
+        assert q.tree_id == tid
+        with np.load(tmp_path / recipes.TREE_POINTS_NAME.format(tree_id=tid)) as z:
+            used = next(s for s in rec.steps if s.op == f"tree_{tid}.qsm").summary["points_used"]
+            assert len(z["xyz"]) == used == min(3000, len(z["xyz"]))
+            assert set(np.unique(z["tree_instance"])) == {tid}
+    assert rec.steps[-1].op == "tree_qsms" and rec.steps[-1].summary["failed"] == {}
+
+
+def test_tree_qsms_refuses_a_tree_id_that_is_not_there(backend):
+    with backend.open(FOREST) as c:
+        with pytest.raises(recipes.RecipeError, match="not in tree_instance"):
+            recipes.tree_qsms(c, tree_ids=[99], wood_method=None)

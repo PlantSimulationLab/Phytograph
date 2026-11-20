@@ -928,6 +928,27 @@ class Cloud:
             raise PhytographError(f"export failed: {res.get('error')}", detail=res)
         return res  # type: ignore[return-value]
 
+    def to_npz(self, path: PathLike) -> Path:
+        """Write the live points as an ``.npz`` a harness reads with numpy
+        alone, never parsing a point-cloud format:
+
+        * ``xyz``: (N, 3) float64 world coordinates, meters;
+        * ``colors`` (N, 3, 0-1) and ``intensity`` (N, 0-1) when present;
+        * one (N,) array per scalar column, under the name :attr:`columns`
+          lists (``ground_class``, ``tree_instance``, a file's own
+          ``Scalar_field_3`` ...), in the type :meth:`to_numpy` gives.
+
+        Row i of every array is the same point. Sky/miss points are left out,
+        as from every tool. The same points always give the same bytes."""
+        from .results import write_npz
+        arrays = self.to_numpy()
+        pts = arrays.pop("positions")
+        if "xyz" in arrays:
+            raise ValueError("this cloud has a column named 'xyz', which the .npz "
+                             "reserves for the coordinates")
+        return write_npz(path, {"xyz": np.asarray(pts, dtype=np.float64),
+                                **{k: arrays[k] for k in sorted(arrays)}})
+
     # -- lifetime ----------------------------------------------------------
     def close(self) -> None:
         """Free the session's memory in the backend."""

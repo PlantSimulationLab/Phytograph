@@ -221,7 +221,8 @@ with pg.Backend() as be, be.open("plot.laz") as plot:
 | `ground_and_heights(cloud)` | Adds `ground_class` and `height_above_ground`, and returns the DTM. |
 | `plot_trees(cloud)` | Adds `tree_instance`, seeded from the stems at breast height. |
 | `plot_inventory(cloud)` | Measures DBH, height and crown for every tree. |
-| `tree_qsm(tree)` | Builds a QSM of one tree: ground off, wood kept, thinned to 60 000 points. |
+| `tree_qsm(tree)` | Builds a QSM of one tree: ground off, wood kept, thinned to 60 000 points. `points_path=` also writes the points it was fitted to. |
+| `tree_qsms(plot)` | Builds a QSM of every tree in a plot, one tree at a time, the same way. A tree that fails is left out and named in an advisory. |
 | `register_pair(moving, target)` | Global search, then ICP. Refuses a poor fit and puts `moving` back. |
 | `herbaceous_organs(plant)` | Adds organ and leaflet labels on one herbaceous plant. |
 

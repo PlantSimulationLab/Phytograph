@@ -43,6 +43,7 @@ would show as toasts, and the API shows them nowhere else.
 | `plot_trees(cloud)` | `tree_instance` in a plot | Stem seeds from breast height, then TreeIso. |
 | `plot_inventory(cloud)` | DBH, height, crown per tree | Counts the per-tree flags. |
 | `tree_qsm(cloud)` | QSM of ONE tree | Ground off, ML wood, thinned to 60 000, then the QSM. |
+| `tree_qsms(cloud)` | a QSM per tree in a plot | `tree_qsm`'s steps on each `tree_instance`. |
 | `register_pair(moving, target)` | align two scans | Global, then ICP. Judged by RMSE against size. |
 | `herbaceous_organs(cloud)` | `plant_organ`, `leaflet_id` | One dicot plant, at about 3 mm spacing or finer. |
 
