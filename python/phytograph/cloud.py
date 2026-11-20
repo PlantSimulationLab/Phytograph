@@ -936,7 +936,8 @@ class Cloud:
         * ``colors`` (N, 3, 0-1) and ``intensity`` (N, 0-1) when present;
         * one (N,) array per scalar column, under the name :attr:`columns`
           lists (``ground_class``, ``tree_instance``, a file's own
-          ``Scalar_field_3`` ...), in the type :meth:`to_numpy` gives.
+          ``Scalar_field_3`` ...), in the type :meth:`to_numpy` gives (an
+          ASCII file's extra columns are float32, labels included).
 
         Row i of every array is the same point. Sky/miss points are left out,
         as from every tool. The same points always give the same bytes."""

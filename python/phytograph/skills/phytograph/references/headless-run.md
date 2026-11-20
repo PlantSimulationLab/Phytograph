@@ -63,7 +63,9 @@ A JSON list of `{"op": NAME, ...keywords}` applied in order. The keywords are th
 `prepared.npz` (`--export-prepared`: the cloud the recipe received), `fitted.npz` /
 `tree_<id>_fitted.npz` (the exact points given to the QSM, after ground removal, wood
 extraction and thinning) and `trees.npz` all hold `xyz` ((n, 3) float64, world meters) and one
-(n,) array per column (`colors` and `intensity` 0-1 when present). Read them with `numpy.load`.
+(n,) array per column (`colors` and `intensity` 0-1 when present; `colors` may be a uniform
+default for a file with none). An ASCII file's extra columns, labels included, come back as
+float32: round before comparing labels. Read them with `numpy.load`.
 A fitted file's row count is the `points_used` in the record's `qsm` step. Its file is written
 before the fit, so it survives a failed QSM check. In a script: `cloud.to_npz(path)`, and the
 `points_path` / `points_dir` keywords of `recipes.tree_qsm` / `recipes.tree_qsms`.

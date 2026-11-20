@@ -452,10 +452,11 @@ def tree_qsms(cloud: "Cloud", *, tree_ids: Optional[Iterable[int]] = None,
     advisory and its reason in the last step's ``failed``; the recipe fails
     only when every tree does. ``tree_ids`` limits the trees (each must
     exist). The QSM keywords are :meth:`Cloud.qsm`'s."""
+    tree_ids = None if tree_ids is None else [int(t) for t in tree_ids]   # read once
     qsm_params = {"twig_radius_mm": twig_radius_mm, "w_growthlength": w_growthlength,
                   "w_area": w_area, "w_colinear": w_colinear,
                   "axis_termination": axis_termination, "fork_symmetry": fork_symmetry}
-    params: Dict[str, Any] = {"tree_ids": None if tree_ids is None else [int(t) for t in tree_ids],
+    params: Dict[str, Any] = {"tree_ids": tree_ids,
                               "wood_method": wood_method, "max_points": max_points,
                               "seed": seed, **qsm_params}
     if points_dir is not None:

@@ -128,11 +128,13 @@ def test_an_unsupported_recipe_is_a_usage_error(tmp_path):
 
 
 def test_a_failed_check_exits_3_and_still_writes_the_record(tmp_path):
-    proc = tree_qsm(tmp_path, "--param", "max_points=12")
+    steps = _steps(tmp_path, [{"op": "translate", "dx": 1.0, "dy": 0.0, "dz": 0.0}])
+    proc = tree_qsm(tmp_path, "--param", "max_points=12", "--steps", str(steps))
     assert proc.returncode == 3, proc.stderr[-2000:]
     rec = json.loads((tmp_path / "out" / "record.json").read_text())
     assert rec["status"] == "failed" and rec["error"]
     assert rec["engine"]["key"]
+    assert rec["steps"][0]["op"] == "steps.translate"      # first in a failed record too
     # The points the refused QSM was given are kept, and listed.
     with np.load(tmp_path / "out" / "fitted.npz") as z:
         assert z["xyz"].shape == (12, 3)
@@ -343,6 +345,19 @@ def test_selecting_a_column_the_cloud_lacks_exits_2_listing_its_columns(tmp_path
                "--work", str(tmp_path / "work"), *BARE, "--steps", str(steps))
     assert proc.returncode == 2, proc.stderr[-2000:]
     assert "Scalar_field_3" in proc.stderr
+
+
+def test_a_step_that_fails_while_running_exits_1_and_records_it(tmp_path):
+    """Valid keywords, a box with no point in it: the step runs, fails, and
+    the record says which step and why."""
+    steps = _steps(tmp_path, [{"op": "crop", "min": [500.0, 500.0, 500.0],
+                               "max": [501.0, 501.0, 501.0]}])
+    proc = tree_qsm(tmp_path, "--steps", str(steps))
+    assert proc.returncode == 1, proc.stderr[-2000:]
+    rec = json.loads((tmp_path / "out" / "record.json").read_text())
+    assert rec["status"] == "error" and "step 0 (crop)" in rec["error"]
+    assert rec["steps"][-1]["op"] == "steps.crop" and rec["steps"][-1]["summary"]["error"]
+    assert not (tmp_path / "out" / "qsm_treeqsm.csv").exists()
 
 
 def test_run_owns_the_points_path(tmp_path):

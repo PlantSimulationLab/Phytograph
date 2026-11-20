@@ -145,9 +145,9 @@ reads, so a harness never parses a point-cloud format:
 | Array | Meaning |
 |---|---|
 | `xyz` | (n, 3) float64, world coordinates in meters (the import's shift is added back). |
-| `colors` | (n, 3) 0-1, when the cloud has colors. |
+| `colors` | (n, 3) 0-1, when the session carries colors. An import with no color columns may still carry a uniform default, so do not read its presence as "the file had colors". |
 | `intensity` | (n,) 0-1, when present. |
-| one per column | (n,) under the column's name, in the type the source declared (else int32 for whole numbers). |
+| one per column | (n,) under the column's name, in the type `Cloud.to_numpy` gives: the declared type for a LAS or PLY column, but **float32** for an ASCII file's extra columns, labels included. Compare class labels after rounding (`np.rint(a).astype(int)`), never by dtype. |
 
 Row i of every array is the same point. Sky/miss points are left out, as they
 are from every tool. The same points always give the same bytes.
