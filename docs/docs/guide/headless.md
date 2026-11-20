@@ -156,6 +156,8 @@ reworded. Newlines in a message are escaped as `\n`. The full list is
 | `python.warning` | Any other Python warning raised while the recipe ran (the category is in the message). |
 
 Deprecation warnings are not recorded, because they describe code, not results.
+That includes a library's own deprecation class that does not derive from
+`DeprecationWarning` (any class whose name ends in `DeprecationWarning`).
 Scripts see all of these as Python warnings as well: the recipes re-raise
 what they record, and `PhytographWarning` subclasses carry `.code`.
 

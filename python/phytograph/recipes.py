@@ -176,7 +176,7 @@ def _warning_advisories(caught) -> List[Dict[str, Any]]:
     for w in caught:
         # Deprecations describe code, not results (and, in one-shot mode, the
         # engine's own run in this process); they are shown but not recorded.
-        if issubclass(w.category, (DeprecationWarning, PendingDeprecationWarning)):
+        if _is_deprecation(w.category):
             continue
         if issubclass(w.category, PhytographWarning):
             a = Advisory(w.category.code, str(w.message))
@@ -185,6 +185,15 @@ def _warning_advisories(caught) -> List[Dict[str, Any]]:
         if a.to_dict() not in out:
             out.append(a.to_dict())
     return out
+
+
+def _is_deprecation(category: type) -> bool:
+    """A deprecation by type or by name: some libraries derive theirs from
+    ``UserWarning`` (``StarletteDeprecationWarning`` in some starlette
+    releases), so the builtin classes alone miss them."""
+    if issubclass(category, (DeprecationWarning, PendingDeprecationWarning)):
+        return True
+    return any(c.__name__.endswith("DeprecationWarning") for c in category.__mro__)
 
 
 def _reemit(caught) -> None:

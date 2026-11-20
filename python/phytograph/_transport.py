@@ -47,7 +47,12 @@ class Transport:
         # one-shot `run` mode, which opens no socket at all).
         self._client = client if client is not None else httpx.Client(
             base_url=base_url, headers=headers, timeout=httpx.Timeout(timeout, connect=10.0))
-        self._post_timeout = httpx.Timeout(None, connect=10.0)
+        # Per-request timeouts belong to a socket. A supplied client keeps its
+        # own: starlette's TestClient has no socket to time out, and warns
+        # (a deprecation) on every request that passes one.
+        self._post_kw: Dict[str, Any] = (
+            {} if client is not None else {"timeout": httpx.Timeout(None, connect=10.0)})
+        self._cancel_kw: Dict[str, Any] = {} if client is not None else {"timeout": 5.0}
         self.base_url = base_url
         self.progress = progress
         self.confirm_costly = confirm_costly
@@ -73,13 +78,13 @@ class Transport:
 
     def post_json(self, path: str, body: Dict[str, Any]) -> Any:
         return self._with_cost_gate(path, body, lambda b: self._check(
-            self._client.post(path, json=b, timeout=self._post_timeout), path).json())
+            self._client.post(path, json=b, **self._post_kw), path).json())
 
     def post_bytes(self, path: str, content: bytes, *, params: Optional[Dict[str, Any]] = None) -> Any:
         """POST a raw binary body (e.g. an .npz archive); JSON response."""
         resp = self._client.post(path, content=content, params=params or None,
                                  headers={"Content-Type": "application/octet-stream"},
-                                 timeout=self._post_timeout)
+                                 **self._post_kw)
         return self._check(resp, path).json()
 
     # -- streaming runs ----------------------------------------------------
@@ -96,7 +101,7 @@ class Transport:
         parser = _frames.StreamParser()
         markers = []
         run_id: Optional[str] = None
-        with self._client.stream("POST", path, json=body, timeout=self._post_timeout) as resp:
+        with self._client.stream("POST", path, json=body, **self._post_kw) as resp:
             if resp.status_code >= 400:
                 resp.read()
                 self._check(resp, path)
@@ -111,7 +116,7 @@ class Transport:
             except KeyboardInterrupt:
                 if run_id:
                     try:
-                        self._client.post(f"/api/cancel/{run_id}", timeout=5.0)
+                        self._client.post(f"/api/cancel/{run_id}", **self._cancel_kw)
                     except httpx.HTTPError:
                         pass
                 raise
