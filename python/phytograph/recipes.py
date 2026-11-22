@@ -518,6 +518,11 @@ def tree_qsms(cloud: "Cloud", *, tree_ids: Optional[Iterable[int]] = None,
         finally:
             if tree is not None:
                 tree.close()
+            # Name the tree in each of its advisories' step ("tree_3.qsm"): two
+            # trees with the same advisory and message would otherwise merge
+            # into one entry that says neither which tree nor how many.
+            sub.advisories = [{**a, "step": f"tree_{tid}.{a['step']}" if a.get("step")
+                               else f"tree_{tid}"} for a in sub.advisories]
             _merge(rec, sub)
     rec.steps.append(Step("tree_qsms", qsm_params, {"trees": len(out), "failed": failed}))
     if not out:

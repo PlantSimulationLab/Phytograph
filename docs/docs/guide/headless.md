@@ -241,7 +241,8 @@ PHYTOGRAPH ADVISORY [qsm.inferred_radius] (qsm): 64% of cylinder radii have surf
 ```
 
 Match on `code`, which never changes for a condition. The message may be
-reworded. Newlines in a message are escaped as `\n`. The full list is
+reworded. In `tree_qsms` each tree's advisories name the tree in `step`
+(`tree_3.qsm`), so the same advisory from two trees is two entries. Newlines in a message are escaped as `\n`. The full list is
 `phytograph.advisories.ADVISORIES`:
 
 | Code | Meaning |

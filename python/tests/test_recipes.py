@@ -224,7 +224,14 @@ def test_tree_qsms_fits_every_stem_and_writes_each_trees_points(backend, tmp_pat
             used = next(s for s in rec.steps if s.op == f"tree_{tid}.qsm").summary["points_used"]
             assert len(z["xyz"]) == used == min(3000, len(z["xyz"]))
             assert set(np.unique(z["tree_instance"])) == {tid}
+        assert _roots(q) == (1, 1)
     assert rec.steps[-1].op == "tree_qsms" and rec.steps[-1].summary["failed"] == {}
+    # Each tree's advisories say which tree: the same advisory from two trees
+    # stays two entries instead of merging into one.
+    qsm_advisories = [a for a in rec.advisories if a["code"].startswith("qsm.")]
+    assert all(a["step"].startswith("tree_") for a in qsm_advisories)
+    per_tree = {(a["code"], a["step"]) for a in qsm_advisories}
+    assert len(per_tree) == len(qsm_advisories)
 
 
 def test_tree_qsms_refuses_a_tree_id_that_is_not_there(backend):
