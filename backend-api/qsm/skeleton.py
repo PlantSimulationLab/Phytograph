@@ -348,6 +348,7 @@ def extract_skeleton(points: np.ndarray, opts: SkeletonOptions | None = None) ->
         _, comp = connected_components(adj, directed=False)
         in_main = comp == np.argmax(np.bincount(comp))
     else:
+        comp = np.zeros(n, dtype=np.int64)
         in_main = np.ones(n, dtype=bool)
     root_mask = in_main & ((z - z[in_main].min()) <= opts.root_height)
     root_idx = np.where(root_mask)[0]
@@ -358,6 +359,9 @@ def extract_skeleton(points: np.ndarray, opts: SkeletonOptions | None = None) ->
     geo = dijkstra(adj, directed=False, indices=root_idx, min_only=True)
     # Unreachable points (occlusion islands): assign them later; for now mark inf.
     reachable = np.isfinite(geo)
+    # They never become nodes, so they are not in the model. Describe them so the
+    # build can say what it left out instead of dropping it silently.
+    fragments = _unreached_fragments(points, comp, reachable)
 
     # Level-set index per reachable point.
     level = np.full(n, -1, dtype=np.int64)
@@ -484,6 +488,11 @@ def extract_skeleton(points: np.ndarray, opts: SkeletonOptions | None = None) ->
             "bin_width": bin_width,
             "n_nodes": K,
             "unreachable_points": int(np.sum(~reachable)),
+            # Each piece the neighbor graph (bridges included) could not connect
+            # to the root set: {"points", "extent_m"}, largest extent first,
+            # at most _MAX_FRAGMENTS_REPORTED of them.
+            "unreached_fragment_count": int(len(fragments)),
+            "unreached_fragments": fragments[:_MAX_FRAGMENTS_REPORTED],
         },
         node_of_point=node_of_point.astype(np.int64, copy=False),
         point_geodesic=geo.astype(np.float64, copy=False),
@@ -493,6 +502,32 @@ def extract_skeleton(points: np.ndarray, opts: SkeletonOptions | None = None) ->
     # fails loudly here rather than corrupting the downstream segment tree.
     assert graph.is_acyclic_single_root(), "skeleton produced a cyclic/multi-root parent tree"
     return graph
+
+
+_MAX_FRAGMENTS_REPORTED = 50
+
+
+def _unreached_fragments(points: np.ndarray, comp: np.ndarray, reachable: np.ndarray) -> list[dict]:
+    """The pieces of the cloud the skeleton cannot reach from the root set: one
+    entry per connected component of the neighbor graph (bridges included) that
+    holds unreachable points, as {"points": n, "extent_m": largest bounding-box
+    side}, sorted by extent then size, largest first (component label breaks
+    ties, so the order is deterministic). Vectorized: a leaf-on cloud can leave
+    hundreds of thousands of single-point islands."""
+    un = np.flatnonzero(~reachable)
+    if un.size == 0:
+        return []
+    lab = comp[un]
+    order = np.argsort(lab, kind="stable")
+    lab = lab[order]
+    P = points[un[order]]
+    starts = np.flatnonzero(np.r_[True, lab[1:] != lab[:-1]])
+    counts = np.diff(np.r_[starts, lab.size])
+    lo = np.minimum.reduceat(P, starts, axis=0)
+    hi = np.maximum.reduceat(P, starts, axis=0)
+    extent = (hi - lo).max(axis=1)
+    rank = np.lexsort((lab[starts], -counts, -extent))
+    return [{"points": int(counts[i]), "extent_m": float(extent[i])} for i in rank]
 
 
 def _merge_colevel_nodes(nodes, level, count, node_of_point, merge_radius):

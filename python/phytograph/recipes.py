@@ -409,13 +409,32 @@ def _fit_one_tree(rec: RecipeRecord, cloud: "Cloud", *, remove_ground: bool,
             raise
         cov = np.array([c.get("surf_cov", np.nan) for c in q.cylinders], dtype=float)
         inferred = float(np.mean(cov < QSM_INFERRED_RADIUS_COVERAGE)) if len(cov) else 0.0
+        # .get: a backend from before the topology report leaves them out.
+        joined = int(q.raw.get("basal_stems_joined") or 0)
+        dropped = int(q.raw.get("fragments_dropped") or 0)
         rec._step("qsm", qsm_params, {"cylinders": len(q), "inferred_radius_fraction": inferred,
                                       "points_used": q.raw.get("points_used"),
                                       "tree_height_m": q.metrics.get("tree_height_m"),
-                                      "trunk_diameter_mm": q.metrics.get("trunk_diameter_mm")})
+                                      "trunk_diameter_mm": q.metrics.get("trunk_diameter_mm"),
+                                      "basal_stems_joined": joined,
+                                      "fragments_dropped": dropped})
         if len(q) == 0:
             raise rec._fail("no cylinder was fitted: the crown is disconnected from the base "
                             "(over-cropped trunk, over-thinned, or a single view).")
+        if joined:
+            rec._advise("qsm.basal_stems_joined",
+                        f"the tree divides at its base: {joined} stem(s) besides the trunk "
+                        "separate within the first level set above the lowest points and "
+                        "are order-1 shoots attached to the trunk's base cylinder (the "
+                        "QSM's one root); check the base for ground or a neighbor", "qsm")
+        if dropped:
+            pts_dropped = int(q.raw.get("fragment_points_dropped") or 0)
+            largest = float(q.raw.get("largest_fragment_m") or 0.0)
+            rec._advise("qsm.fragments_dropped",
+                        f"{dropped} piece(s) of the cloud ({pts_dropped} points, the largest "
+                        f"{largest:.2f} m across) could not be connected to the tree's base "
+                        "and are not in the QSM: a gap wider than the bridge distance "
+                        "(occlusion or over-thinning), or not part of this tree", "qsm")
         if inferred > 0.5:
             rec._advise("qsm.inferred_radius",
                         f"{inferred:.0%} of cylinder radii have surface coverage under "

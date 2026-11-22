@@ -251,6 +251,8 @@ reworded. Newlines in a message are escaped as `\n`. The full list is
 | `inventory.tool_warning` | `tree_inventory` reported a warning. |
 | `inventory.no_stem` | Trees with no stem fitted (merged or occluded). |
 | `qsm.inferred_radius` | Most radii come from the taper model, not from the points. |
+| `qsm.basal_stems_joined` | The tree divides at its base; the extra stems are order-1 shoots off a short trunk (see [The QSM file](#the-qsm-file)). |
+| `qsm.fragments_dropped` | Pieces at least 0.10 m across could not be connected to the base and are not in the QSM. |
 | `qsm.tree_failed` | A tree's QSM failed and is missing (`tree_qsms`). |
 | `registration.zero_rmse` | ICP reported zero RMSE (possibly no overlap). |
 | `registration.scene` | The registration's scene-type advisory. |
@@ -330,3 +332,24 @@ tip within each branch, in metres:
 
 `growthLength` and `reverseBranchOrder` are not written; rTwig derives them.
 `QSM.to_csv` is a different file: a flat dump of every cylinder field.
+
+A QSM is one tree with **exactly one root**: one row with `parentID` -1 (the
+trunk's base cylinder) and one shoot with `parentSegmentID` -1 (the trunk).
+Every other cylinder descends from that one. When the stems divide at the
+base, within the first level set above the lowest points (the root-set height,
+0.05 m, plus one bin of geodesic distance, 6x the point spacing), the stem
+carrying the most branch length (GrowthLength) is the trunk and each other stem is an order-1 shoot
+attached to the trunk's base cylinder. That is how a fork higher up is
+written too, so with axis termination on a codominant base becomes a
+one-cylinder trunk with every stem at rank 1. The record's `qsm` step counts
+them as `basal_stems_joined`, with a `qsm.basal_stems_joined` advisory. A
+patch of ground left under a multi-stemmed shrub produces the same picture,
+so look at the base when it fires.
+
+Pieces of the cloud that the skeleton cannot connect to the base (separated
+by more than the bridge distance, 15x the point spacing) are never a second
+root. They are left out. The `qsm` step counts the ones at least 0.10 m across
+as `fragments_dropped`, and a `qsm.fragments_dropped` advisory gives their
+points and the largest's size. The engine's QSM response carries the same
+counts (`basal_stems_joined`, `fragments_dropped`, `fragment_points_dropped`,
+`largest_fragment_m`).

@@ -343,6 +343,14 @@ them, and the hard-coded parameters you can't see in the UI.
    rank + 1**. A shoot is then a maximal chain of continuation-linked
    segments, and its rank is the number of forks between it and the base.
 
+    The model always has **one root**: the trunk's base cylinder, from
+    which every other cylinder descends. When the stems already divide at
+    the base (within the 0.05 m root set plus one level-set bin above the
+    lowest points), the stem with the largest GrowthLength is the trunk
+    and every other stem is a rank-1 shoot on the trunk's base cylinder,
+    exactly as at a fork higher up. Pieces the skeleton cannot connect to
+    the base are left out and counted, never added as a second tree.
+
     !!! note "Why largest-subtree, not thickest or straightest?"
         The continuation rule decides which way an axis "keeps going."
         Phytograph uses the **largest-GrowthLength** child (the rule used

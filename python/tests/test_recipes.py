@@ -52,6 +52,7 @@ def test_tree_qsm_on_one_extracted_stem(backend):
             q, rec = recipes.tree_qsm(tree, wood_method=None, max_points=5000)
             assert q.metrics["tree_height_m"] == pytest.approx(12.0, abs=0.75)
             assert q.metrics["trunk_diameter_mm"] / 1000 == pytest.approx(0.36, rel=0.15)
+            assert _roots(q) == (1, 1)
             assert len(tree) == n_before, "the recipe must not modify its input"
             thin = next(s for s in rec.steps if s.op == "thin")
             assert thin.params["to"] == 5000 and thin.summary["points"] == 5000
@@ -75,6 +76,49 @@ def test_tree_qsm_leaves_its_input_without_new_columns(backend):
         finally:
             for t in trees.values():
                 t.close()
+
+
+def _roots(q):
+    """(cylinders with no parent, shoots with no parent) of a QSM."""
+    return (sum(1 for c in q.cylinders if c["parent_id"] == -1),
+            sum(1 for s in q.shoots if s["parent_shoot_id"] == -1))
+
+
+def _tube(rng, start, direction, length, radius, per_m2=12000):
+    """Points on the surface of a straight tube (a stem), metres."""
+    d = np.asarray(direction, float)
+    d /= np.linalg.norm(d)
+    u = np.cross(d, [1.0, 0.0, 0.0] if abs(d[0]) < 0.9 else [0.0, 1.0, 0.0])
+    u /= np.linalg.norm(u)
+    v = np.cross(d, u)
+    n = int(2 * np.pi * radius * length * per_m2)
+    t = rng.uniform(0, length, n)[:, None]
+    a = rng.uniform(0, 2 * np.pi, n)[:, None]
+    return np.asarray(start, float) + t * d + radius * (np.cos(a) * u + np.sin(a) * v)
+
+
+def test_tree_qsm_of_stems_dividing_at_the_base_has_one_root(backend):
+    """Two stems whose bases touch and that lean apart at 35 degrees, plus a
+    detached 0.3 m stick 0.6 m away. The unfixed builder gave one parentless
+    'trunk' per stem; a harness rebuilding the tree from one base stem refuses
+    that. Now: one root, the second stem an order-1 shoot on the trunk's base
+    cylinder, and the stick left out -- both said, not silent."""
+    rng = np.random.default_rng(3)
+    pts = np.vstack([
+        _tube(rng, [0.03, 0, 0], [0.7, 0, 1], 1.4, 0.03),
+        _tube(rng, [-0.03, 0, 0], [-0.7, 0, 1], 1.3, 0.03),
+        _tube(rng, [0.6, 0.6, 0.8], [0, 0, 1], 0.3, 0.01),
+    ])
+    with backend.from_numpy(pts) as c:
+        q, rec = recipes.tree_qsm(c, remove_ground=False, wood_method=None)
+    assert _roots(q) == (1, 1)
+    assert q.raw["basal_stems_joined"] == 1
+    assert q.raw["fragments_dropped"] == 1
+    assert q.raw["largest_fragment_m"] == pytest.approx(0.3, abs=0.03)
+    codes = {a["code"] for a in rec.advisories}
+    assert {"qsm.basal_stems_joined", "qsm.fragments_dropped"} <= codes
+    step = next(s for s in rec.steps if s.op == "qsm")
+    assert step.summary["basal_stems_joined"] == 1 and step.summary["fragments_dropped"] == 1
 
 
 def test_tree_qsm_is_reproducible_from_its_seed(backend):

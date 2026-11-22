@@ -140,6 +140,10 @@ def test_build_qsm_topology_consistent(client, cloud_points):
     for c in body["cylinders"]:
         if c["parent_id"] != -1:
             assert c["parent_id"] in ids
+    assert sum(s["parent_shoot_id"] == -1 for s in body["shoots"]) == 1
+    # One clean trunk: nothing joined at the base, nothing left out.
+    assert body["basal_stems_joined"] == 0
+    assert body["fragments_dropped"] == 0 and body["fragment_points_dropped"] == 0
 
 
 def test_build_qsm_metrics_plausible(client, cloud_points):
@@ -248,6 +252,10 @@ def test_build_qsm_ignores_debris_below_the_tree(client, cloud_points):
     # stride, so appending the patch shifts the sample (measured 204 vs 205).
     assert clean["n_cylinders"] > 10
     assert abs(body["n_cylinders"] - clean["n_cylinders"]) <= 0.05 * clean["n_cylinders"]
+    # The patch is left out (it is not connected to the base), but a 2 cm speck
+    # is not a missing branch, so it is not reported as dropped wood.
+    assert body["fragments_dropped"] == 0
+    assert sum(c["parent_id"] == -1 for c in body["cylinders"]) == 1
 
 
 def test_build_qsm_with_no_cylinders_is_a_failure(client):

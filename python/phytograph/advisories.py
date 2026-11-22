@@ -29,6 +29,15 @@ ADVISORIES: Dict[str, str] = {
     "qsm.inferred_radius":
         "Most cylinder radii come from the taper model, not from the points "
         "(surface coverage below the threshold).",
+    "qsm.basal_stems_joined":
+        "The tree divides at its base (stems separating within the first level set "
+        "above its lowest points); the extra stems are order-1 shoots off a short "
+        "trunk, which is the QSM's one root. Ground or a neighbor left in the "
+        "cloud looks the same.",
+    "qsm.fragments_dropped":
+        "Pieces of the cloud at least 0.10 m across could not be connected to the "
+        "tree's base and are not in the QSM (the message gives how many, their "
+        "points and the largest's size).",
     "qsm.tree_failed":
         "The QSM failed for one tree; that tree is missing from the result.",
     "registration.zero_rmse":

@@ -18,6 +18,15 @@ Part of the `phytograph` skill. Parameters named here are keywords of `Cloud.qsm
 - "No cylinders could be fitted: the skeleton reached only N of M points" means the crown is
   disconnected from the base (over-cropped trunk, over-thinned, or a single view).
 - Below 50 points, nothing is fitted.
+- A QSM has exactly one root: one cylinder with `parent_id` -1 and one shoot with
+  `parent_shoot_id` -1 (the trunk). Stems that divide at the base become order-1 shoots off the
+  trunk's base cylinder, reported as `qsm.basal_stems_joined` (count in `qsm.raw`). With axis
+  termination on, a codominant base gives a one-cylinder trunk and every stem at rank 1. Ground
+  left under a shrub looks the same, so check the base when it fires.
+- Pieces the skeleton cannot connect to the base are left out, never a second root:
+  `qsm.fragments_dropped` (pieces >= 0.10 m across; `qsm.raw["fragments_dropped"]`,
+  `["fragment_points_dropped"]`, `["largest_fragment_m"]`). Many dropped points means a gap
+  (occlusion, over-thinning) or a second plant in the cloud.
 - `tree_qsms` leaves a failed tree out and reports it as a Python *warning*; catch warnings
   before counting trees.
 - To save a QSM for TreeQSM, SimpleForest or rTwig, call `qsm.to_treeqsm_csv(path)`: the app's

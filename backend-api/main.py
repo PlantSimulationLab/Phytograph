@@ -6283,7 +6283,8 @@ def _do_tree_qsm(sess: "CloudSession", request: TreeQSMRequest, progress=None) -
                         pts, qsm_req, lambda f, msg: _report(base + step * f, f"{label}: {msg}"))
                     resp = _qsm_to_response(qsm, m, points_used=len(pts)).dict()
                     rec.update(success=True, n_cylinders=resp["n_cylinders"],
-                               n_shoots=resp["n_shoots"], metrics=resp["metrics"])
+                               n_shoots=resp["n_shoots"], metrics=resp["metrics"],
+                               **{k: resp[k] for k in _QSM_TOPOLOGY_FIELDS})
                     if request.include_models:
                         rec["cylinders"] = resp["cylinders"]
                         rec["shoots"] = resp["shoots"]
@@ -21776,6 +21777,23 @@ class QSMBuildResponse(BaseModel):
     n_shoots: int = 0
     points_used: int = 0
     error: Optional[str] = None
+    # TOPOLOGY REPORT (built QSMs only; 0 on an import). A QSM has exactly one
+    # root cylinder and one root shoot. `basal_stems_joined`: stems the tree
+    # divided into within the first level set above its lowest points, beyond
+    # the trunk, attached as order-1 shoots to the trunk's base cylinder.
+    # `fragments_dropped`: pieces at least `min_branch_growth_length` (0.10 m)
+    # across that the skeleton could not connect to the base (beyond the bridge
+    # distance, 15x the point spacing) and so are not in the model, with their
+    # points and the largest one's extent (m).
+    basal_stems_joined: int = 0
+    fragments_dropped: int = 0
+    fragment_points_dropped: int = 0
+    largest_fragment_m: float = 0.0
+
+
+# The topology report every built QSM carries, single and batch alike.
+_QSM_TOPOLOGY_FIELDS = ("basal_stems_joined", "fragments_dropped",
+                        "fragment_points_dropped", "largest_fragment_m")
 
 
 def _qsm_to_response(qsm, m, points_used: int = 0) -> QSMBuildResponse:
@@ -21790,6 +21808,10 @@ def _qsm_to_response(qsm, m, points_used: int = 0) -> QSMBuildResponse:
         points_used=points_used,
         n_cylinders=len(qsm.cylinders),
         n_shoots=len(qsm.shoots),
+        basal_stems_joined=int(qsm.meta.get("basal_stems_joined", 0)),
+        fragments_dropped=int(qsm.meta.get("fragments_dropped", 0)),
+        fragment_points_dropped=int(qsm.meta.get("fragment_points_dropped", 0)),
+        largest_fragment_m=float(qsm.meta.get("largest_fragment_m", 0.0)),
         cylinders=[
             QSMCylinder(
                 cyl_id=c.cyl_id, start=c.start.tolist(), end=c.end.tolist(),
