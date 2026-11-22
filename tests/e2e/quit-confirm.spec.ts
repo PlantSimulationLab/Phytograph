@@ -54,18 +54,29 @@ async function waitForMainDirty(
     .toBe(dirty);
 }
 
-/** Close the window the way the X button does, and report what happened. */
+/**
+ * Close the window the way the X button does, and report what happened.
+ *
+ * Reports the moment the outcome is known: on the window's 'closed' event when
+ * the close goes through, or after 500 ms when it was declined (a declined
+ * close emits nothing). It used to always wait 500 ms, but a close that goes
+ * through quits the app (the last window closing quits on every platform),
+ * and the app now exits about 0.4 s later, so the answer never came back:
+ * "Execution context was destroyed". It only ever worked because every quit
+ * spent 1.5 s mistaking the backend's zombie for a live process (issue #10).
+ */
 async function closeWindow(app: import('@playwright/test').ElectronApplication) {
-  return app.evaluate(async ({ BrowserWindow }) => {
-    const win = BrowserWindow.getAllWindows()[0];
-    win?.close();
-    // The guard is synchronous, but let Electron settle the close/destroy.
-    await new Promise((r) => setTimeout(r, 500));
-    return {
-      windows: BrowserWindow.getAllWindows().length,
+  return app.evaluate(({ BrowserWindow }) => new Promise<{ windows: number; prompts: number }>((resolve) => {
+    const report = () => resolve({
+      windows: BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed()).length,
       prompts: ((globalThis as Record<string, unknown>).__quitConfirmShown as number) ?? 0,
-    };
-  });
+    });
+    const win = BrowserWindow.getAllWindows()[0];
+    if (!win) return report();
+    win.once('closed', report);
+    setTimeout(report, 500);
+    win.close();
+  }));
 }
 
 test('a close is CANCELED when the user declines, and the session survives intact', async () => {
