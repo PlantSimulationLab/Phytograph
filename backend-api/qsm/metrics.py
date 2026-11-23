@@ -203,8 +203,8 @@ def compute_metrics(qsm: QSM) -> QSMMetrics:
 
 def radius_inference(qsm: QSM) -> dict | None:
     """How much of the model's radius is INFERRED (the taper model) rather than
-    measured (``Cylinder.radius_measured``: the cylinder's own fit stood on at
-    least the fit's minimum of band points), by cylinder count, by volume, and
+    measured (the cylinder's own fit anchors the taper: ``Cylinder.radius_anchor``,
+    or ``radius_measured`` on a QSM without it), by cylinder count, by volume, and
     per rank. None for a QSM whose cylinders carry no such flag (imported or
     hand-built).
 
@@ -217,7 +217,9 @@ def radius_inference(qsm: QSM) -> dict | None:
     if not cyls or all(c.radius_measured is None for c in cyls):
         return None
     vol = np.array([c.volume for c in cyls], dtype=np.float64)
-    inferred = np.array([not c.radius_measured for c in cyls])
+    inferred = np.array([
+        not (c.radius_anchor if c.radius_anchor is not None else c.radius_measured)
+        for c in cyls])
     rank = np.array([c.rank for c in cyls])
     total = float(vol.sum())
 

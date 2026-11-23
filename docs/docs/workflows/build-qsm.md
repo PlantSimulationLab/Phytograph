@@ -372,6 +372,14 @@ them, and the hard-coded parameters you can't see in the UI.
            away). The QSM reports each such fork on the trunk, and where
            the trunk ends at one, as `codominant_forks`.
 
+        Forks closer together than **3 parent radii** are judged as **one**
+        fork. The skeleton turns a multi-way fork (a headed tree's 3–5
+        scaffolds leaving the trunk together) into a ladder of 2-way forks a
+        few cm apart; judged rung by rung, one scaffold is compared with the
+        short connector carrying the others, which is rightly thicker, so the
+        fork would not read as codominant. When the trunk ends at such a
+        fork, every scaffold gets the same rank.
+
         The radius taper runs after this, along the chosen axes. The Stage C
         score `w_L·GrowthLength + w_A·CrossSection + w_θ·colinearity`
         (default `(1, 0, 0)`) still decides the twig forks.
@@ -387,34 +395,57 @@ them, and the hard-coded parameters you can't see in the UI.
 
 4. **Radius correction.** Raw per-cylinder fits are locally noisy and, on
    occluded wood, biased. This stage turns them into a coherent radius
-   field with four principled ingredients:
+   field with five ingredients, applied in this order:
 
     - **Per-shoot monotone taper** — a shoot's radius must shrink from
       base to tip. An isotonic (PAVA) fit, weighted by surface coverage,
       forces that. The taper is keyed to **distance from the base**, not
       GrowthLength (GrowthLength drops at every fork, which used to make a
       still-thick trunk go thin right after a big branch).
-    - **Pipe-model lower bound** — a parent must be at least as fat as the
-      wood it carries, propagated tip→base. This keeps a heavily occluded
-      trunk thick *by construction* from the branches it supports, instead
-      of collapsing to the minimum radius.
+    - **Branch occlusion shrink** — a least-squares fit to a one-sided arc
+      overestimates radius, so a poorly covered **branch** (rank ≥ 1)
+      cylinder is shrunk toward the taper by up to 45%, in proportion to how
+      little of its surface the scanner saw. A well-covered branch is
+      untouched, and the trunk is exempt.
     - **Twig anchor** — leaf cylinders are floored at the twig radius you
       set, so tips don't taper to zero.
+    - **Pipe-model lower bound** — a parent must be at least as fat as the
+      wood it carries, r_parent ≥ (Σ r_child^k)^(1/k) with k = 2.5,
+      propagated tip→base. It is gated by surface coverage: a well-covered
+      cylinder keeps its measured radius, and a poorly covered one is pulled
+      toward the bound. This keeps a heavily occluded trunk thick *by
+      construction* from the branches it supports, instead of collapsing to
+      the minimum radius. Per-shoot monotonicity is then re-imposed.
     - **Cross-fork cap** — a child branch cannot be fatter than the parent
       it grows from. Applied last, this caps any child-shoot base that
       still exceeds its parent at the junction (a sparse one-sided arc can
       otherwise balloon a thin branch's base fit). It only ever *lowers*
       the child, so a thin parent fit can never cascade outward.
 
-    **Only measured radii are data.** A cylinder's radius counts as
-    measured when its fit was accepted with at least 8 points in the
-    radial band (the fit's own minimum for trusting a radius). The rest —
-    cylinders whose fit failed and kept the skeleton's point-count guess,
-    or stood on a handful of points — are not fed to the taper: each takes
-    the pipe-model taper through the measured cylinders on its shoot,
-    r = r_twig + s·GL^(1/2.5), with s interpolated between the measured
-    cylinders either side, and a shoot with no measured cylinder starts at
-    the pipe model's share of the cylinder it grows from. Child-shoot bases
+    **Only trustworthy radii are data.** A cylinder's fitted radius
+    anchors the taper only when the fit was accepted with at least 8 points
+    in the radial band **and** passes two tests that do not depend on how
+    many points there are: its points leave no empty arc wider than
+    **120°** around the axis (a one-sided arc does not pin down a radius),
+    and its radius is at least **6×** the fit's mean residual (a branch
+    thinner than the scanner's noise is not fitted at the noise level). The
+    rest — cylinders whose fit failed, stood on a handful of points, or saw
+    only one side — are not fed to the taper: each takes the taper through
+    the anchors on its shoot, **r = r_twig + s·GL^0.5**, with s interpolated
+    between the anchors either side, and a shoot with no anchor starts at
+    its share of the cylinder it grows from. The exponent 0.5 is
+    area-preserving branching (cross-sectional area proportional to the
+    branch length carried), which Treegraph found across 18,657 nodes of
+    real harvested trees.
+
+    !!! note "Why the two extra tests"
+        A point count alone rises with scan density, so a denser cloud let
+        more thin, inflated branch fits anchor the taper, and the taper
+        spread them along their shoots: on 65 destructively harvested trees,
+        total woody volume climbed from +8% to +54% as the input got denser.
+        With the two tests (chosen on synthetic trees, never on the harvest
+        data) it stays between −7% and +10% at every density. See the
+        [QSM benchmark](../reference/qsm-benchmark.md). Child-shoot bases
     are capped at their parent before the pipe-model bound as well, so a
     branch fitted fatter than its parent cannot inflate it. Before this, a
     fitted cylinder next to an unfitted one stepped by up to 5x along the
@@ -448,7 +479,10 @@ relevant:
 | Cylinder fit | Huber IRLS, k = 1.345 | Robust M-estimator (no RANSAC) |
 | Point→cylinder cutoff | 0.5 m | Points farther than this from any axis are ignored (other trees, ground) |
 | Surface-coverage trust | 0.7 | At/above this a fitted radius is trusted; below it leans on the taper / pipe-model |
-| Pipe-model exponent | 2.5 | `r_parent ≥ (Σ r_child^k)^(1/k)` — slightly above area conservation |
+| Pipe-model exponent | 2.5 | `r_parent ≥ (Σ r_child^k)^(1/k)` lower bound — slightly above area conservation |
+| Taper exponent | 0.5 | `r = r_twig + s·GL^b` for radii the points cannot pin down — area-preserving branching |
+| Radius anchor tests | 120° gap, 6× residual | A fitted radius anchors the taper only if its points wrap the axis and the radius clears the fit noise |
+| Close-fork merge | 3 parent radii | Forks this close are one fork for axis termination |
 
 ### Known limitations
 

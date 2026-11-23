@@ -58,6 +58,12 @@ class Cylinder:
     # radius has to come from elsewhere (the taper model). None when no fit was
     # attempted (an imported or ground-truth QSM).
     radius_measured: bool | None = None
+    # Stricter than radius_measured: the fit also passes the density-free tests
+    # (no wide empty arc, radius clear of the fit's own noise; see
+    # CylinderFitOptions.anchor_*). Only these radii anchor the Stage-E taper;
+    # radius_measured still drives the continuation and fork decisions. None as
+    # for radius_measured; a QSM without it uses radius_measured as the anchor.
+    radius_anchor: bool | None = None
 
     def __post_init__(self) -> None:
         self.start = np.asarray(self.start, dtype=np.float64).reshape(3)

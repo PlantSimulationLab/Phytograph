@@ -31,7 +31,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from qsm.cylinders import fit_qsm_cylinders
+from qsm.cylinders import CylinderFitOptions, fit_qsm_cylinders
 from qsm.radius import (
     RadiusCorrectionOptions,
     correct_radii,
@@ -285,7 +285,23 @@ def test_cross_fork_cap_clears_all_violations_on_real_tree():
         and c.radius > p.radius + 1e-9
     ]
     assert not violations, f"{len(violations)} child>parent fork violations remain"
-    assert corr.meta["cross_fork_capped"] >= 1  # the defect was present and fixed
+
+    # With the density-free taper anchors (CylinderFitOptions.anchor_*) and the
+    # area-preserving taper the defect no longer arises before the cap. Rebuild
+    # with the pre-2026-11-23 settings, where it does, to keep proving the cap
+    # clears it.
+    legacy_fit = fit_qsm_cylinders(
+        segments_to_qsm(extract_skeleton(points)), points,
+        CylinderFitOptions(anchor_max_gap_deg=0.0, anchor_min_radius_over_mad=0.0))
+    legacy = correct_radii(legacy_fit, RadiusCorrectionOptions(taper_exponent=0.4))
+    by_id = legacy.cylinder_by_id()
+    assert legacy.meta["cross_fork_capped"] >= 1  # the defect was present...
+    assert not [  # ...and the cap fixed it
+        c.cyl_id for c in legacy.cylinders
+        if (p := by_id.get(c.parent_id)) is not None
+        and c.shoot_id != p.shoot_id
+        and c.radius > p.radius + 1e-9
+    ]
 
 
 def test_twig_anchor_pulls_low_coverage_tips_toward_twig_radius():

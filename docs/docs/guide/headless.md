@@ -366,8 +366,9 @@ there is a convention, not a measurement, so look at the picture when it
 matters; `fork_symmetry` moves where the trunk ends.
 
 Every cylinder says whether its radius was measured (`radius_measured`: its
-own fit stood on at least 8 points in the radial band) or comes from the taper
-model, and the response sums that up as `radius_inferred_fraction` (share of
+own fit stood on at least 8 points in the radial band, the points wrap the axis
+with no empty arc over 120°, and the radius is at least 6x the fit residual) or
+comes from the taper model, and the response sums that up as `radius_inferred_fraction` (share of
 cylinders), `radius_inferred_volume_fraction` (share of the volume) and
 `radius_inferred_by_rank`. The `qsm` step records them as
 `inferred_radius_fraction`, `inferred_radius_volume_fraction` and

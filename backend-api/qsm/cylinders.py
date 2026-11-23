@@ -110,6 +110,23 @@ class CylinderFitOptions:
     max_axis_shift_scale: float = 2.0   # multiples of the cylinder's own length
     max_axis_shift_abs: float = 0.10    # meters, floor for very short cylinders
 
+    # --- when does a fitted radius count as MEASURED (radius_measured)? ---
+    # A point count alone (runaway_min_band_points) is not enough: it rises with
+    # scan density, so a denser cloud let more thin-branch fits through, and those
+    # are inflated (a circle fitted to a few cm of arc at the range-noise level).
+    # Measured on the Demol harvest trees, total volume climbed from +8% to +54%
+    # with input density for that reason alone. These two tests are ratios set by
+    # occlusion geometry and range noise, not by how many points there are:
+    # the band points must leave no empty gap wider than this around the axis
+    # (a one-sided arc does not constrain the radius) ...
+    anchor_max_gap_deg: float = 120.0
+    # ... and the radius must stand clear of the fit's own scatter (radius at least
+    # this many times the mean absolute residual), so a branch thinner than the
+    # scanner's noise is not "measured" at the noise level. 0 disables either test.
+    # 120 deg and 6 were chosen on the synthetic Helios benchmark trees
+    # (research/qsm_benchmark), never on the Demol harvest trees used to test them.
+    anchor_min_radius_over_mad: float = 6.0
+
 
 # ---------------------------------------------------------------------------
 # Rotation helpers (build R(alpha, beta) and its derivatives), matching the
@@ -173,6 +190,10 @@ class _FitResult:
     # Number of points that fell in the radial band [0.8r, 1.2r] -- how many points
     # actually constrain the fitted radius. A circle through a handful is meaningless.
     n_band_points: int = 0
+    # Largest empty azimuthal gap (degrees) between consecutive band points about
+    # the axis: 360 = no constraint, ~0 = fully wrapped. Unlike angular_cov (a count
+    # of occupied sectors) it does not grow with point density.
+    max_gap_deg: float = 360.0
 
 
 # ---------------------------------------------------------------------------
@@ -325,12 +346,12 @@ def fit_cylinder(
     dist, _ = residual_and_jac(par)
     mad = float(np.mean(np.abs(dist)))
     surf_cov = _surface_coverage(P, fit_start, fit_end, r, opts)
-    angular_cov, n_band = _angular_coverage(P, fit_start, fit_end, r, opts)
+    angular_cov, n_band, max_gap = _angular_coverage(P, fit_start, fit_end, r, opts)
 
     return _FitResult(
         start=fit_start, end=fit_end, radius=r,
         surf_cov=surf_cov, mad=mad, reliable=reliable, n_points=P.shape[0],
-        angular_cov=angular_cov, n_band_points=n_band,
+        angular_cov=angular_cov, n_band_points=n_band, max_gap_deg=max_gap,
     )
 
 
@@ -391,10 +412,10 @@ def _angular_coverage(
     end: np.ndarray,
     radius: float,
     opts: CylinderFitOptions,
-) -> tuple[float, int]:
+) -> tuple[float, int, float]:
     """Azimuthal spread of the band-gated points about the fitted axis, ignoring
     the axial dimension that SurfCov mixes in. Returns ``(fraction_of_circle,
-    n_band_points)`` where the fraction is the share of ``surfcov_max_sectors``
+    n_band_points, max_gap_deg)`` where the fraction is the share of ``surfcov_max_sectors``
     angular bins occupied (0 = nothing, 1 = fully wrapped). A one-sided arc
     (occlusion) yields a small fraction even when the points sit tightly on the
     (wrongly inflated) circle, which is exactly the balloon the mad-based loose
@@ -403,7 +424,7 @@ def _angular_coverage(
     axis = end - start
     L = float(np.linalg.norm(axis))
     if L <= 0 or radius <= 0:
-        return 0.0, 0
+        return 0.0, 0, 360.0
     axis_u = axis / L
     ap = points - start[None, :]
     t = ap @ axis_u
@@ -417,7 +438,7 @@ def _angular_coverage(
     )
     n_band = int(np.count_nonzero(inside))
     if n_band == 0:
-        return 0.0, 0
+        return 0.0, 0, 360.0
     rv = radial_vec[inside]
     seed_v = np.array([1.0, 0.0, 0.0]) if abs(axis_u[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
     u = seed_v - axis_u * float(np.dot(seed_v, axis_u))
@@ -427,7 +448,12 @@ def _angular_coverage(
     ns = opts.surfcov_max_sectors
     si = np.clip(((ang + np.pi) / (2.0 * np.pi) * ns).astype(int), 0, ns - 1)
     occupied = len(set(si.tolist()))
-    return float(occupied) / float(ns), n_band
+    if n_band >= 2:
+        a = np.sort(ang)
+        max_gap = float(np.degrees(np.max(np.diff(np.r_[a, a[0] + 2.0 * np.pi]))))
+    else:
+        max_gap = 360.0
+    return float(occupied) / float(ns), n_band, max_gap
 
 
 # ---------------------------------------------------------------------------
@@ -481,6 +507,7 @@ def fit_qsm_cylinders(
 
         nc = _clone(c)
         nc.radius_measured = False
+        nc.radius_anchor = False
         if fit is None:
             nc.surf_cov = (
                 _surface_coverage(pts, c.start, c.end, c.radius, opts)
@@ -520,6 +547,7 @@ def fit_qsm_cylinders(
             nc.mad = fit.mad
             n_fit += 1
             nc.radius_measured = _supported(fit, opts)
+            nc.radius_anchor = nc.radius_measured and _anchor_quality(fit, opts)
         else:
             nc.surf_cov = fit.surf_cov
             nc.mad = fit.mad
@@ -528,6 +556,7 @@ def fit_qsm_cylinders(
     _reconnect_child_bases(new_cyls, qsm)
     out = _rebuild(qsm, new_cyls, fitted=n_fit, reason="ok")
     out.meta["n_radius_measured"] = sum(1 for c in new_cyls if c.radius_measured)
+    out.meta["n_radius_anchor"] = sum(1 for c in new_cyls if c.radius_anchor)
     return out
 
 
@@ -542,6 +571,26 @@ def _supported(fit: _FitResult, opts: CylinderFitOptions) -> bool:
     fitted to the full-density scans, accepted fits with 8+ band points read
     1.00-1.03 of the bark's radius (median) whether or not they did."""
     return bool(fit.reliable and fit.n_band_points >= opts.runaway_min_band_points)
+
+
+def _anchor_quality(fit: _FitResult, opts: CylinderFitOptions) -> bool:
+    """May this measured radius anchor the Stage-E taper (``radius_anchor``)?
+
+    ``_supported``'s point count rises with scan density, so on its own it let more
+    thin, inflated fits anchor the taper from denser clouds, and Stage E spread
+    them along their shoots (Demol harvest trees: total volume +8% to +54% with
+    input density). The two tests here are ratios that do not grow with density:
+    no empty azimuthal gap wider than ``anchor_max_gap_deg`` among the band
+    points, and radius >= ``anchor_min_radius_over_mad`` x the fit's mean absolute
+    residual. They gate only the taper anchors; the continuation and fork
+    decisions keep ``radius_measured``, which a fork's sparsely sampled scaffold
+    base (under ~15 band points, where even a fully wrapped ring often shows a
+    120 deg gap) must still pass."""
+    if opts.anchor_max_gap_deg > 0 and fit.max_gap_deg > opts.anchor_max_gap_deg:
+        return False
+    if opts.anchor_min_radius_over_mad > 0 and fit.radius < opts.anchor_min_radius_over_mad * fit.mad:
+        return False
+    return True
 
 
 def _reconnect_child_bases(cyls: list[Cylinder], qsm: QSM) -> None:
@@ -664,6 +713,7 @@ def _clone(c: Cylinder) -> Cylinder:
         cyl_id=c.cyl_id, start=c.start.copy(), end=c.end.copy(), radius=c.radius,
         parent_id=c.parent_id, shoot_id=c.shoot_id, rank=c.rank,
         surf_cov=c.surf_cov, mad=c.mad, radius_measured=c.radius_measured,
+        radius_anchor=c.radius_anchor,
     )
 
 

@@ -21862,7 +21862,12 @@ def _qsm_to_response(qsm, m, points_used: int = 0) -> QSMBuildResponse:
                 cyl_id=c.cyl_id, start=c.start.tolist(), end=c.end.tolist(),
                 radius=c.radius, parent_id=c.parent_id, shoot_id=c.shoot_id,
                 rank=c.rank, surf_cov=c.surf_cov, mad=c.mad,
-                radius_measured=c.radius_measured,
+                # On the wire "measured" means the final radius is the cylinder's
+                # own fit: since 2026-11-23 that is radius_anchor (the stricter,
+                # density-free test the taper is anchored to), not the point-count
+                # radius_measured that only the fork decisions use.
+                radius_measured=(c.radius_anchor if c.radius_anchor is not None
+                                 else c.radius_measured),
             )
             for c in qsm.cylinders
         ],

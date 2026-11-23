@@ -127,6 +127,17 @@ class ContinuationOptions:
     # LARGEST parent radius of all (0.587 of the trunk); the median candidate is
     # 0.228. So this is the sharpest single discriminator available here.
     min_parent_radius_fraction: float = 0.35
+    # CLOSE FORKS ARE ONE FORK. The skeleton splits a multi-way fork (a headed
+    # tree's 3-5 scaffolds leaving the trunk at one point) into a ladder of 2-way
+    # forks a few cm apart. Tested rung by rung, the first rung compares one
+    # scaffold with the short connector carrying the rest, and the pipe model
+    # rightly makes that connector thicker (two 29 mm scaffolds -> ~41 mm), so the
+    # symmetry test fails though the scaffolds are equal. A child whose run to its
+    # own next fork is shorter than this many parent radii is therefore replaced,
+    # for the fork test, by that fork's children. If the axis ends there, the
+    # connector stays on the parent axis and ends at its far fork too, so every
+    # scaffold gets the same rank. 0 disables.
+    fork_merge_radii: float = 3.0
     # Master switch. False reproduces the pre-Stage-F behavior exactly.
     enabled: bool = True
 
@@ -201,6 +212,29 @@ def _dir_fwd(
     return v / n if n > 0 else np.zeros(3)
 
 
+def _expand_close_forks(
+    ch: list[int], by_id: dict, kids: dict[int, list[int]], merge_len: float
+) -> tuple[list[int], dict[int, int]]:
+    """Children of a fork with each short connector replaced by the children of the
+    fork it reaches within ``merge_len`` metres (recursively). Returns (effective
+    children, {connector head cyl: the fork cylinder it ends at})."""
+    eff: list[int] = []
+    connectors: dict[int, int] = {}
+    for k in ch:
+        cur, acc = k, by_id[k].length
+        while len(kids.get(cur, [])) == 1 and acc <= merge_len:
+            cur = kids[cur][0]
+            acc += by_id[cur].length
+        if acc <= merge_len and len(kids.get(cur, [])) >= 2:
+            sub_eff, sub_conn = _expand_close_forks(kids[cur], by_id, kids, merge_len - acc)
+            eff.extend(sub_eff)
+            connectors[k] = cur
+            connectors.update(sub_conn)
+        else:
+            eff.append(k)
+    return eff, connectors
+
+
 def _should_terminate(
     cid: int,
     ch: list[int],
@@ -211,14 +245,42 @@ def _should_terminate(
     opts: ContinuationOptions,
     tree_growth_length: float,
     trunk_radius: float,
-) -> tuple[bool, str]:
+) -> tuple[bool, str, dict[int, int]]:
     """Decide whether the axis arriving at ``cid`` ENDS at this fork.
 
-    Returns (terminate, reason). Reason is recorded in QSM.meta for diagnosis.
+    Returns (terminate, reason, connectors). Reason is recorded in QSM.meta for
+    diagnosis; connectors maps each short connector merged into this fork
+    (``fork_merge_radii``) to the fork cylinder it ends at.
     """
+    connectors: dict[int, int] = {}
+    if opts.fork_merge_radii > 0:
+        ch_eff, connectors = _expand_close_forks(
+            ch, by_id, kids, opts.fork_merge_radii * by_id[cid].radius)
+    else:
+        ch_eff = ch
+    stop, reason = _fork_test(cid, ch, ch_eff, by_id, kids, gl, parent_of, opts,
+                              tree_growth_length, trunk_radius)
+    return stop, reason, (connectors if stop and reason == "codominant" else {})
+
+
+def _fork_test(
+    cid: int,
+    ch: list[int],
+    ch_eff: list[int],
+    by_id: dict,
+    kids: dict[int, list[int]],
+    gl: dict[int, float],
+    parent_of: dict[int, int],
+    opts: ContinuationOptions,
+    tree_growth_length: float,
+    trunk_radius: float,
+) -> tuple[bool, str]:
+    """The fork test of ``_should_terminate``: symmetry, size and the arm floors on
+    the effective children ``ch_eff`` (close forks merged), the direction veto on
+    the immediate children ``ch``."""
     # Both arms must be real STRUCTURAL branches -- not skeleton fragments
     # (absolute floor) and not crown twigs (floor relative to the whole tree).
-    by_gl = sorted(ch, key=lambda k: (-gl[k], k))
+    by_gl = sorted(ch_eff, key=lambda k: (-gl[k], k))
     second_arm = gl[by_gl[1]]
     if second_arm < opts.min_arm_length_m:
         return False, ""
@@ -229,7 +291,7 @@ def _should_terminate(
         return False, ""
 
     # aRchi fork test on the two largest children BY RADIUS.
-    by_r = sorted(ch, key=lambda k: (-by_id[k].radius, k))
+    by_r = sorted(ch_eff, key=lambda k: (-by_id[k].radius, k))
     r1 = by_id[by_r[0]].radius
     r2 = by_id[by_r[1]].radius
     sym = r2 / r1 if r1 > 0 else 0.0
@@ -435,6 +497,9 @@ def _walk(qsm: QSM, opts: ContinuationOptions, terminate: bool, measured_r: dict
 
     next_shoot = 0
     n_terminated = 0
+    # Far forks of connectors merged into a fork where the axis ended: the axis
+    # carried along the connector ends there too.
+    forced_stop: set[int] = set()
     reasons: dict[str, int] = {}
     codominant: list[dict] = []
 
@@ -461,10 +526,15 @@ def _walk(qsm: QSM, opts: ContinuationOptions, terminate: bool, measured_r: dict
             q.append(k)
             continue
 
-        stop, reason = (
-            _should_terminate(cid, ch, by_id, kids, gl, parent_of, opts, tree_gl, trunk_r)
-            if terminate else (False, "")
-        )
+        connectors: dict[int, int] = {}
+        if cid in forced_stop:
+            stop, reason = True, "codominant"
+        elif terminate:
+            stop, reason, connectors = _should_terminate(
+                cid, ch, by_id, kids, gl, parent_of, opts, tree_gl, trunk_r)
+        else:
+            stop, reason = False, ""
+        forced_stop.update(connectors.values())
         if stop:
             n_terminated += 1
             reasons[reason] = reasons.get(reason, 0) + 1
@@ -478,7 +548,7 @@ def _walk(qsm: QSM, opts: ContinuationOptions, terminate: bool, measured_r: dict
                 cid, ch, by_id, kids, gl, parent_of, opts, tree_gl, measured_r,
                 axis_base=shoot_base.get(cur.shoot_id), default=default,
             )
-        if codom and cur.rank == 0:
+        if codom and cur.rank == 0 and cid not in forced_stop:
             # The trunk meets near-equal stems here: say where and what was done.
             p = by_id[cid].end
             codominant.append({
@@ -491,7 +561,7 @@ def _walk(qsm: QSM, opts: ContinuationOptions, terminate: bool, measured_r: dict
             })
 
         for k in ch:
-            if k == cont:
+            if k == cont or k in connectors:
                 by_id[k].shoot_id = cur.shoot_id
                 by_id[k].rank = cur.rank
             else:

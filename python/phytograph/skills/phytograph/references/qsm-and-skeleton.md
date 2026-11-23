@@ -18,7 +18,8 @@ Part of the `phytograph` skill. Parameters named here are keywords of `Cloud.qsm
 - `twig_radius_mm` anchors the radius taper at the tips; 4.23 is rTwig's published example, not
   your species.
 - Each cylinder's `radius_measured` says whether its radius was measured (its own fit stood on
-  at least 8 points in the radial band) or comes from the taper model; `qsm.raw` sums it up as
+  at least 8 points in the radial band, its points wrap the axis with no empty arc over 120°,
+  and the radius is at least 6x the fit residual) or comes from the taper model; `qsm.raw` sums it up as
   `radius_inferred_fraction` (cylinders), `radius_inferred_volume_fraction` (volume) and
   `radius_inferred_by_rank`. Read the volume share: most crown twigs are inferred on any large
   tree. `qsm.inferred_radius` fires when more than half the volume is inferred.
