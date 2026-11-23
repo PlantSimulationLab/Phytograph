@@ -11,6 +11,10 @@ Part of the `phytograph` skill. Parameters named here are keywords of `Cloud.qsm
   `metrics["tree_height_m"]` is in m.
 - `fork_symmetry` 0.6-0.7 for open-center trees, 0.85-0.95 for a central leader. A trunk running
   up a scaffold means lower it; a leader cut short means raise it.
+- `qsm.codominant_fork`: the trunk meets near-equal stems (no stem clearly thicker or longer) and
+  either ends there or continues along the one carrying its axis farthest; the message and
+  `qsm.raw["codominant_forks"]` say where (`height_m`, `x`, `y`, `z`, `trunk`). Which stem is the
+  trunk there is a convention: look before relying on rank 0 above that height.
 - `twig_radius_mm` anchors the radius taper at the tips; 4.23 is rTwig's published example, not
   your species.
 - Cylinders with `surf_cov < 0.7` have radii inferred from the taper model, not measured. Stem

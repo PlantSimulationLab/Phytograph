@@ -121,6 +121,28 @@ def test_tree_qsm_of_stems_dividing_at_the_base_has_one_root(backend):
     assert step.summary["basal_stems_joined"] == 1 and step.summary["fragments_dropped"] == 1
 
 
+def test_tree_qsm_says_where_the_trunk_meets_near_equal_stems(backend):
+    """A 1 m trunk dividing into two equal stems leaning apart: no stem is the
+    trunk's continuation by size, so the trunk ends at the fork, and the
+    recipe says where rather than leaving a caller to find out from rank 0."""
+    rng = np.random.default_rng(5)
+    top = np.array([0.0, 0.0, 1.0])
+    pts = np.vstack([
+        _tube(rng, [0, 0, 0], [0, 0, 1], 1.0, 0.05),
+        _tube(rng, top, [0.6, 0, 1], 1.0, 0.035),
+        _tube(rng, top, [-0.6, 0, 1], 1.0, 0.035),
+    ])
+    with backend.from_numpy(pts) as c:
+        q, rec = recipes.tree_qsm(c, remove_ground=False, wood_method=None)
+    forks = q.raw["codominant_forks"]
+    assert len(forks) == 1 and forks[0]["trunk"] == "ends" and forks[0]["arms"] == 2
+    assert forks[0]["height_m"] == pytest.approx(1.0, abs=0.15)
+    adv = [a for a in rec.advisories if a["code"] == "qsm.codominant_fork"]
+    assert len(adv) == 1 and "trunk ends" in adv[0]["message"]
+    step = next(s for s in rec.steps if s.op == "qsm")
+    assert step.summary["codominant_forks"] == 1
+
+
 def test_tree_qsm_is_reproducible_from_its_seed(backend):
     with backend.open(FOREST) as c:
         recipes.plot_trees(c)

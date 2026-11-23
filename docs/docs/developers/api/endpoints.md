@@ -61,7 +61,7 @@ The tables are grouped by feature area. To find a handler, grep `^@app\.` in
 
 | Method | Path | Source | Purpose |
 |---|---|---|---|
-| POST | `/api/qsm/build` | `main.py` | Reconstruct a dormant tree as connected cylinders with radii + topology, segment continuous shoots, and classify them by **shoot rank** (trunk=0, scaffolds=1, …). Always one root cylinder and one root shoot; stems dividing at the base become rank-1 shoots on the trunk's base cylinder. Reports `basal_stems_joined`, and the pieces it could not connect to the base as `fragments_dropped`, `fragment_points_dropped`, `largest_fragment_m` |
+| POST | `/api/qsm/build` | `main.py` | Reconstruct a dormant tree as connected cylinders with radii + topology, segment continuous shoots, and classify them by **shoot rank** (trunk=0, scaffolds=1, …). Always one root cylinder and one root shoot; stems dividing at the base become rank-1 shoots on the trunk's base cylinder. Reports `basal_stems_joined`, the pieces it could not connect to the base as `fragments_dropped`, `fragment_points_dropped`, `largest_fragment_m`, and the forks on the trunk where no stem was clearly larger as `codominant_forks` (`x`, `y`, `z`, `height_m`, `arms`, `trunk`: `ends` or `continues`) |
 | POST | `/api/qsm/import` | `main.py` | Read a QSM back from a per-cylinder CSV (`qsm/csv_io.py`), reconstructing the shoot table and recomputing metrics. Returns the same `QSMBuildResponse` shape as `/api/qsm/build`, so an imported QSM needs no separate renderer path |
 | POST | `/api/qsm/phyllotaxis` | `main.py` | Auto-detect the phyllotactic angle from the QSM's branching geometry (child-shoot azimuths around each parent). Returns a canonical angle + pattern + leaves-per-node + confidence; pre-fills the Add Leaves modal |
 | POST | `/api/qsm/leaves` | `main.py` | Place leaves on the QSM's terminal shoots and return a textured mesh |
@@ -72,7 +72,9 @@ Takes inline `points` or a `source` descriptor (octree-backed clouds). The full
 pipeline lives in the `qsm/` package and is a thin call from the endpoint:
 geodesic level-set **skeleton** → **segment** tree + GrowthLength continuation +
 **shoot rank** (largest-GrowthLength axis continuation; trunk=0) → robust IRLS
-**cylinder fit** + SurfCov/mad → monotone-taper **radius correction** (anchored to
+**cylinder fit** + SurfCov/mad → **continuation re-chosen** at structural forks from
+the measured child radii, subtree size and where each child's leader goes
+(`choose_continuations`) → monotone-taper **radius correction** (anchored to
 a per-species `twig_radius_mm`, default 4.23 mm) → **axis termination**
 (`qsm/continuation.py`) → horticultural **metrics**.
 

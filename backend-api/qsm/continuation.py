@@ -292,23 +292,131 @@ def _rebuild_shoots(qsm: QSM, kids: dict[int, list[int]]) -> list[Shoot]:
     return shoots
 
 
-def retag_ranks(qsm: QSM, opts: ContinuationOptions | None = None) -> QSM:
-    """Stage F: re-assign shoot ids + ranks, allowing an axis to TERMINATE at a
-    codominant fork.
+def _child_window(k: int, by_id: dict, kids: dict[int, list[int]], window: float) -> list[int]:
+    """The cylinders along child ``k``'s own axis for ``window`` meters, ending
+    at the next fork (the forking cylinder included): the stretch whose radius
+    belongs to this child alone."""
+    out: list[int] = []
+    acc = 0.0
+    cur: int | None = k
+    while cur is not None and acc < window:
+        out.append(cur)
+        acc += by_id[cur].length
+        ch = kids.get(cur, [])
+        cur = ch[0] if len(ch) == 1 else None
+    return out
 
-    Walks the cylinder tree from the root. At each fork the Stage-C continuation
-    (the largest-GrowthLength child) normally keeps the parent's shoot and rank;
-    when ``_should_terminate`` fires, EVERY child instead starts a new shoot at
-    ``rank + 1``. Only ``shoot_id`` / ``rank`` change -- geometry, radii, parent
-    links and cylinder ids are untouched.
-    """
+
+def measured_child_radii(qsm: QSM, opts: ContinuationOptions | None = None) -> dict[int, float]:
+    """{child cylinder id: radius the points measured at that child's base} for
+    every child of every fork: the median of the Stage-D radii of the cylinders
+    in its first ``direction_window_m`` (to the next fork) that Stage D marked
+    ``radius_measured``. A child with none is left out: its radius is unknown,
+    and a radius from the taper model is not evidence for choosing it."""
     opts = opts or ContinuationOptions()
-    if not opts.enabled or not qsm.cylinders:
-        return qsm
+    by_id = {c.cyl_id: c for c in qsm.cylinders}
+    kids = _children_map(qsm)
+    out: dict[int, float] = {}
+    for cid, ch in kids.items():
+        if len(ch) < 2:
+            continue
+        for k in ch:
+            rs = [by_id[c].radius for c in _child_window(k, by_id, kids, opts.direction_window_m)
+                  if by_id[c].radius_measured]
+            if rs:
+                out[k] = float(np.median(rs))
+    return out
 
-    # Work on COPIES: this function must never mutate the caller's QSM (it is
-    # called with the Stage-E result, which tests and callers may reuse), and
-    # in-place tagging would also make it non-idempotent.
+
+def _choose_continuation(
+    cid: int,
+    ch: list[int],
+    by_id: dict,
+    kids: dict[int, list[int]],
+    gl: dict[int, float],
+    parent_of: dict[int, int],
+    opts: ContinuationOptions,
+    tree_growth_length: float,
+    measured_r: dict[int, float],
+    axis_base: np.ndarray | None = None,
+    default: int | None = None,
+) -> tuple[int, bool]:
+    """Which child of fork ``cid`` continues its axis, and whether the fork was
+    CODOMINANT (no child clearly larger than the others, so the choice fell to
+    direction). Returns (child, codominant).
+
+    Largest GrowthLength alone (SimpleForest) follows whichever stem the scan
+    resolved more twigs on: on the eastern redbud it ran the trunk up a leaning
+    arm instead of the straight one reaching the top, the two arms' subtrees
+    within a factor of two of each other. At a STRUCTURAL fork -- two or more
+    children past the arm floors ``_should_terminate`` uses -- the choice rests
+    on what the points carry, in this order:
+
+      1. a child MEASURED clearly thinner than a measured sibling (radius ratio
+         below ``fork_symmetry``, the codominance bar) never continues, however
+         long its subtree: a thin stem is not the trunk's continuation when the
+         points show a much thicker sibling;
+      2. of the rest, a child with clearly less GrowthLength (ratio below
+         ``fork_min_size_ratio``) never continues: so a short fat stub, or the
+         thick straight decoy of ``tricky_fork_tree``, does not steal the axis;
+      3. if more than one child is left the fork is codominant, and the child
+         whose leader (its own largest-GrowthLength path) reaches farthest
+         along the parent axis's direction -- from the axis's base
+         (``axis_base``) to this fork -- continues it, ties to the larger
+         GrowthLength, then the lower id: of near-equal stems, the one that
+         carries the axis on (on the eastern redbud, the arm that reaches the
+         top rather than the one leaning away).
+
+    A radius counts only where Stage D measured it (``measured_r``); a child
+    with no measured radius is judged on GrowthLength and direction alone.
+    Below the arm floors -- twig forks, where no radius can be measured anyway
+    -- ``default`` continues (Stage C's choice, when given), else the largest
+    GrowthLength, as before.
+    """
+    largest = default if default in ch else max(ch, key=lambda k: (gl[k], -k))
+    floor = max(opts.min_arm_length_m, opts.min_arm_fraction * tree_growth_length)
+    cand = [k for k in ch if gl[k] >= floor]
+    if len(cand) < 2:
+        return largest, False
+    known = [k for k in cand if k in measured_r]
+    if len(known) >= 2:
+        # (A bar above 1 -- "nothing is codominant" -- keeps the thickest.)
+        bar = min(opts.fork_symmetry, 1.0) * max(measured_r[k] for k in known)
+        cand = [k for k in cand if k not in measured_r or measured_r[k] >= bar]
+    gl_max = max(gl[k] for k in cand)
+    cand = [k for k in cand if gl[k] >= opts.fork_min_size_ratio * gl_max]
+    if len(cand) == 1:
+        return cand[0], False
+    fork = by_id[cid].end
+    axis = None if axis_base is None else fork - axis_base
+    if axis is None or float(np.linalg.norm(axis)) < opts.direction_window_m:
+        axis = _dir_back(cid, by_id, parent_of, opts.direction_window_m)
+    axis = axis / (float(np.linalg.norm(axis)) or 1.0)
+    reach = {k: float(np.dot(_leader_tip(k, kids, gl, by_id) - fork, axis)) for k in cand}
+    return max(cand, key=lambda k: (reach[k], gl[k], -k)), True
+
+
+def _leader_tip(k: int, kids: dict[int, list[int]], gl: dict[int, float], by_id: dict) -> np.ndarray:
+    """The tip of child ``k``'s own leader: follow the largest-GrowthLength
+    child to a leaf. Where a stem gets to, not which way it leaves the fork: on
+    L1 Tree_1.txt the arm that reaches the top of the tree left its fork at
+    cos 0.74 to the trunk, and the arm that ends 2.5 m to the side at 0.81."""
+    cur = k
+    while kids.get(cur):
+        cur = max(kids[cur], key=lambda c: (gl[c], -c))
+    return by_id[cur].end
+
+
+def _walk(qsm: QSM, opts: ContinuationOptions, terminate: bool, measured_r: dict[int, float],
+          keep_input_below_floor: bool = False):
+    """Re-tag shoot ids + ranks from the root: at each fork the chosen
+    continuation keeps the parent's shoot and rank, every other child starts a
+    new shoot at rank + 1, and (``terminate``) an axis ends where
+    ``_should_terminate`` fires. ``keep_input_below_floor``: at a fork below the
+    arm floors keep the input's own continuation (the child sharing its
+    parent's shoot) rather than the largest GrowthLength. Works on copies.
+    Returns (qsm, stats)."""
+    input_shoot = {c.cyl_id: c.shoot_id for c in qsm.cylinders}
     cyls = [replace(c) for c in qsm.cylinders]
     work = QSM(cylinders=cyls, shoots=qsm.shoots, units=qsm.units, meta=qsm.meta)
     by_id = {c.cyl_id: c for c in cyls}
@@ -323,16 +431,20 @@ def retag_ranks(qsm: QSM, opts: ContinuationOptions | None = None) -> QSM:
     trunk_r = max(
         (c.radius for c in cyls if c.parent_id == NO_PARENT), default=0.0
     )
+    z0 = min((min(c.start[2], c.end[2]) for c in cyls), default=0.0)
 
     next_shoot = 0
     n_terminated = 0
     reasons: dict[str, int] = {}
+    codominant: list[dict] = []
 
     roots = sorted(c.cyl_id for c in cyls if c.parent_id == NO_PARENT)
     q: deque[int] = deque()
+    shoot_base: dict[int, np.ndarray] = {}  # new shoot id -> where it starts
     for r in roots:
         by_id[r].shoot_id = next_shoot
         by_id[r].rank = 0
+        shoot_base[next_shoot] = by_id[r].start
         next_shoot += 1
         q.append(r)
 
@@ -349,16 +461,34 @@ def retag_ranks(qsm: QSM, opts: ContinuationOptions | None = None) -> QSM:
             q.append(k)
             continue
 
-        terminate, reason = _should_terminate(
-            cid, ch, by_id, kids, gl, parent_of, opts, tree_gl, trunk_r
+        stop, reason = (
+            _should_terminate(cid, ch, by_id, kids, gl, parent_of, opts, tree_gl, trunk_r)
+            if terminate else (False, "")
         )
-        if terminate:
+        if stop:
             n_terminated += 1
             reasons[reason] = reasons.get(reason, 0) + 1
             cont = None
+            codom = reason == "codominant"
         else:
-            # Stage-C rule: largest GrowthLength continues (lowest id breaks ties).
-            cont = max(ch, key=lambda k: (gl[k], -k))
+            default = None
+            if keep_input_below_floor:
+                default = next((k for k in ch if input_shoot[k] == input_shoot[cid]), None)
+            cont, codom = _choose_continuation(
+                cid, ch, by_id, kids, gl, parent_of, opts, tree_gl, measured_r,
+                axis_base=shoot_base.get(cur.shoot_id), default=default,
+            )
+        if codom and cur.rank == 0:
+            # The trunk meets near-equal stems here: say where and what was done.
+            p = by_id[cid].end
+            codominant.append({
+                "cyl_id": int(cid),
+                "x": float(p[0]), "y": float(p[1]), "z": float(p[2]),
+                "height_m": float(p[2] - z0),
+                "arms": int(sum(1 for k in ch if gl[k] >= opts.fork_min_size_ratio
+                                * max(gl[j] for j in ch))),
+                "trunk": "ends" if cont is None else "continues",
+            })
 
         for k in ch:
             if k == cont:
@@ -367,21 +497,71 @@ def retag_ranks(qsm: QSM, opts: ContinuationOptions | None = None) -> QSM:
             else:
                 by_id[k].shoot_id = next_shoot
                 by_id[k].rank = cur.rank + 1
+                shoot_base[next_shoot] = by_id[k].start
                 next_shoot += 1
             q.append(k)
 
     shoots = _rebuild_shoots(work, kids)
-    meta = dict(qsm.meta)
-    meta.update(
+    out = QSM(cylinders=cyls, shoots=shoots, units=qsm.units, meta=dict(qsm.meta))
+    return out, {"n_terminated": n_terminated, "reasons": reasons, "codominant": codominant}
+
+
+def choose_continuations(qsm: QSM, opts: ContinuationOptions | None = None) -> QSM:
+    """Stage D2: re-choose the continuation at every fork from what the points
+    carry (``_choose_continuation``), BEFORE the radius taper, so the taper runs
+    along the axes that will be the shoots. Run on the Stage-D QSM: the child
+    radii it compares are Stage D's measured ones (``measured_child_radii``),
+    which it records in ``meta["measured_child_radius"]`` so Stage F makes the
+    same choice where an axis does not end. No axis ends here, and below the
+    arm floors Stage C's own choice (its ``w_*`` weights) stands."""
+    opts = opts or ContinuationOptions()
+    if not qsm.cylinders:
+        return qsm
+    measured = measured_child_radii(qsm, opts)
+    out, stats = _walk(qsm, opts, terminate=False, measured_r=measured,
+                       keep_input_below_floor=True)
+    out.meta["measured_child_radius"] = measured
+    # Stage F replaces this with its own list (where the trunk also ends);
+    # with axis termination off it is the final word.
+    out.meta["codominant_forks"] = stats["codominant"]
+    return out
+
+
+def retag_ranks(qsm: QSM, opts: ContinuationOptions | None = None) -> QSM:
+    """Stage F: re-assign shoot ids + ranks, allowing an axis to TERMINATE at a
+    codominant fork.
+
+    Walks the cylinder tree from the root. When ``_should_terminate`` fires at a
+    fork, EVERY child starts a new shoot at ``rank + 1``; otherwise the child
+    ``_choose_continuation`` picks keeps the parent's shoot and rank -- with the
+    measured child radii Stage D2 recorded, or, on a QSM that did not come
+    through D2, with whatever radii this QSM's cylinders say were measured
+    (none on an imported or hand-built QSM, where the choice is GrowthLength
+    and direction alone). Only ``shoot_id`` / ``rank`` change -- geometry,
+    radii, parent links and cylinder ids are untouched.
+
+    ``meta["codominant_forks"]`` lists the forks on the trunk where no stem was
+    clearly larger: where the trunk ENDS (a codominant termination) or
+    CONTINUES along the straightest of near-equal stems, with the fork's
+    position and height above the lowest cylinder.
+    """
+    opts = opts or ContinuationOptions()
+    if not opts.enabled or not qsm.cylinders:
+        return qsm
+
+    measured = qsm.meta.get("measured_child_radius")
+    if measured is None:
+        measured = measured_child_radii(qsm, opts)
+    out, stats = _walk(qsm, opts, terminate=True, measured_r=measured)
+    out.meta.update(
         {
             "axis_termination": True,
-            "n_axes_terminated": n_terminated,
-            "termination_reasons": reasons,
+            "n_axes_terminated": stats["n_terminated"],
+            "termination_reasons": stats["reasons"],
             "fork_symmetry": opts.fork_symmetry,
-            "n_shoots": len(shoots),
-            "max_rank": max((s.rank for s in shoots), default=0),
+            "n_shoots": len(out.shoots),
+            "max_rank": max((s.rank for s in out.shoots), default=0),
+            "codominant_forks": stats["codominant"],
         }
     )
-    return QSM(
-        cylinders=cyls, shoots=shoots, units=qsm.units, meta=meta
-    )
+    return out

@@ -351,15 +351,30 @@ them, and the hard-coded parameters you can't see in the UI.
     exactly as at a fork higher up. Pieces the skeleton cannot connect to
     the base are left out and counted, never added as a second tree.
 
-    !!! note "Why largest-subtree, not thickest or straightest?"
+    !!! note "Largest subtree, unless the points say otherwise"
         The continuation rule decides which way an axis "keeps going."
-        Phytograph uses the **largest-GrowthLength** child (the rule used
-        by aRchi and SimpleForest) because it is the most robust under
-        noisy radii and angle jitter — a thicker or straighter *sibling*
-        will **not** steal the leader. The rule is actually a weighted
-        score `w_L·GrowthLength + w_A·CrossSection + w_θ·colinearity`, but
-        the validated default weights are `(1, 0, 0)` — pure
-        largest-subtree.
+        At twig forks it is the **largest-GrowthLength** child (the rule
+        used by aRchi and SimpleForest), which is robust to noisy radii and
+        angle jitter. GrowthLength alone, though, follows whichever stem
+        the scan resolved more twigs on, so once the cylinders are fitted
+        the choice is made again at every **structural** fork (two or more
+        children past the arm floors axis termination uses, below):
+
+        1. a child whose radius the points **measured** clearly thinner
+           than a measured sibling (ratio below `fork_symmetry`) never
+           continues, however long its subtree;
+        2. of the rest, a child with clearly less GrowthLength (under half
+           the largest) never continues, so a short fat stub or a thick
+           straight lateral does not steal the leader;
+        3. if several are left the fork is **codominant**, and the child
+           whose own leader reaches farthest along the axis's direction
+           continues it (the arm that reaches the top, not the one leaning
+           away). The QSM reports each such fork on the trunk, and where
+           the trunk ends at one, as `codominant_forks`.
+
+        The radius taper runs after this, along the chosen axes. The Stage C
+        score `w_L·GrowthLength + w_A·CrossSection + w_θ·colinearity`
+        (default `(1, 0, 0)`) still decides the twig forks.
 
 3. **Cylinder fitting.** Each cloud point is assigned to the cylinder
    whose axis is nearest (a global nearest-cylinder competition, so a

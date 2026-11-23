@@ -20,7 +20,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from qsm.continuation import retag_ranks
+from qsm.continuation import choose_continuations, retag_ranks
 from qsm.cylinders import fit_qsm_cylinders
 from qsm.model import NO_PARENT, QSM
 from qsm.radius import correct_radii
@@ -40,6 +40,7 @@ def _pipeline(cloud: np.ndarray) -> QSM:
     graph = extract_skeleton(cloud)
     qsm = segments_to_qsm(graph)
     qsm = fit_qsm_cylinders(qsm, cloud)
+    qsm = choose_continuations(qsm)
     qsm = correct_radii(qsm)
     return retag_ranks(qsm)
 

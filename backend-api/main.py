@@ -21768,6 +21768,19 @@ class QSMMetricsResponse(BaseModel):
     fractal: Optional[QSMFractalMetrics] = None
 
 
+class QSMCodominantFork(BaseModel):
+    """A fork on the trunk where no stem was clearly larger than the others
+    (radius and subtree within the codominance bars): the trunk either ENDS
+    there (axis termination) or CONTINUES along the stem that carries its axis
+    farthest. x/y/z in the cloud's frame, height_m above the lowest cylinder."""
+    x: float
+    y: float
+    z: float
+    height_m: float
+    arms: int
+    trunk: str  # "ends" | "continues"
+
+
 class QSMBuildResponse(BaseModel):
     success: bool
     cylinders: List[QSMCylinder] = []
@@ -21789,11 +21802,14 @@ class QSMBuildResponse(BaseModel):
     fragments_dropped: int = 0
     fragment_points_dropped: int = 0
     largest_fragment_m: float = 0.0
+    # Forks on the trunk where no stem was clearly larger (see QSMCodominantFork).
+    codominant_forks: List[QSMCodominantFork] = []
 
 
 # The topology report every built QSM carries, single and batch alike.
 _QSM_TOPOLOGY_FIELDS = ("basal_stems_joined", "fragments_dropped",
-                        "fragment_points_dropped", "largest_fragment_m")
+                        "fragment_points_dropped", "largest_fragment_m",
+                        "codominant_forks")
 
 
 def _qsm_to_response(qsm, m, points_used: int = 0) -> QSMBuildResponse:
@@ -21812,6 +21828,10 @@ def _qsm_to_response(qsm, m, points_used: int = 0) -> QSMBuildResponse:
         fragments_dropped=int(qsm.meta.get("fragments_dropped", 0)),
         fragment_points_dropped=int(qsm.meta.get("fragment_points_dropped", 0)),
         largest_fragment_m=float(qsm.meta.get("largest_fragment_m", 0.0)),
+        codominant_forks=[
+            QSMCodominantFork(**{k: f[k] for k in ("x", "y", "z", "height_m", "arms", "trunk")})
+            for f in qsm.meta.get("codominant_forks", [])
+        ],
         cylinders=[
             QSMCylinder(
                 cyl_id=c.cyl_id, start=c.start.tolist(), end=c.end.tolist(),
@@ -21868,7 +21888,7 @@ def _qsm_pipeline(points: np.ndarray, request: "QSMBuildRequest", report):
     from qsm.segments import segments_to_qsm, SegmentOptions
     from qsm.cylinders import fit_qsm_cylinders
     from qsm.radius import correct_radii, RadiusCorrectionOptions
-    from qsm.continuation import retag_ranks, ContinuationOptions
+    from qsm.continuation import retag_ranks, choose_continuations, ContinuationOptions
     from qsm.metrics import compute_metrics
 
     # B: skeleton.
@@ -21900,6 +21920,15 @@ def _qsm_pipeline(points: np.ndarray, request: "QSMBuildRequest", report):
     report(0.65, "Fitting cylinders")
     qsm = fit_qsm_cylinders(qsm, points)
 
+    # D2: re-choose each fork's continuation from what the points carry
+    # (measured child radii, then subtree size, then the stem that carries the
+    # axis on), so the taper below runs along the axes that will be the shoots.
+    cont_opts = ContinuationOptions(
+        enabled=request.axis_termination,
+        fork_symmetry=request.fork_symmetry,
+    )
+    qsm = choose_continuations(qsm, cont_opts)
+
     # E: radius correction (monotone taper + parent cap + twig anchor).
     report(0.85, "Correcting radii")
     qsm = correct_radii(qsm, RadiusCorrectionOptions(
@@ -21914,10 +21943,7 @@ def _qsm_pipeline(points: np.ndarray, request: "QSMBuildRequest", report):
     # still ran along the full physical axis (which is correct -- a
     # trunk-plus-scaffold is one smooth taper even when it is two shoots).
     report(0.92, "Resolving shoot ranks")
-    qsm = retag_ranks(qsm, ContinuationOptions(
-        enabled=request.axis_termination,
-        fork_symmetry=request.fork_symmetry,
-    ))
+    qsm = retag_ranks(qsm, cont_opts)
 
     report(0.95, "Computing metrics")
     return qsm, compute_metrics(qsm)

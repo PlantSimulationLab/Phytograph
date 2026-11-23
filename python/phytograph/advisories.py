@@ -34,6 +34,10 @@ ADVISORIES: Dict[str, str] = {
         "above its lowest points), each stem with a ring of points of its own; the "
         "extra stems are order-1 shoots off a short trunk, which is the QSM's one "
         "root. Ground or a neighbor left in the cloud looks the same.",
+    "qsm.codominant_fork":
+        "The trunk meets near-equal stems (no stem clearly thicker or longer) and "
+        "either ends there or continues along the stem that carries its axis "
+        "farthest; the message says where (height above the base and x, y, z).",
     "qsm.fragments_dropped":
         "Pieces of the cloud at least 0.10 m across could not be connected to the "
         "tree's base and are not in the QSM (the message gives how many, their "

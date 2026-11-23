@@ -412,12 +412,14 @@ def _fit_one_tree(rec: RecipeRecord, cloud: "Cloud", *, remove_ground: bool,
         # .get: a backend from before the topology report leaves them out.
         joined = int(q.raw.get("basal_stems_joined") or 0)
         dropped = int(q.raw.get("fragments_dropped") or 0)
+        codominant = list(q.raw.get("codominant_forks") or [])
         rec._step("qsm", qsm_params, {"cylinders": len(q), "inferred_radius_fraction": inferred,
                                       "points_used": q.raw.get("points_used"),
                                       "tree_height_m": q.metrics.get("tree_height_m"),
                                       "trunk_diameter_mm": q.metrics.get("trunk_diameter_mm"),
                                       "basal_stems_joined": joined,
-                                      "fragments_dropped": dropped})
+                                      "fragments_dropped": dropped,
+                                      "codominant_forks": len(codominant)})
         if len(q) == 0:
             raise rec._fail("no cylinder was fitted: the crown is disconnected from the base "
                             "(over-cropped trunk, over-thinned, or a single view).")
@@ -427,6 +429,8 @@ def _fit_one_tree(rec: RecipeRecord, cloud: "Cloud", *, remove_ground: bool,
                         "separate within the first level set above the lowest points and "
                         "are order-1 shoots attached to the trunk's base cylinder (the "
                         "QSM's one root); check the base for ground or a neighbor", "qsm")
+        if codominant:
+            rec._advise("qsm.codominant_fork", _codominant_message(codominant), "qsm")
         if dropped:
             pts_dropped = int(q.raw.get("fragment_points_dropped") or 0)
             largest = float(q.raw.get("largest_fragment_m") or 0.0)
@@ -444,6 +448,22 @@ def _fit_one_tree(rec: RecipeRecord, cloud: "Cloud", *, remove_ground: bool,
     finally:
         for c in owned:
             c.close()
+
+
+def _codominant_message(forks: List[Dict[str, Any]]) -> str:
+    """One sentence per codominant fork on the trunk, base first."""
+    parts = []
+    for f in sorted(forks, key=lambda f: f.get("height_m", 0.0)):
+        where = (f"{f['height_m']:.2f} m above the base, at "
+                 f"({f['x']:.2f}, {f['y']:.2f}, {f['z']:.2f})")
+        if f.get("trunk") == "ends":
+            parts.append(f"the trunk ends {where}, where it divides into {f['arms']} "
+                         "near-equal stems, each an order-1 shoot")
+        else:
+            parts.append(f"{where} the trunk meets {f['arms']} near-equal stems and "
+                         "continues along the one that carries its axis farthest")
+    return ("; ".join(parts) + " (no stem clearly thicker or longer: check the picture "
+            "if which stem is the trunk matters; fork_symmetry moves where it ends)")
 
 
 # The file `tree_qsms` writes per tree into `points_dir`.

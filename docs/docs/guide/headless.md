@@ -253,6 +253,7 @@ reworded. In `tree_qsms` each tree's advisories name the tree in `step`
 | `inventory.no_stem` | Trees with no stem fitted (merged or occluded). |
 | `qsm.inferred_radius` | Most radii come from the taper model, not from the points. |
 | `qsm.basal_stems_joined` | The tree divides at its base; the extra stems are order-1 shoots off a short trunk (see [The QSM file](#the-qsm-file)). |
+| `qsm.codominant_fork` | The trunk meets near-equal stems: it ends there, or continues along the one carrying its axis farthest (where, in the message; see [The QSM file](#the-qsm-file)). |
 | `qsm.fragments_dropped` | Pieces at least 0.10 m across could not be connected to the base and are not in the QSM. |
 | `qsm.tree_failed` | A tree's QSM failed and is missing (`tree_qsms`). |
 | `registration.zero_rmse` | ICP reported zero RMSE (possibly no overlap). |
@@ -351,6 +352,18 @@ one ring, by the standard the cylinder fit uses to trust a circle (most of
 each arc within 0.8-1.2 r, the arcs covering at least half the circle, and
 the ring continuing from the level below), are joined into one node at the
 ring's center, so only stems with a ring of their own count.
+
+Which child continues an axis at a fork is decided from what the points
+carry: a child measured clearly thinner than a measured sibling (radius ratio
+under `fork_symmetry`) never continues, then a child with under half the
+largest subtree never continues, and of near-equal stems the one whose leader
+reaches farthest along the axis does. A fork on the trunk where no stem is
+clearly larger is listed in the response's `codominant_forks` (`x`, `y`, `z`,
+`height_m` above the lowest cylinder, `arms`, and `trunk`: `ends` where axis
+termination stops it, `continues` otherwise), and the recipe gives a
+`qsm.codominant_fork` advisory naming each one. Which stem is "the trunk"
+there is a convention, not a measurement, so look at the picture when it
+matters; `fork_symmetry` moves where the trunk ends.
 
 Pieces of the cloud that the skeleton cannot connect to the base (separated
 by more than the bridge distance, 15x the point spacing) are never a second

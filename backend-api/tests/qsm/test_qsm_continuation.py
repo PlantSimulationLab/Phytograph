@@ -365,3 +365,96 @@ def test_terminated_ranks_survive_a_csv_round_trip():
     assert len(back.shoots_of_rank(0)) == len(src.shoots_of_rank(0)) == 1
     assert len(back.shoots_of_rank(1)) == len(src.shoots_of_rank(1))
     assert _rank0_top(back) == pytest.approx(_rank0_top(src), abs=1e-9)
+
+
+# --------------------------------------------------------------------------
+# The continuation rests on what the points carry
+# --------------------------------------------------------------------------
+
+
+def _pipeline(cloud):
+    """Stages B-F as `main._qsm_pipeline` runs them, D2 included."""
+    from qsm import continuation
+    from qsm.cylinders import fit_qsm_cylinders
+    from qsm.radius import correct_radii
+    from qsm.segments import segments_to_qsm
+    from qsm.skeleton import extract_skeleton
+
+    qsm = fit_qsm_cylinders(segments_to_qsm(extract_skeleton(cloud)), cloud)
+    choose = getattr(continuation, "choose_continuations", None)
+    if choose is not None:
+        qsm = choose(qsm, ContinuationOptions())
+    return retag_ranks(correct_radii(qsm), ContinuationOptions())
+
+
+def _thick_and_thin_fork():
+    """A trunk forks into a THICK stem (45 mm, nearly straight on) and a THIN
+    one (12 mm, leaning 45 degrees) that carries four side twigs, so the thin
+    stem's subtree is the longer (3.4 m of GrowthLength against 1.0 m). The
+    largest-GrowthLength rule ran the trunk up the thin stem; the points measure
+    both stems' radii, and a stem a quarter as thick is not the trunk."""
+    from qsm.validation.synthetic import _Builder
+
+    b = _Builder()
+    t = b.add_shoot(start=[0, 0, 0], direction=[0, 0, 1], length=1.0,
+                    radius_base=0.06, radius_tip=0.05, rank=0, n_seg=8)
+    f, fork = t.cylinder_ids[-1], b.tip_of(t)
+    b.add_shoot(start=fork, direction=[0.25, 0, 1], length=1.0, radius_base=0.045,
+                radius_tip=0.03, rank=0, n_seg=8, parent_shoot_id=t.shoot_id, parent_cyl_id=f)
+    thin = b.add_shoot(start=fork, direction=[-1, 0, 1.0], length=1.4, radius_base=0.012,
+                       radius_tip=0.007, rank=1, n_seg=10, parent_shoot_id=t.shoot_id,
+                       parent_cyl_id=f)
+    for frac, az in ((0.3, 1.2), (0.5, -1.2), (0.7, 1.4), (0.9, -1.4)):
+        i = b.cyl_at_fraction(thin, frac)
+        b.add_shoot(start=b.cylinders[i].end, direction=[0.3 * np.cos(az), np.sin(az), 0.6],
+                    length=0.5, radius_base=0.007, radius_tip=0.004, rank=2, n_seg=4,
+                    parent_shoot_id=thin.shoot_id, parent_cyl_id=i)
+    return b.build(meta={"name": "thick_and_thin_fork"})
+
+
+def test_a_thin_stem_does_not_continue_past_a_thick_one():
+    gt = _thick_and_thin_fork()
+    cloud = sample_cloud(gt, seed=4, points_per_m2=12000, noise_sigma=0.0006)
+    out = _pipeline(cloud)
+    trunk = [c for c in out.cylinders if c.rank == 0]
+    tip = max(trunk, key=lambda c: c.end[2]).end
+    # The thick stem ends near (0.24, 0, 1.97); the thin one leans to -x.
+    assert tip[0] > 0.1 and tip[2] > 1.8, f"the trunk ran up the thin stem to {tip}"
+    assert out.meta["n_axes_terminated"] == 0
+
+
+def test_codominant_forks_on_the_trunk_are_reported():
+    """A headed tree's trunk ends at a fork of near-equal scaffolds: Stage F
+    says where, so a caller can tell a codominant head from a lost leader."""
+    gt = headed_tree(n_scaffolds=3)
+    out = retag_ranks(_collapse_like_stage_c(gt), ContinuationOptions())
+    forks = out.meta["codominant_forks"]
+    assert len(forks) == 1 and forks[0]["trunk"] == "ends"
+    assert forks[0]["z"] == pytest.approx(_rank0_top(gt), abs=1e-6)
+    assert forks[0]["arms"] == 3
+
+
+def test_near_equal_stems_continue_along_the_one_carrying_the_axis():
+    """The eastern redbud's shape: a trunk forks into two near-equal arms, one
+    straight on to the top, one leaning away with slightly MORE subtree (the
+    scan resolved more twigs on it). With termination out of reach (a raised
+    fork_symmetry), the largest-GrowthLength rule ran the trunk up the leaning
+    arm; it now continues along the arm whose leader reaches farthest along the
+    trunk's own direction, and the fork is reported."""
+    from qsm.validation.synthetic import _Builder
+
+    b = _Builder()
+    t = b.add_shoot(start=[0, 0, 0], direction=[0, 0, 1], length=1.5,
+                    radius_base=0.04, radius_tip=0.03, rank=0, n_seg=10)
+    f, fork = t.cylinder_ids[-1], b.tip_of(t)
+    b.add_shoot(start=fork, direction=[0.1, 0, 1], length=1.2, radius_base=0.022,
+                radius_tip=0.012, rank=0, n_seg=8, parent_shoot_id=t.shoot_id, parent_cyl_id=f)
+    b.add_shoot(start=fork, direction=[1, 0, 0.8], length=1.4, radius_base=0.022,
+                radius_tip=0.012, rank=1, n_seg=8, parent_shoot_id=t.shoot_id, parent_cyl_id=f)
+    gt = b.build(meta={"name": "leaning_and_straight"})
+    out = retag_ranks(gt, ContinuationOptions(fork_symmetry=2.0, fork_min_colinear=-2.0))
+    assert _rank0_top(out) == pytest.approx(_tree_top(gt), abs=1e-9), (
+        "the trunk ran up the leaning arm")
+    forks = out.meta["codominant_forks"]
+    assert len(forks) == 1 and forks[0]["trunk"] == "continues"
+    assert forks[0]["z"] == pytest.approx(1.5, abs=1e-6)
