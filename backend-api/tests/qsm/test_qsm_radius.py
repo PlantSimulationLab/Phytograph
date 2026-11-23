@@ -417,11 +417,25 @@ def test_unmeasured_radii_do_not_step_along_a_branch():
 def test_a_fit_on_a_few_points_is_not_measured():
     """Stage D accepts a fit that is not inflated past the provisional radius
     whatever its support; only one with runaway_min_band_points band points is
-    MEASURED (on a real 26 m tree an accepted 46.5 mm radius stood on 2)."""
-    _, _, fit = _fit()
+    MEASURED (on a real 26 m tree an accepted 46.5 mm radius stood on 2). One
+    cylinder seen on 7 points of an arc is not measured; the same cylinder seen
+    all round is."""
     from qsm.cylinders import CylinderFitOptions
+    from qsm.model import QSM, Cylinder, Shoot
 
-    assert any(c.radius_measured for c in fit.cylinders)
-    assert all(c.radius_measured is not None for c in fit.cylinders)
-    assert fit.meta["n_radius_measured"] == sum(bool(c.radius_measured) for c in fit.cylinders)
-    assert CylinderFitOptions().runaway_min_band_points == 8
+    rng = np.random.default_rng(2)
+    qsm = QSM(cylinders=[Cylinder(cyl_id=0, start=[0, 0, 0], end=[0, 0, 0.1], radius=0.03,
+                                  shoot_id=0, rank=0)],
+              shoots=[Shoot(shoot_id=0, rank=0, cylinder_ids=[0])])
+
+    def ring(n, span):
+        a = rng.uniform(0, span, n)
+        return np.column_stack([0.03 * np.cos(a), 0.03 * np.sin(a), rng.uniform(0, 0.1, n)])
+
+    few = fit_qsm_cylinders(qsm, ring(7, np.pi / 3))
+    assert few.cylinders[0].radius_measured is False
+    assert CylinderFitOptions().runaway_min_band_points > 7
+    full = fit_qsm_cylinders(qsm, ring(300, 2 * np.pi))
+    assert full.cylinders[0].radius_measured is True
+    assert full.cylinders[0].radius == pytest.approx(0.03, rel=0.05)
+    assert full.meta["n_radius_measured"] == 1
