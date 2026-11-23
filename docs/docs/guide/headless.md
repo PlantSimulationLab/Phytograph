@@ -345,7 +345,12 @@ written too, so with axis termination on a codominant base becomes a
 one-cylinder trunk with every stem at rank 1. The record's `qsm` step counts
 them as `basal_stems_joined`, with a `qsm.basal_stems_joined` advisory. A
 patch of ground left under a multi-stemmed shrub produces the same picture,
-so look at the base when it fires.
+so look at the base when it fires. A thick trunk whose bark ring has gaps
+(occlusion, thinning) is not a divided base: arcs of a level set that lie on
+one ring, by the standard the cylinder fit uses to trust a circle (most of
+each arc within 0.8-1.2 r, the arcs covering at least half the circle, and
+the ring continuing from the level below), are joined into one node at the
+ring's center, so only stems with a ring of their own count.
 
 Pieces of the cloud that the skeleton cannot connect to the base (separated
 by more than the bridge distance, 15x the point spacing) are never a second

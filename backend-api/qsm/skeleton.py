@@ -58,6 +58,10 @@ class SkeletonOptions:
     # Bridge disconnected graph components (occlusion gaps) up to this length
     # (auto: 15x density if None) so the geodesic field reaches the crown.
     bridge_max: float | None = None
+    # Join same-level nodes that are arcs of ONE ring (a thick stem's bark ring
+    # split by occlusion gaps), judged by the standard Stage D holds a circle fit
+    # to (see _merge_ring_arcs). False reproduces the earlier skeleton.
+    ring_merge: bool = True
 
 
 @dataclass
@@ -418,6 +422,14 @@ def extract_skeleton(points: np.ndarray, opts: SkeletonOptions | None = None) ->
     nodes, node_level_arr, node_count_arr, node_of_point = _merge_colevel_nodes(
         nodes, node_level_arr, node_count_arr, node_of_point, merge_radius
     )
+    # A THICK stem's cross-section can split into arcs farther apart than
+    # merge_radius (a bark ring with occlusion gaps, one diameter across): join
+    # those that lie on one ring. See _merge_ring_arcs.
+    n_ring_merged = 0
+    if opts.ring_merge:
+        nodes, node_level_arr, node_count_arr, node_of_point, n_ring_merged = _merge_ring_arcs(
+            points, nodes, node_level_arr, node_count_arr, node_of_point, pairs
+        )
     K = len(nodes)
 
     # Node adjacency from cloud-edge crossings.
@@ -487,6 +499,8 @@ def extract_skeleton(points: np.ndarray, opts: SkeletonOptions | None = None) ->
             "graph_radius": radius,
             "bin_width": bin_width,
             "n_nodes": K,
+            # Same-level nodes joined because they are arcs of one ring.
+            "ring_arcs_merged": int(n_ring_merged),
             "unreachable_points": int(np.sum(~reachable)),
             # Each piece the neighbor graph (bridges included) could not connect
             # to the root set: {"points", "extent_m"}, largest extent first,
@@ -588,6 +602,211 @@ def _merge_colevel_nodes(nodes, level, count, node_of_point, merge_radius):
     mapped = nop >= 0
     nop[mapped] = new_id[nop[mapped]]
     return new_nodes, new_level, new_count, nop
+
+
+def _kasa_circle(xy: np.ndarray) -> tuple[np.ndarray, float]:
+    """Algebraic (Kasa) least-squares circle through 2-D points: (center, radius).
+    Radius is nan when the points do not define a circle."""
+    A = np.column_stack([2.0 * xy, np.ones(len(xy))])
+    b = (xy * xy).sum(axis=1)
+    sol, *_ = np.linalg.lstsq(A, b, rcond=None)
+    c = sol[:2]
+    r2 = sol[2] + c @ c
+    return c, float(np.sqrt(r2)) if r2 > 0 else float("nan")
+
+
+def _ring_through(parts: list[np.ndarray], lower: np.ndarray | None, fit_opts) -> np.ndarray | None:
+    """Do ``parts`` (the points of several same-level nodes) lie on ONE ring?
+    Returns the ring's center (3-D) if so, else None.
+
+    The ring is a circle fitted to all of them in the plane of their slab (the
+    level set cuts a stem across, so the slab's thinnest direction is the stem's
+    axis), held to the standard Stage D holds a cylinder fit to before trusting
+    its radius (``CylinderFitOptions``):
+
+      - every part has most of its points in the radial band [band_lo, band_hi]
+        x r of the circle, so each part is a piece of the ring and not, say, a
+        thin stem the circle merely passes near;
+      - the band points cover at least ``runaway_angular_cov`` of the circle and
+        number at least ``runaway_min_band_points``: two small stems standing
+        apart are each a short piece of any circle through both, so together
+        they cover a small share of it;
+      - the radius is at most ``radius_max``, the largest Stage D fits;
+      - and, when the level below has nodes touching these, the circle through
+        them agrees with this one to within the same band, center and radius:
+        a ring continues from one level to the next.
+    """
+    U = np.concatenate(parts, axis=0)
+    ns = fit_opts.surfcov_max_sectors
+    if len(U) < max(fit_opts.runaway_min_band_points, int(np.ceil(fit_opts.runaway_angular_cov * ns))):
+        return None
+    C = U.mean(axis=0)
+    _, evecs = np.linalg.eigh(np.cov((U - C).T))
+    e1, e2 = evecs[:, 2], evecs[:, 1]
+
+    def plane(X):
+        D = X - C
+        return np.column_stack([D @ e1, D @ e2])
+
+    def wrapped(xy, c, R):
+        """Is xy a circle fit Stage D would trust (enough band points, covering
+        enough of the circle, most points in the band)?"""
+        Q = xy - c
+        d = np.linalg.norm(Q, axis=1)
+        band = (d >= fit_opts.surfcov_band_lo * R) & (d <= fit_opts.surfcov_band_hi * R)
+        if int(band.sum()) < fit_opts.runaway_min_band_points or band.mean() < 0.5:
+            return False
+        ang = np.arctan2(Q[band, 1], Q[band, 0])
+        sectors = np.clip(((ang + np.pi) / (2.0 * np.pi) * ns).astype(int), 0, ns - 1)
+        return len(np.unique(sectors)) >= fit_opts.runaway_angular_cov * ns
+
+    c, R = _kasa_circle(plane(U))
+    if not np.isfinite(R) or R <= 0 or R > fit_opts.radius_max:
+        return None
+    lo, hi = fit_opts.surfcov_band_lo * R, fit_opts.surfcov_band_hi * R
+    for X in parts:
+        d = np.linalg.norm(plane(X) - c, axis=1)
+        if np.mean((d >= lo) & (d <= hi)) < 0.5:
+            return None
+    if not wrapped(plane(U), c, R):
+        return None
+    if len(parts) > 1:
+        # A part that is itself a wrapped circle clearly smaller than the ring
+        # (below the band) is a stem's whole cross-section, not an arc of this
+        # ring: two stems side by side just above a fork, say.
+        for X in parts:
+            ci, ri = _kasa_circle(plane(X))
+            if np.isfinite(ri) and ri < lo and wrapped(plane(X), ci, ri):
+                return None
+    if lower is not None and len(lower) >= 3:
+        cl, Rl = _kasa_circle(plane(lower))
+        tol = (fit_opts.surfcov_band_hi - 1.0) * R
+        if not np.isfinite(Rl) or np.linalg.norm(cl - c) > tol or abs(Rl - R) > tol:
+            return None
+    return C + c[0] * e1 + c[1] * e2
+
+
+def _merge_ring_arcs(points, nodes, level, count, node_of_point, pairs):
+    """Join same-level nodes that are ARCS OF ONE RING. Returns (nodes, level,
+    count, node_of_point, n_merged).
+
+    ``_merge_colevel_nodes`` joins arc fragments whose centroids are within
+    ``merge_radius`` (about one bin width), which covers a stem up to a few
+    centimeters across. A thick stem's level set is a ring a diameter across,
+    and where occlusion or thinning leaves gaps in it the ring falls apart into
+    arcs on opposite sides. Each arc then became its own node, and its own
+    chain up the trunk: "stems" with no points of their own lying inside the
+    bark ring, the trunk's own chain pulled off center by the missing side, and,
+    at the lowest level, a root node that looked like a fork
+    (``basal_stems_joined`` on a single clean trunk).
+
+    Levels are visited from the root up, so a ring is checked against the level
+    below after that level's own arcs are joined. A joined node sits at the
+    ring's center, not at the centroid of its unevenly sampled arcs.
+    Deterministic: id-ordered pairs, lowest-index representative.
+    """
+    from .cylinders import CylinderFitOptions
+
+    fit_opts = CylinderFitOptions()
+    K = len(nodes)
+    if K < 2:
+        return nodes, level, count, node_of_point, 0
+    lv_vals, lv_counts = np.unique(level, return_counts=True)
+    if not np.any(lv_counts >= 2):
+        return nodes, level, count, node_of_point, 0
+
+    # Points of each node, by one stable sort.
+    assigned = np.flatnonzero(node_of_point >= 0)
+    order = assigned[np.argsort(node_of_point[assigned], kind="stable")]
+    starts = np.searchsorted(node_of_point[order], np.arange(K + 1), side="left")
+
+    def pts_of(i):
+        return points[order[starts[i]:starts[i + 1]]]
+
+    # Which nodes touch which in the level below (a cloud edge crosses).
+    below: dict[int, set[int]] = {}
+    if len(pairs):
+        a = node_of_point[pairs[:, 0]]
+        b = node_of_point[pairs[:, 1]]
+        ok = (a >= 0) & (b >= 0)
+        a, b = a[ok], b[ok]
+        la, lb = level[a], level[b]
+        up = la == lb + 1
+        dn = lb == la + 1
+        hi_ = np.concatenate([a[up], b[dn]])
+        lo_ = np.concatenate([b[up], a[dn]])
+        if hi_.size:
+            enc = np.unique(hi_.astype(np.int64) * K + lo_)
+            for h, l in zip((enc // K).tolist(), (enc % K).tolist()):
+                below.setdefault(h, set()).add(l)
+
+    uf = np.arange(K)
+
+    def find(x):
+        while uf[x] != x:
+            uf[x] = uf[uf[x]]
+            x = uf[x]
+        return x
+
+    members: dict[int, list[int]] = {i: [i] for i in range(K)}
+    # Each node's extent (its bounding-box diagonal). Two arcs can cover half a
+    # ring between them only if their extents add up to at least the distance
+    # between their centroids: an arc no longer than a half circle is at most
+    # pi/2 times its chord, so a cheaper test the ring test implies, which keeps
+    # the crown's many small, far-apart nodes from ever being fitted.
+    ext = np.zeros(K)
+    for i in range(K):
+        P_i = pts_of(i)
+        if len(P_i):
+            ext[i] = float(np.linalg.norm(P_i.max(axis=0) - P_i.min(axis=0)))
+    reach = 2.0 * fit_opts.radius_max
+    n_merged = 0
+    for lv in lv_vals[lv_counts >= 2]:
+        ids = np.flatnonzero(level == lv)
+        for ia, ib in sorted(cKDTree(nodes[ids]).query_pairs(reach)):
+            na, nb = int(ids[ia]), int(ids[ib])
+            if ext[na] + ext[nb] < np.linalg.norm(nodes[na] - nodes[nb]):
+                continue
+            ra, rb = find(na), find(nb)
+            if ra == rb:
+                continue
+            group = members[ra] + members[rb]
+            low = sorted({find(l) for m in group for l in below.get(m, ())})
+            lower = (np.concatenate([pts_of(m) for r in low for m in members[r]])
+                     if low else None)
+            parts = [np.concatenate([pts_of(m) for m in members[r]]) for r in (ra, rb)]
+            if _ring_through(parts, lower, fit_opts) is None:
+                continue
+            keep, drop = min(ra, rb), max(ra, rb)
+            uf[drop] = keep
+            members[keep] = sorted(members[keep] + members.pop(drop))
+            n_merged += 1
+    if n_merged == 0:
+        return nodes, level, count, node_of_point, 0
+
+    roots = np.array([find(i) for i in range(K)])
+    uniq = np.unique(roots)
+    new_id = np.searchsorted(uniq, roots)
+    M = len(uniq)
+    new_nodes = np.empty((M, 3), dtype=np.float64)
+    new_level = level[uniq].astype(np.int64)
+    new_count = np.bincount(new_id, weights=count, minlength=M).astype(np.int64)
+    for m, r in enumerate(uniq.tolist()):
+        group = members[int(r)]
+        if len(group) == 1:
+            new_nodes[m] = nodes[group[0]]
+            continue
+        # The joined ring's center; each pair passed, so the whole normally
+        # does too, else the count-weighted centroid as for a proximity merge.
+        center = _ring_through([np.concatenate([pts_of(g) for g in group])], None, fit_opts)
+        if center is None:
+            w = count[group].astype(np.float64)
+            center = (nodes[group] * w[:, None]).sum(axis=0) / w.sum()
+        new_nodes[m] = center
+    nop = node_of_point.copy()
+    mapped = nop >= 0
+    nop[mapped] = new_id[nop[mapped]]
+    return new_nodes, new_level, new_count, nop, n_merged
 
 
 def _smooth_nodes(nodes, parent, root, iterations, alpha):

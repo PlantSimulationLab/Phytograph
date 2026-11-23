@@ -190,3 +190,57 @@ def test_the_fixture_trees_have_one_root(make):
     qsm = _pipeline(cloud)
     _assert_one_tree(qsm)
     assert qsm.meta["basal_stems_joined"] == 0
+
+
+# --------------------------------------------------------------------------
+# A thick trunk whose bark ring has gaps is ONE stem
+# --------------------------------------------------------------------------
+
+
+def _thick_trunk_with_gaps() -> tuple[QSM, np.ndarray]:
+    """One clean trunk 0.13 m in radius (a real trunk's size, several bin
+    widths across) with two laterals, its lowest 0.6 m seen through two
+    occlusion gaps of 0.5 rad either side. Each level set across the base is
+    then two arcs on opposite sides of the ring, farther apart than the
+    same-level merge radius: before the fix each arc became its own node and
+    chain, the root node a fork, and the arcs "basal stems" with no points of
+    their own inside the one bark ring (3 of them here), the trunk base fitted
+    off center at 0.099 m."""
+    b = _Builder()
+    trunk = b.add_shoot(start=[0, 0, 0], direction=[0, 0, 1], length=3.0,
+                        radius_base=0.13, radius_tip=0.08, rank=0, n_seg=30)
+    for frac, az in ((0.5, 0.3), (0.75, 2.5)):
+        i = b.cyl_at_fraction(trunk, frac)
+        b.add_shoot(start=b.cylinders[i].end, direction=[np.cos(az), np.sin(az), 0.8],
+                    length=1.0, radius_base=0.04, radius_tip=0.015, rank=1, n_seg=10,
+                    parent_shoot_id=trunk.shoot_id, parent_cyl_id=i)
+    gt = b.build(meta={"name": "thick_trunk_with_gaps"})
+    cloud = sample_cloud(gt, seed=3, points_per_m2=6000, noise_sigma=0.002)
+    az = np.arctan2(cloud[:, 1], cloud[:, 0])
+    in_gap = ((np.abs(np.angle(np.exp(1j * (az - np.pi / 2)))) < 0.5)
+              | (np.abs(np.angle(np.exp(1j * (az + np.pi / 2)))) < 0.5))
+    return gt, cloud[~((cloud[:, 2] < 0.6) & in_gap)]
+
+
+def test_a_gappy_bark_ring_is_one_stem():
+    gt, cloud = _thick_trunk_with_gaps()
+    qsm = _pipeline(cloud)
+    _assert_one_tree(qsm)
+    assert qsm.meta["basal_stems_joined"] == 0
+    # The trunk and its two laterals, nothing else: no arc chains as shoots.
+    assert len(qsm.shoots) == len(gt.shoots) == 3
+    # The trunk base is fitted to the whole ring, centered on it.
+    root = next(c for c in qsm.cylinders if c.parent_id == NO_PARENT)
+    assert root.radius == pytest.approx(0.13, rel=0.1)
+    assert np.linalg.norm(root.start[:2]) < 0.2 * 0.13
+
+
+def test_real_basal_stems_are_not_one_ring():
+    """The other side of the same rule: stems that divide at the base each carry
+    their own ring of points outside the others', and stay joined stems."""
+    gt = _basal_fork_tree(3)
+    cloud = sample_cloud(gt, seed=11, points_per_m2=12000, noise_sigma=0.0006)
+    qsm = _pipeline(cloud)
+    assert qsm.meta["basal_stems_joined"] == 2
+    root = next(c for c in qsm.cylinders if c.parent_id == NO_PARENT)
+    assert root.radius < 0.05, "the stems were fitted as one ring around all three"

@@ -22,7 +22,8 @@ Part of the `phytograph` skill. Parameters named here are keywords of `Cloud.qsm
   `parent_shoot_id` -1 (the trunk). Stems that divide at the base become order-1 shoots off the
   trunk's base cylinder, reported as `qsm.basal_stems_joined` (count in `qsm.raw`). With axis
   termination on, a codominant base gives a one-cylinder trunk and every stem at rank 1. Ground
-  left under a shrub looks the same, so check the base when it fires.
+  left under a shrub looks the same, so check the base when it fires. A thick trunk seen through
+  gaps in its bark ring is one stem (arcs on one ring are joined), not a divided base.
 - Pieces the skeleton cannot connect to the base are left out, never a second root:
   `qsm.fragments_dropped` (pieces >= 0.10 m across; `qsm.raw["fragments_dropped"]`,
   `["fragment_points_dropped"]`, `["largest_fragment_m"]`). Many dropped points means a gap

@@ -31,9 +31,9 @@ ADVISORIES: Dict[str, str] = {
         "(surface coverage below the threshold).",
     "qsm.basal_stems_joined":
         "The tree divides at its base (stems separating within the first level set "
-        "above its lowest points); the extra stems are order-1 shoots off a short "
-        "trunk, which is the QSM's one root. Ground or a neighbor left in the "
-        "cloud looks the same.",
+        "above its lowest points), each stem with a ring of points of its own; the "
+        "extra stems are order-1 shoots off a short trunk, which is the QSM's one "
+        "root. Ground or a neighbor left in the cloud looks the same.",
     "qsm.fragments_dropped":
         "Pieces of the cloud at least 0.10 m across could not be connected to the "
         "tree's base and are not in the QSM (the message gives how many, their "

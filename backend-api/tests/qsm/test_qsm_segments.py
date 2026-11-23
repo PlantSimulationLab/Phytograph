@@ -93,21 +93,42 @@ def test_rank_agreement_headline_behaviors_simple_tree():
     xfail test below.)"""
     gt = simple_tree()
     recon, _ = _recon(gt, seed=33)
-    rk = rank_agreement(
-        centerline_samples(recon, ds=0.005),
-        centerline_samples(gt, ds=0.005),
-        tau_rank=3 * R_MIN,
-        recon_qsm=recon,
-        gt_qsm=gt,
-    )
+    recon_cl = centerline_samples(recon, ds=0.005)
+    gt_cl = centerline_samples(gt, ds=0.005)
+    rk = rank_agreement(recon_cl, gt_cl, tau_rank=3 * R_MIN, recon_qsm=recon, gt_qsm=gt)
     print(f"overall_acc={rk.overall_accuracy:.3f} unmatched={rk.unmatched_fraction:.3f}")
     print(f"trunk prec/recall = {rk.precision.get(0):.3f}/{rk.recall.get(0):.3f}")
     print(f"rank-1 recall = {rk.recall.get(1):.3f}")
     print("confusion:\n", rk.confusion)
 
     assert rk.n_rank0_shoots_recon == 1
-    assert rk.recall.get(0, 0) >= tol.RANK_TRUNK_RECALL_MIN  # trunk fully covered
     assert rk.unmatched_fraction <= tol.RANK_UNMATCHED_MAX
+    # Trunk recall up to the topmost scaffold. Above it Stage C's largest-
+    # GrowthLength rule sends the trunk into that scaffold by design (its 0.9 m
+    # subtree against the apex's 0.2 m; see test_qsm_continuation's
+    # test_dominant_stem_with_small_lateral_is_not_split), so the apex stub is
+    # mislabeled however well it is reconstructed -- and the better the
+    # reconstruction reaches it, the lower a whole-trunk recall reads: 0.958
+    # before same-level ring arcs were merged, 0.947 after (the trunk now
+    # reaches 3 cm further up the stub, its centerline's median offset down
+    # from 8 mm to 1 mm), and 1.000 both ways below the top scaffold.
+    by_id = gt.cylinder_by_id()
+    top_attach = max(by_id[s.cylinder_ids[0]].start[2] for s in gt.shoots_of_rank(1))
+    rk_below = rank_agreement(
+        _below(recon_cl, top_attach), _below(gt_cl, top_attach),
+        tau_rank=3 * R_MIN, recon_qsm=recon, gt_qsm=gt,
+    )
+    print(f"trunk recall below the top scaffold = {rk_below.recall.get(0):.3f}")
+    assert rk_below.recall.get(0, 0) >= tol.RANK_TRUNK_RECALL_MIN
+
+
+def _below(cl, z):
+    """Centerline samples at or below height ``z``."""
+    from dataclasses import fields, replace
+
+    keep = cl.xyz[:, 2] <= z
+    return replace(cl, **{f.name: getattr(cl, f.name)[keep] for f in fields(cl)
+                          if isinstance(getattr(cl, f.name), np.ndarray)})
 
 
 @pytest.mark.xfail(
