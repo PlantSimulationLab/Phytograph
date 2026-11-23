@@ -152,6 +152,7 @@ nav:
       - reference/index.md
       - File formats: reference/file-formats.md
       - Color modes: reference/color-modes.md
+      - QSM benchmark: reference/qsm-benchmark.md
       - Keyboard shortcuts: reference/shortcuts.md
   - For Developers:
       - developers/index.md

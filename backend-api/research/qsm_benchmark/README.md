@@ -1,0 +1,258 @@
+# QSM benchmark
+
+> **Reading this file:** sections are in the order the work was done
+> (2026-11-23). The early "Findings so far" numbers came from code that changed
+> during the run and are superseded; the current results are under
+> "Fix shipped in the working tree (v2)" and, for users, in
+> `docs/docs/reference/qsm-benchmark.md`. Result tables in `results/` are named
+> by variant: `old_9a597c4` = the code before the fix, `v2` = after.
+
+Validates Phytograph's QSM against destructively harvested trees, alongside
+published TreeQSM models of the same trees. Not shipped. Large per-tree outputs
+go to `out/` (gitignored); the scored tables in `results/` are committed.
+
+## Dataset: Demol et al. (2021)
+
+65 harvested trees from five Belgian stands, scanned with RIEGL VZ-400/VZ-1000:
+Fraxinus excelsior (FEXC, 15), Fagus sylvatica (FSYL, 15), Larix decidua (LXDC,
+5), Pinus sylvestris (PSYLA, PSYLB, 30). Each tree has a cleaned single-tree
+point cloud, its optimal TreeQSM (v2.3) model, and harvested fresh mass and
+density, from which whole-tree and stem woody volume were derived.
+
+- Demol, M. et al. (2021). *Trees* 35, 671–684. doi:10.1007/s00468-020-02067-7
+- Data: Zenodo doi:10.5281/zenodo.4557401, CC-BY-4.0
+
+Download into `example-datasets/qsm_benchmark/demol2021/`:
+
+```bash
+D=example-datasets/qsm_benchmark/demol2021; mkdir -p $D
+for f in Destructive_and_qsm_data_DEMOL.csv pointclouds_clean.7z optimal_QSMs.zip; do
+  curl -L -o $D/$f "https://zenodo.org/records/4557401/files/$f?download=1"; done
+# extract pointclouds_clean.7z to $D/clouds/ (7z or py7zr) and optimal_QSMs.zip to $D/qsms/
+```
+
+The cloud FEXC12 has no harvest record and is excluded from scoring.
+
+## Running
+
+From `backend-api/`:
+
+```bash
+# Phytograph: one JSON per tree per configuration
+venv/bin/python research/qsm_benchmark/run_demol.py --config app --jobs 6
+venv/bin/python research/qsm_benchmark/run_demol.py --config full --jobs 4
+# (also n30, n120, n250, vox10, vox20, vox40 for the resolution sweep)
+
+# TreeQSM + rTwig baseline (R, rTwig >= 1.0)
+venv/bin/python research/qsm_benchmark/export_treeqsm_cylinders.py
+Rscript research/qsm_benchmark/rtwig_demol.R
+
+# Score everything -> results/demol_per_tree.csv, results/demol_summary.csv
+venv/bin/python research/qsm_benchmark/analyze_demol.py
+```
+
+`run_demol.py` calls `main._qsm_pipeline`, the same function the app's Build QSM
+runs, with `QSMBuildRequest` defaults (twig radius 4.23 mm, axis termination on,
+fork symmetry 0.75).
+
+Configurations:
+
+| Config | Input to the QSM |
+|---|---|
+| `app` | stride-thinned to 60 000 points, as the app does |
+| `n30`, `n120`, `n250` | stride-thinned to 30k / 120k / 250k points |
+| `full` | every point (80k–930k per tree) |
+| `vox10`, `vox20`, `vox40` | one point per 10 / 20 / 40 mm voxel |
+
+## Methods compared
+
+| Method | Source |
+|---|---|
+| Phytograph | this repo, per configuration |
+| TreeQSM (published) | `qsm_mean_volume`, `qsm_stem_volumes` in the dataset CSV: the mean over the authors' repeated optimal-parameter TreeQSM runs |
+| TreeQSM + rTwig | rTwig `correct_radii` applied to the published optimal model, with genus twig radii from rTwig's database (Fraxinus 2.51, Fagus sylvatica 1.21, Larix 0.59, Pinus 3.01 mm) |
+
+## What the reference volume is (and is not)
+
+From Demol et al. (2021, *Trees*, Methods), which covers 31 of the 65 trees:
+
+- **Mass is measured.** Each felled tree was cut into a stem part (below the
+  first living branch > 5 cm diameter) and a crown part, and each part was
+  weighed fresh on site with a dynamometer (0.5 kg precision).
+- **Volume is derived:** fresh mass ÷ fresh wood density. Density was measured
+  on ~5 cm stem discs (Archimedes volume, over bark) at 1.3 m and every 3 m up
+  the main stem. No branch wood was sampled, so the crown's volume assumes
+  stem-disc density holds for branches and twigs.
+- **The density weighting uses TreeQSM.** The CSV's `FWD_corrected` equals
+  `Fresh_mass / Volume`, and the paper's volume-weighted density assigns each
+  QSM cylinder (> 7 cm diameter) the density of the nearest disc. So the
+  reference volume depends weakly on the TreeQSM model. The correction is small
+  (`FWD_corrected` differs from the base-disc density by about 1–3%).
+- **Pines were scanned with needles on** (larch, ash and beech leaf-off). The
+  paper does not say whether needles were stripped before weighing. If not,
+  pine crown "volume" includes needle mass converted at wood density.
+- **"Stem" here is not the QSM main axis.** It is the bole below the first
+  living branch > 5 cm, so the stem rows in `demol_summary.csv` compare
+  different quantities and should not be reported until Phytograph's volume
+  is cut at that height (which the CSV does not give).
+- The clouds were already voxel-thinned by the authors to 10 or 15 mm spacing
+  and range-filtered at 45 m. The authors themselves found TreeQSM could not
+  model branches < ~5 cm and restricted their own analysis to cylinders
+  > 7 cm.
+
+Net: total-tree volume is a measured mass with a density conversion, not a
+model output. Expect a few percent uncertainty from density, more in the pine
+crowns.
+
+## Metrics
+
+Against harvested volume: relative bias of the summed volume, mean absolute
+percentage error (MAPE), relative RMSE, R², and Lin's concordance correlation
+coefficient (CCC). "Stem" is Phytograph's rank-0 axis, TreeQSM's branch order 0,
+and the harvested main stem; these definitions are close but not identical
+(Phytograph's axis can end at a codominant fork).
+
+## Findings so far (2026-11-23)
+
+See `results/demol_summary.csv`.
+
+- At the app's default 60k-point input, Phytograph's total woody volume has a
+  +1.2% bias and CCC 0.93, against +21.8% and CCC 0.86 for the published
+  TreeQSM models.
+- **That result depends on point density.** Total-volume bias rises steadily
+  with input density (+8% at 30k, +1% at 60k, +14% at 120k, +21% at 250k, +27%
+  with every point, and +39–53% with voxel thinning). The excess sits in the
+  2–10 cm diameter classes (2–5 cm volume roughly triples from the app input
+  to every point; > 10 cm classes are stable). Branch length grows ~1.9× while
+  the < 2 cm class barely grows, so newly resolved branches are being given
+  radii of 1–5 cm. These small cylinders have LOW surface coverage (median
+  0.04–0.19) and mean fit residuals of 6–10 mm, comparable to their radius:
+  their radii are fitted at the noise level. Switching off the pipe-model bound
+  on 12 trees removed only ~5–8 points of the ~32-point app-to-full gap, so the
+  fitted radii themselves, not the pipe model, carry most of the inflation.
+- DBH (tape-measured, so free of the density conversion) is stable at every
+  density: bias −3% to −5%, MAPE 4–5%, vs TreeQSM −3.1% / 3.8%.
+- TreeQSM + rTwig: −11.7% bias, MAPE 10.8%, CCC 0.92 overall. It is best on
+  broadleaves and larch (FEXC −0.1%, FSYL −3.0%, LXDC −9.7%) but under-predicts
+  pine (−19% to −21%), where the Pinus genus twig radius is a poor proxy.
+- Stem volume is robust to density (bias within about +1% to +13%).
+- Larch (5 trees) is the worst case for both Phytograph and TreeQSM.
+
+## Synthetic Helios trees (exact ground truth)
+
+`make_helios_trees.py` grows 13 leaf-off trees with Helios PlantArchitecture
+(almond 3/6/10 y, apple 3/6 y, walnut 3/6 y, olive 3/6 y, pistachio 3/6 y,
+eastern redbud 3/10 y; seed 1; 2.2–7.6 m tall, trunk radius 14–108 mm), writes
+the exact cylinders and Helios shoot ranks as a ground-truth topology JSON, and
+ray-traces each tree from four positions with a RIEGL-like beam (7 mm exit,
+0.35 mrad): `hi` (0.04°, 5 mm range noise), `lo` (0.08°, 5 mm) and `hinoisy`
+(0.04°, 15 mm). Data go to `example-datasets/qsm_benchmark/helios/` (263 MB).
+`run_helios.py` runs every tree × scan × density config and scores it with
+`qsm.validation.report.build_report`; `summarize_helios.py` tabulates.
+
+Caveats: these are young orchard trees, so 67% of ground-truth volume sits in
+wood < 5 cm diameter (harsher than the Demol forest trees). Helios shoot rank
+keeps rank along a shoot's annual extensions and adds 1 at every lateral; it
+never ends an axis at a codominant fork, so it is not the same convention as
+Phytograph's axis termination.
+
+### Baseline (2026-11-23, `results/helios_baseline_per_run.csv`)
+
+Total volume bias vs exact truth (13 trees):
+
+| Scan | n30 | app (60k) | n120 | full | vox10 | vox20 |
+|---|---|---|---|---|---|---|
+| hi | +15% | +23% | +29% | +20% | +61% | +141% |
+| lo | +29% | +31% | +33% | +36% | +65% | +123% |
+| hinoisy | +100% | +129% | +163% | +150% | +254% | +493% |
+
+The error is fine-branch radius inflation: the 1–2 cm class is over by
++130–250%, wood < 1 cm is under-counted (it is either missed or absorbed into
+the inflated class), and median branch radius error is +31% to +240%. Range
+noise drives it most, then voxel thinning. Stem diameter at reference height is
+within about ±3% at 5 mm noise. This confirms the Demol finding with exact
+ground truth: branch radii are fitted at the noise level.
+
+### Candidate fix: geometric "measured" gate (2026-11-23)
+
+An independent study found that `qsm.cylinders._supported` admits a fitted radius
+as "measured" on a point count (>= 8 band points), so denser input admits more
+thin, inflated fits, which Stage E then propagates. `variants.py` implements the
+proposed geometric gate (`gapN`: largest empty azimuthal gap <= N deg; `rmadN`:
+radius >= N x fit residual). `run_*.py --fit-variant` applies it.
+
+On the synthetic trees (grid gap 90/120/150 x rmad 6/10/14, 13 trees, hi and
+hinoisy scans) it reduces the spread across densities but raises fine-branch
+volume: with the default 4.23 mm twig radius, `gap120+rmad10` gives hi-scan
+bias +18 / +36 / +63 / +114% (n30 / app / full / vox20) vs baseline +15 / +23 /
++20 / +141%. The cylinders it stops trusting fall back to the taper, whose
+fine-branch radii are also too large. On 6 trees (hi scan), using the species
+twig radius (median terminal radius, 1.5–4 mm) instead of 4.23 mm:
+
+| variant | app | full | vox20 | 1-2 cm class (full) |
+|---|---|---|---|---|
+| baseline, twig 4.23 mm | +44% | +20% | +187% | +191% |
+| baseline, species twig | +21% | +15% | +165% | +165% |
+| gap120+rmad10, twig 4.23 mm | +42% | +66% | +167% | +321% |
+| gap120+rmad10, species twig | +6% | +24% | +120% | +107% |
+
+The pipe-model bound is not a factor (off vs on changes < 5 points). So the gate
+fix is necessary but not sufficient: the fallback radius model for unmeasured
+fine branches needs to change too. Demol has not been re-run with any fix.
+
+## Fix shipped in the working tree (v2, 2026-11-23)
+
+Three changes, all with the thresholds chosen on the synthetic trees only:
+
+1. `qsm/cylinders.py`: a new per-cylinder flag `radius_anchor`. A fitted radius
+   anchors the Stage-E taper only if its band points leave no empty azimuthal
+   gap > 120° (`anchor_max_gap_deg`) and radius >= 6 x the fit's mean absolute
+   residual (`anchor_min_radius_over_mad`). `radius_measured` (point count) is
+   unchanged and still drives the continuation and fork decisions.
+2. `qsm/radius.py`: unmeasured cylinders taper as r = r_twig + s * GL^b with
+   b = 0.5 (`taper_exponent`, area-preserving branching; Treegraph, Yang et al.
+   2024) instead of the implicit 1/pipe_exponent = 0.4. A per-tree fitted b is
+   available (`taper_exponent=None`) but not the default: small trees have too
+   few anchors to fit it.
+3. `qsm/continuation.py`: forks within `fork_merge_radii` = 3 parent radii are
+   tested as one multi-way fork, so a headed tree's scaffold fork, which the
+   skeleton splits into a ladder of 2-way forks, still ends the trunk.
+
+`--fit-variant legacy` reproduces the old behaviour exactly (checked: identical
+numbers to the pre-change code on all 234 synthetic runs).
+
+### Synthetic trees (variant `v2` vs old code)
+
+| Scan | old: app / full / spread | v2: app / full / spread |
+|---|---|---|
+| hi (5 mm noise) | +23% / +20% / 126 pts | +5% / +23% / 57 pts |
+| lo (5 mm noise) | +31% / +36% / 94 pts | −2% / +14% / 38 pts |
+| hinoisy (15 mm) | +129% / +150% / 393 pts | +103% / +57% / 135 pts |
+
+15 mm noise on trunks of 15–48 mm radius is outside what any cylinder fit can
+resolve; both versions fail there (10–38x on the small olive/apple/almond
+trees). Stem diameter at reference height stays within ±4% (5 mm noise).
+
+### Demol harvest trees, run once with the frozen settings
+
+Total woody volume vs harvest, all 65 trees:
+
+| Config | old code | v2 |
+|---|---|---|
+| n30 | +8.1% | −6.5% |
+| app (60k) | +9.3% | −4.2% |
+| n120 | +13.4% | −1.9% |
+| n250 | +20.5% | +2.1% |
+| full | +35.1% | +5.9% |
+| vox10 | +39.1% | +9.5% |
+| vox20 | +53.7% | +8.4% |
+| vox40 | +48.9% | +2.3% |
+| spread | 46 pts | 16 pts |
+
+At the app default: bias −4.2%, MAPE 9.7%, CCC 0.96, against TreeQSM published
++21.8% / 25.9% / 0.86 and TreeQSM + rTwig −11.7% / 10.8% / 0.92. By species
+(app): ash −0.8%, beech −2.2%, Scots pine −12.6% and −5.9%, larch +17.5%
+(CCC 0.31). Larch remains a separate failure (dense whorls assigned to the stem
+axis at low density), as the independent study found. DBH unchanged (median
+−3.3%, MAPE 3.9%). Scaffold count still rises with density (median 23 at n30
+to 46 at full): topology is not yet density-invariant.
