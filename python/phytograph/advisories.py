@@ -27,8 +27,10 @@ ADVISORIES: Dict[str, str] = {
     "inventory.no_stem":
         "Some trees have no stem fitted: merged with a neighbour or occluded.",
     "qsm.inferred_radius":
-        "Most cylinder radii come from the taper model, not from the points "
-        "(surface coverage below the threshold).",
+        "Most of the wood's volume has radii from the taper model, not from the "
+        "points (the message gives the share by volume, by cylinder and per rank; "
+        "from a backend that does not say which radii it measured: most cylinders "
+        "under the surface-coverage threshold).",
     "qsm.basal_stems_joined":
         "The tree divides at its base (stems separating within the first level set "
         "above its lowest points), each stem with a ring of points of its own; the "

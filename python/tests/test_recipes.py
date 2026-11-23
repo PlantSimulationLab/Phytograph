@@ -260,3 +260,45 @@ def test_tree_qsms_refuses_a_tree_id_that_is_not_there(backend):
     with backend.open(FOREST) as c:
         with pytest.raises(recipes.RecipeError, match="not in tree_instance"):
             recipes.tree_qsms(c, tree_ids=[99], wood_method=None)
+
+
+def test_the_inferred_radius_advisory_weighs_the_wood_not_the_cylinders():
+    """A large tree at the app's 60 000 points has mostly unmeasured crown twigs
+    and a well-measured trunk holding most of the wood. Counted by cylinder it
+    read "100% of cylinder radii ... come from the taper model" (a 26 m L1 tree
+    whose trunk matched the scan's circles); by volume it is 15%, and nothing
+    to flag. A tree whose wood really is mostly modeled still gets it, with the
+    share by volume, by cylinder and per rank."""
+    from phytograph.results import QSM
+
+    def qsm(raw, cyls=()):
+        return QSM(cylinders=list(cyls), shoots=[], metrics={}, raw=raw)
+
+    by_rank = [{"rank": 0, "cylinders": 500, "volume_fraction": 0.86,
+                "inferred_fraction": 0.28, "inferred_volume_fraction": 0.06},
+               {"rank": 1, "cylinders": 600, "volume_fraction": 0.09,
+                "inferred_fraction": 0.73, "inferred_volume_fraction": 0.56},
+               {"rank": 2, "cylinders": 700, "volume_fraction": 0.04,
+                "inferred_fraction": 0.92, "inferred_volume_fraction": 0.80},
+               {"rank": 3, "cylinders": 74, "volume_fraction": 0.01,
+                "inferred_fraction": 0.95, "inferred_volume_fraction": 0.90}]
+    big = qsm({"radius_inferred_fraction": 0.81, "radius_inferred_volume_fraction": 0.145,
+               "radius_inferred_by_rank": by_rank},
+              [{"surf_cov": 0.3}] * 4)          # every cylinder under the old coverage test
+    cnt, vol, ranks = recipes._inferred_radius(big)
+    assert (cnt, vol) == (0.81, 0.145)
+    assert ranks[0] == pytest.approx(0.06) and ranks[2] == pytest.approx(0.82, abs=1e-9)
+    assert recipes._inferred_radius_advisory(cnt, vol, ranks) is None
+    assert [recipes._RANK_KEYS[r] for r in ranks] == ["trunk", "rank1", "rank2plus"]
+
+    small = qsm({"radius_inferred_fraction": 0.80, "radius_inferred_volume_fraction": 0.72,
+                 "radius_inferred_by_rank": [dict(r, inferred_volume_fraction=0.7)
+                                             for r in by_rank]})
+    msg = recipes._inferred_radius_advisory(*recipes._inferred_radius(small))
+    assert msg.startswith("72% of the wood's volume (80% of cylinders)")
+    assert "trunk 70%" in msg and "rank 2+ 70%" in msg
+
+    old = qsm({}, [{"surf_cov": 0.3}] * 3 + [{"surf_cov": 0.9}])   # a backend without flags
+    cnt, vol, ranks = recipes._inferred_radius(old)
+    assert (cnt, vol, ranks) == (0.75, None, {})
+    assert "surface coverage under 0.7" in recipes._inferred_radius_advisory(cnt, vol, ranks)

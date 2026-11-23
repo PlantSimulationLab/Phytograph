@@ -17,8 +17,11 @@ Part of the `phytograph` skill. Parameters named here are keywords of `Cloud.qsm
   trunk there is a convention: look before relying on rank 0 above that height.
 - `twig_radius_mm` anchors the radius taper at the tips; 4.23 is rTwig's published example, not
   your species.
-- Cylinders with `surf_cov < 0.7` have radii inferred from the taper model, not measured. Stem
-  volume is trustworthy; branch volume much less so.
+- Each cylinder's `radius_measured` says whether its radius was measured (its own fit stood on
+  at least 8 points in the radial band) or comes from the taper model; `qsm.raw` sums it up as
+  `radius_inferred_fraction` (cylinders), `radius_inferred_volume_fraction` (volume) and
+  `radius_inferred_by_rank`. Read the volume share: most crown twigs are inferred on any large
+  tree. `qsm.inferred_radius` fires when more than half the volume is inferred.
 - "No cylinders could be fitted: the skeleton reached only N of M points" means the crown is
   disconnected from the base (over-cropped trunk, over-thinned, or a single view).
 - Below 50 points, nothing is fitted.

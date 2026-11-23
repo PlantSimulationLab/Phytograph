@@ -237,7 +237,7 @@ The record lists each one as `{"code", "message", "step"}`. `run` also prints
 each one to stderr as one line:
 
 ```
-PHYTOGRAPH ADVISORY [qsm.inferred_radius] (qsm): 64% of cylinder radii have surface coverage under 0.7 …
+PHYTOGRAPH ADVISORY [qsm.inferred_radius] (qsm): 72% of the wood's volume (80% of cylinders) has radii from the taper model …
 ```
 
 Match on `code`, which never changes for a condition. The message may be
@@ -251,7 +251,7 @@ reworded. In `tree_qsms` each tree's advisories name the tree in `step`
 | `ground.dem_sparse` | Fewer than half of the DEM cells have ground. |
 | `inventory.tool_warning` | `tree_inventory` reported a warning. |
 | `inventory.no_stem` | Trees with no stem fitted (merged or occluded). |
-| `qsm.inferred_radius` | Most radii come from the taper model, not from the points. |
+| `qsm.inferred_radius` | Most of the wood's volume has radii from the taper model, not from the points; the message gives the share by volume, by cylinder and per rank (see [The QSM file](#the-qsm-file)). |
 | `qsm.basal_stems_joined` | The tree divides at its base; the extra stems are order-1 shoots off a short trunk (see [The QSM file](#the-qsm-file)). |
 | `qsm.codominant_fork` | The trunk meets near-equal stems: it ends there, or continues along the one carrying its axis farthest (where, in the message; see [The QSM file](#the-qsm-file)). |
 | `qsm.fragments_dropped` | Pieces at least 0.10 m across could not be connected to the base and are not in the QSM. |
@@ -364,6 +364,19 @@ termination stops it, `continues` otherwise), and the recipe gives a
 `qsm.codominant_fork` advisory naming each one. Which stem is "the trunk"
 there is a convention, not a measurement, so look at the picture when it
 matters; `fork_symmetry` moves where the trunk ends.
+
+Every cylinder says whether its radius was measured (`radius_measured`: its
+own fit stood on at least 8 points in the radial band) or comes from the taper
+model, and the response sums that up as `radius_inferred_fraction` (share of
+cylinders), `radius_inferred_volume_fraction` (share of the volume) and
+`radius_inferred_by_rank`. The `qsm` step records them as
+`inferred_radius_fraction`, `inferred_radius_volume_fraction` and
+`inferred_radius_volume_fraction_trunk` / `_rank1` / `_rank2plus`, and
+`qsm.inferred_radius` fires when more than half of the VOLUME is inferred. At
+60 000 points most cylinders of a large tree are crown twigs no fit can
+measure, so the count alone reads as a guess even where the trunk, which holds
+most of the wood, was measured all the way up; a backend that does not send
+these fields falls back to the old test (surface coverage under 0.7, by count).
 
 Pieces of the cloud that the skeleton cannot connect to the base (separated
 by more than the bridge distance, 15x the point spacing) are never a second

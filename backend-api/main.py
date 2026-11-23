@@ -21719,6 +21719,10 @@ class QSMCylinder(BaseModel):
     rank: int  # topological shoot rank with axis continuation (trunk = 0)
     surf_cov: Optional[float] = None  # surface coverage in [0,1]; low => one-sided
     mad: Optional[float] = None  # mean abs point-to-surface distance, meters
+    # True: the radius rests on this cylinder's own fit (accepted, >= 8 points
+    # in the radial band); False: it comes from the taper model. None on an
+    # imported QSM.
+    radius_measured: Optional[bool] = None
 
 
 class QSMShoot(BaseModel):
@@ -21768,6 +21772,14 @@ class QSMMetricsResponse(BaseModel):
     fractal: Optional[QSMFractalMetrics] = None
 
 
+class QSMRadiusInferenceByRank(BaseModel):
+    rank: int
+    cylinders: int
+    volume_fraction: float  # this rank's share of the model's volume
+    inferred_fraction: float  # share of this rank's cylinders with an inferred radius
+    inferred_volume_fraction: float  # share of this rank's volume that is inferred
+
+
 class QSMCodominantFork(BaseModel):
     """A fork on the trunk where no stem was clearly larger than the others
     (radius and subtree within the codominance bars): the trunk either ENDS
@@ -21804,12 +21816,19 @@ class QSMBuildResponse(BaseModel):
     largest_fragment_m: float = 0.0
     # Forks on the trunk where no stem was clearly larger (see QSMCodominantFork).
     codominant_forks: List[QSMCodominantFork] = []
+    # How much of the radius is the taper model's rather than measured
+    # (QSMCylinder.radius_measured), by cylinder count, by volume and per rank.
+    # None on an imported QSM, which carries no such flag.
+    radius_inferred_fraction: Optional[float] = None
+    radius_inferred_volume_fraction: Optional[float] = None
+    radius_inferred_by_rank: List[QSMRadiusInferenceByRank] = []
 
 
 # The topology report every built QSM carries, single and batch alike.
 _QSM_TOPOLOGY_FIELDS = ("basal_stems_joined", "fragments_dropped",
                         "fragment_points_dropped", "largest_fragment_m",
-                        "codominant_forks")
+                        "codominant_forks", "radius_inferred_fraction",
+                        "radius_inferred_volume_fraction", "radius_inferred_by_rank")
 
 
 def _qsm_to_response(qsm, m, points_used: int = 0) -> QSMBuildResponse:
@@ -21819,6 +21838,9 @@ def _qsm_to_response(qsm, m, points_used: int = 0) -> QSMBuildResponse:
     one are serialized identically -- the round trip is only lossless if both ends
     agree on this mapping, so there is exactly one copy of it.
     """
+    from qsm.metrics import radius_inference
+
+    inference = radius_inference(qsm) or {}
     return QSMBuildResponse(
         success=True,
         points_used=points_used,
@@ -21832,11 +21854,15 @@ def _qsm_to_response(qsm, m, points_used: int = 0) -> QSMBuildResponse:
             QSMCodominantFork(**{k: f[k] for k in ("x", "y", "z", "height_m", "arms", "trunk")})
             for f in qsm.meta.get("codominant_forks", [])
         ],
+        radius_inferred_fraction=inference.get("inferred_fraction"),
+        radius_inferred_volume_fraction=inference.get("inferred_volume_fraction"),
+        radius_inferred_by_rank=[QSMRadiusInferenceByRank(**r) for r in inference.get("by_rank", [])],
         cylinders=[
             QSMCylinder(
                 cyl_id=c.cyl_id, start=c.start.tolist(), end=c.end.tolist(),
                 radius=c.radius, parent_id=c.parent_id, shoot_id=c.shoot_id,
                 rank=c.rank, surf_cov=c.surf_cov, mad=c.mad,
+                radius_measured=c.radius_measured,
             )
             for c in qsm.cylinders
         ],
@@ -22144,7 +22170,7 @@ def _qsm_from_request(cylinders: List[QSMCylinder], shoots: List[QSMShoot]):
         _Cyl(
             cyl_id=c.cyl_id, start=c.start, end=c.end, radius=c.radius,
             parent_id=c.parent_id, shoot_id=c.shoot_id, rank=c.rank,
-            surf_cov=c.surf_cov, mad=c.mad,
+            surf_cov=c.surf_cov, mad=c.mad, radius_measured=c.radius_measured,
         )
         for c in cylinders
     ]

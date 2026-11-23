@@ -199,3 +199,44 @@ def compute_metrics(qsm: QSM) -> QSMMetrics:
         per_rank=per_rank,
         fractal=compute_fractal_dimension(qsm),
     )
+
+
+def radius_inference(qsm: QSM) -> dict | None:
+    """How much of the model's radius is INFERRED (the taper model) rather than
+    measured (``Cylinder.radius_measured``: the cylinder's own fit stood on at
+    least the fit's minimum of band points), by cylinder count, by volume, and
+    per rank. None for a QSM whose cylinders carry no such flag (imported or
+    hand-built).
+
+    By count alone this misleads: at the app's 60 000 points most cylinders of a
+    large tree are short crown twigs nobody could measure, while the trunk that
+    holds most of the wood is well seen. On a 26 m L1 tree 81% of cylinders are
+    inferred but 15% of the volume, 6% of the trunk's.
+    """
+    cyls = qsm.cylinders
+    if not cyls or all(c.radius_measured is None for c in cyls):
+        return None
+    vol = np.array([c.volume for c in cyls], dtype=np.float64)
+    inferred = np.array([not c.radius_measured for c in cyls])
+    rank = np.array([c.rank for c in cyls])
+    total = float(vol.sum())
+
+    def share(mask):
+        v = float(vol[mask].sum())
+        return float(vol[mask & inferred].sum() / v) if v > 0 else 0.0
+
+    by_rank = []
+    for r in sorted(set(rank.tolist())):
+        sel = rank == r
+        by_rank.append({
+            "rank": int(r),
+            "cylinders": int(sel.sum()),
+            "volume_fraction": float(vol[sel].sum() / total) if total > 0 else 0.0,
+            "inferred_fraction": float(inferred[sel].mean()),
+            "inferred_volume_fraction": share(sel),
+        })
+    return {
+        "inferred_fraction": float(inferred.mean()),
+        "inferred_volume_fraction": share(np.ones(len(cyls), dtype=bool)),
+        "by_rank": by_rank,
+    }

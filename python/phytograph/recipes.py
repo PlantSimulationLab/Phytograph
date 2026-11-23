@@ -50,8 +50,12 @@ NOISE_ADVISORY_FRACTION = 0.03
 NOISE_REFUSE_FRACTION = 0.20
 # The app thins a tree to 60 000 points before a QSM; /api/qsm/build does not.
 QSM_POINTS = 60_000
-# A QSM radius whose surface coverage is below this leans on the taper model.
+# A QSM radius whose surface coverage is below this leans on the taper model:
+# the test for a backend that does not say which radii it measured.
 QSM_INFERRED_RADIUS_COVERAGE = 0.7
+# qsm.inferred_radius fires when more than this share of the wood's VOLUME has
+# a radius from the taper model (the backend's `radius_inferred_volume_fraction`).
+QSM_INFERRED_RADIUS_VOLUME = 0.5
 # ICP is good when its RMSE is well under 1% of the cloud's size (docs: register-compare).
 REGISTRATION_RMSE_FRACTION = 0.01
 # segment_organs' plausible plant size, in meters (docs: segment-organs).
@@ -407,13 +411,15 @@ def _fit_one_tree(rec: RecipeRecord, cloud: "Cloud", *, remove_ground: bool,
             if isinstance(e.detail, dict) and e.detail.get("success") is False:
                 raise rec._fail(f"the QSM could not be built: {e.detail.get('error')}") from None
             raise
-        cov = np.array([c.get("surf_cov", np.nan) for c in q.cylinders], dtype=float)
-        inferred = float(np.mean(cov < QSM_INFERRED_RADIUS_COVERAGE)) if len(cov) else 0.0
+        inferred, inferred_vol, inferred_by_rank = _inferred_radius(q)
         # .get: a backend from before the topology report leaves them out.
         joined = int(q.raw.get("basal_stems_joined") or 0)
         dropped = int(q.raw.get("fragments_dropped") or 0)
         codominant = list(q.raw.get("codominant_forks") or [])
         rec._step("qsm", qsm_params, {"cylinders": len(q), "inferred_radius_fraction": inferred,
+                                      "inferred_radius_volume_fraction": inferred_vol,
+                                      **{f"inferred_radius_volume_fraction_{_RANK_KEYS[r]}": f
+                                         for r, f in inferred_by_rank.items()},
                                       "points_used": q.raw.get("points_used"),
                                       "tree_height_m": q.metrics.get("tree_height_m"),
                                       "trunk_diameter_mm": q.metrics.get("trunk_diameter_mm"),
@@ -439,15 +445,59 @@ def _fit_one_tree(rec: RecipeRecord, cloud: "Cloud", *, remove_ground: bool,
                         f"{largest:.2f} m across) could not be connected to the tree's base "
                         "and are not in the QSM: a gap wider than the bridge distance "
                         "(occlusion or over-thinning), or not part of this tree", "qsm")
-        if inferred > 0.5:
-            rec._advise("qsm.inferred_radius",
-                        f"{inferred:.0%} of cylinder radii have surface coverage under "
-                        f"{QSM_INFERRED_RADIUS_COVERAGE} and come from the taper model, not "
-                        "the points", "qsm")
+        message = _inferred_radius_advisory(inferred, inferred_vol, inferred_by_rank)
+        if message:
+            rec._advise("qsm.inferred_radius", message, "qsm")
         return q
     finally:
         for c in owned:
             c.close()
+
+
+# Step-summary suffixes for the per-rank inferred shares (ranks past 2 pooled).
+_RANK_KEYS = ("trunk", "rank1", "rank2plus")
+
+
+def _inferred_radius(q: "QSM") -> Tuple[float, Optional[float], Dict[int, float]]:
+    """(share of cylinders, share of volume, {rank: share of that rank's volume})
+    whose radius comes from the taper model. Volume and ranks need a backend
+    that says which radii it measured; without one the share of cylinders is
+    the surface-coverage test and the rest is (None, {}). Ranks past 2 are
+    pooled as rank 2."""
+    cnt = q.raw.get("radius_inferred_fraction")
+    vol = q.raw.get("radius_inferred_volume_fraction")
+    if cnt is None or vol is None:
+        cov = np.array([c.get("surf_cov", np.nan) for c in q.cylinders], dtype=float)
+        return (float(np.mean(cov < QSM_INFERRED_RADIUS_COVERAGE)) if len(cov) else 0.0), None, {}
+    pooled: Dict[int, List[float]] = {}
+    for r in q.raw.get("radius_inferred_by_rank") or []:
+        acc = pooled.setdefault(min(int(r["rank"]), 2), [0.0, 0.0])
+        acc[0] += r["volume_fraction"] * r["inferred_volume_fraction"]
+        acc[1] += r["volume_fraction"]
+    by_rank = {k: (a / b if b > 0 else 0.0) for k, (a, b) in sorted(pooled.items())}
+    return float(cnt), float(vol), by_rank
+
+
+def _inferred_radius_advisory(count: float, volume: Optional[float],
+                              by_rank: Dict[int, float]) -> Optional[str]:
+    """The qsm.inferred_radius message, or None when it does not apply: more
+    than QSM_INFERRED_RADIUS_VOLUME of the wood's VOLUME inferred, or, from a
+    backend that does not say which radii it measured, more than half the
+    cylinders under the coverage test. By count alone a large tree reads as a
+    guess whatever its trunk: most of its cylinders are crown twigs nobody could
+    measure at 60 000 points."""
+    if volume is None:
+        if count <= 0.5:
+            return None
+        return (f"{count:.0%} of cylinder radii have surface coverage under "
+                f"{QSM_INFERRED_RADIUS_COVERAGE} and come from the taper model, not the points")
+    if volume <= QSM_INFERRED_RADIUS_VOLUME:
+        return None
+    ranks = ", ".join(f"{('trunk', 'rank 1', 'rank 2+')[r]} {f:.0%}" for r, f in by_rank.items())
+    return (f"{volume:.0%} of the wood's volume ({count:.0%} of cylinders) has radii from "
+            f"the taper model, not the points (share of each rank's volume inferred: {ranks}); "
+            "a radius is measured where its cylinder's own fit stands on at least 8 points "
+            "in the radial band")
 
 
 def _codominant_message(forks: List[Dict[str, Any]]) -> str:

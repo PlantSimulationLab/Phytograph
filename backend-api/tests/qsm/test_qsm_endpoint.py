@@ -130,6 +130,25 @@ def test_fork_symmetry_knob_changes_the_result(client, headed_cloud):
     )
 
 
+def test_build_qsm_reports_the_inferred_radius_by_volume(client, cloud_points):
+    """Which radii the points measured is on every cylinder, and the share the
+    taper model supplied comes back by cylinder count, by volume and per rank,
+    consistent with those flags; on this well-scanned tree the trunk's radius
+    is measured, not a guess."""
+    body = build_qsm(client, {"points": cloud_points})
+    cyls = body["cylinders"]
+    assert all(isinstance(c["radius_measured"], bool) for c in cyls)
+    vol = np.array([np.pi * c["radius"] ** 2 * np.linalg.norm(np.subtract(c["end"], c["start"]))
+                    for c in cyls])
+    inferred = np.array([not c["radius_measured"] for c in cyls])
+    assert body["radius_inferred_fraction"] == pytest.approx(inferred.mean())
+    assert body["radius_inferred_volume_fraction"] == pytest.approx(vol[inferred].sum() / vol.sum())
+    ranks = {r["rank"]: r for r in body["radius_inferred_by_rank"]}
+    assert sum(r["cylinders"] for r in ranks.values()) == len(cyls)
+    assert sum(r["volume_fraction"] for r in ranks.values()) == pytest.approx(1.0)
+    assert ranks[0]["inferred_volume_fraction"] < 0.5
+
+
 def test_build_qsm_topology_consistent(client, cloud_points):
     """Parent links are valid: exactly one root cylinder (parent -1), and every
     other parent_id references an existing cylinder."""
