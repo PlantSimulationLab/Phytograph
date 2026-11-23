@@ -391,6 +391,21 @@ them, and the hard-coded parameters you can't see in the UI.
       otherwise balloon a thin branch's base fit). It only ever *lowers*
       the child, so a thin parent fit can never cascade outward.
 
+    **Only measured radii are data.** A cylinder's radius counts as
+    measured when its fit was accepted with at least 8 points in the
+    radial band (the fit's own minimum for trusting a radius). The rest —
+    cylinders whose fit failed and kept the skeleton's point-count guess,
+    or stood on a handful of points — are not fed to the taper: each takes
+    the pipe-model taper through the measured cylinders on its shoot,
+    r = r_twig + s·GL^(1/2.5), with s interpolated between the measured
+    cylinders either side, and a shoot with no measured cylinder starts at
+    the pipe model's share of the cylinder it grows from. Child-shoot bases
+    are capped at their parent before the pipe-model bound as well, so a
+    branch fitted fatter than its parent cannot inflate it. Before this, a
+    fitted cylinder next to an unfitted one stepped by up to 5x along the
+    same branch; held to circles fitted to full-density scans, the
+    point-count guesses read 0.12-0.45 of the bark's radius.
+
     The correction **only changes radius** — topology, shoots, and ranks
     are never touched.
 

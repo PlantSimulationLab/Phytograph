@@ -480,6 +480,7 @@ def fit_qsm_cylinders(
         )
 
         nc = _clone(c)
+        nc.radius_measured = False
         if fit is None:
             nc.surf_cov = (
                 _surface_coverage(pts, c.start, c.end, c.radius, opts)
@@ -518,13 +519,29 @@ def fit_qsm_cylinders(
             nc.surf_cov = fit.surf_cov
             nc.mad = fit.mad
             n_fit += 1
+            nc.radius_measured = _supported(fit, opts)
         else:
             nc.surf_cov = fit.surf_cov
             nc.mad = fit.mad
         new_cyls.append(nc)
 
     _reconnect_child_bases(new_cyls, qsm)
-    return _rebuild(qsm, new_cyls, fitted=n_fit, reason="ok")
+    out = _rebuild(qsm, new_cyls, fitted=n_fit, reason="ok")
+    out.meta["n_radius_measured"] = sum(1 for c in new_cyls if c.radius_measured)
+    return out
+
+
+def _supported(fit: _FitResult, opts: CylinderFitOptions) -> bool:
+    """Do the points constrain this accepted fit's radius? At least
+    ``runaway_min_band_points`` points in the radial band -- the guard's own
+    "minimum to trust a fitted radius at all", which it applies only to an
+    inflated fit: one that is not inflated past the provisional radius is
+    accepted whatever its support (on a real 26 m tree, a 46.5 mm radius on 2
+    band points). Angular coverage is not required here: a cylinder is one
+    skeleton bin long and seldom wraps half a circle, and held to circles
+    fitted to the full-density scans, accepted fits with 8+ band points read
+    1.00-1.03 of the bark's radius (median) whether or not they did."""
+    return bool(fit.reliable and fit.n_band_points >= opts.runaway_min_band_points)
 
 
 def _reconnect_child_bases(cyls: list[Cylinder], qsm: QSM) -> None:
@@ -646,7 +663,7 @@ def _clone(c: Cylinder) -> Cylinder:
     return Cylinder(
         cyl_id=c.cyl_id, start=c.start.copy(), end=c.end.copy(), radius=c.radius,
         parent_id=c.parent_id, shoot_id=c.shoot_id, rank=c.rank,
-        surf_cov=c.surf_cov, mad=c.mad,
+        surf_cov=c.surf_cov, mad=c.mad, radius_measured=c.radius_measured,
     )
 
 

@@ -353,3 +353,75 @@ def test_render_overlay_for_visual_check():
         title="Phase E: radius-corrected (linewidth=radius) vs GT after fat-branch injection",
     )
     assert out.exists() and out.stat().st_size > 1000  # a real render, not blank
+
+
+# --------------------------------------------------------------------------
+# A radius the points did not measure is not data: no steps along a branch
+# --------------------------------------------------------------------------
+
+
+def _stem_seen_sparsely_above(z_sparse=1.0, keep=0.05):
+    """A 2 m stem, 0.08 m in radius at the base (0.056 m at the top), with one
+    lateral, scanned densely below ``z_sparse`` and at ``keep`` of that density
+    above (the lateral's tip included): per-cylinder fits fail up there, and
+    those cylinders keep the skeleton's point-count proxy radius (0.0015 x
+    sqrt(points)) instead of the 60-70 mm the bark has. Before the fix the
+    taper read the proxies as measurements and PAVA honored the drop: 2.6x
+    between two consecutive trunk cylinders, and 40 mm where the bark is 66."""
+    from qsm.validation.synthetic import _Builder
+
+    b = _Builder()
+    trunk = b.add_shoot(start=[0, 0, 0], direction=[0, 0, 1], length=2.0,
+                        radius_base=0.08, radius_tip=0.056, rank=0, n_seg=20)
+    i = b.cyl_at_fraction(trunk, 0.5)
+    b.add_shoot(start=b.cylinders[i].end, direction=[1, 0, 0.7], length=0.8,
+                radius_base=0.015, radius_tip=0.008, rank=1, n_seg=8,
+                parent_shoot_id=trunk.shoot_id, parent_cyl_id=i)
+    gt = b.build(meta={"name": "stem_seen_sparsely_above"})
+    cloud = sample_cloud(gt, seed=5, points_per_m2=6000, noise_sigma=0.001)
+    rng = np.random.default_rng(1)
+    sparse = cloud[:, 2] > z_sparse
+    kept = ~sparse | (rng.random(len(cloud)) < keep)
+    return gt, cloud[kept]
+
+
+def _within_shoot_ratios(qsm):
+    by = qsm.cylinder_by_id()
+    out = []
+    for c in qsm.cylinders:
+        p = by.get(c.parent_id)
+        if p is not None and p.shoot_id == c.shoot_id:
+            out.append(max(p.radius, c.radius) / min(p.radius, c.radius))
+    return np.array(out)
+
+
+def test_unmeasured_radii_do_not_step_along_a_branch():
+    gt, cloud = _stem_seen_sparsely_above()
+    fit = fit_qsm_cylinders(segments_to_qsm(extract_skeleton(cloud)), cloud)
+    corr = correct_radii(fit, RadiusCorrectionOptions(twig_radius=TWIG_R))
+    ratios = _within_shoot_ratios(corr)
+    assert ratios.max() <= 2.0, f"radius steps {ratios.max():.2f}x inside a shoot"
+    # And the sparsely seen trunk stays a trunk: within 25% of the bark's
+    # radius, not the point-count proxy (a third of it).
+    upper = [c for c in corr.cylinders if c.rank == 0 and c.start[2] > 1.0]
+    assert upper
+    for c in upper:
+        z = 0.5 * (c.start[2] + c.end[2])
+        true_r = 0.08 + (0.056 - 0.08) * z / 2.0
+        assert c.radius == pytest.approx(true_r, rel=0.25), (z, c.radius, true_r)
+    # The stretch really was unmeasured (else this tests nothing).
+    assert any(c.rank == 0 and c.start[2] > 1.0 and not getattr(c, "radius_measured", False)
+               for c in fit.cylinders)
+
+
+def test_a_fit_on_a_few_points_is_not_measured():
+    """Stage D accepts a fit that is not inflated past the provisional radius
+    whatever its support; only one with runaway_min_band_points band points is
+    MEASURED (on a real 26 m tree an accepted 46.5 mm radius stood on 2)."""
+    _, _, fit = _fit()
+    from qsm.cylinders import CylinderFitOptions
+
+    assert any(c.radius_measured for c in fit.cylinders)
+    assert all(c.radius_measured is not None for c in fit.cylinders)
+    assert fit.meta["n_radius_measured"] == sum(bool(c.radius_measured) for c in fit.cylinders)
+    assert CylinderFitOptions().runaway_min_band_points == 8
