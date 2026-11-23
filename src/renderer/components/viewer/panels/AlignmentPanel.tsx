@@ -102,10 +102,10 @@ export function AlignmentPanel({
 
         {/* Coverage Statistics */}
         <div className="bg-neutral-700/50 rounded p-2">
-          <div className="text-[10px] text-neutral-400 mb-1">Coverage (points within distance)</div>
+          <div className="text-[10px] text-neutral-400 mb-1">Coverage (points within a fraction of the bounding-box diagonal)</div>
           <div className="space-y-1 text-xs">
             <div className="flex justify-between items-center">
-              <span className="text-neutral-400">&lt; 1mm:</span>
+              <span className="text-neutral-400">&lt; 0.1% diag:</span>
               <div className="flex items-center gap-2">
                 <div className="w-16 h-1.5 bg-neutral-600 rounded-full overflow-hidden">
                   <div
@@ -117,7 +117,7 @@ export function AlignmentPanel({
               </div>
             </div>
             <div className="flex justify-between items-center">
-              <span className="text-neutral-400">&lt; 5mm:</span>
+              <span className="text-neutral-400">&lt; 0.5% diag:</span>
               <div className="flex items-center gap-2">
                 <div className="w-16 h-1.5 bg-neutral-600 rounded-full overflow-hidden">
                   <div
@@ -129,7 +129,7 @@ export function AlignmentPanel({
               </div>
             </div>
             <div className="flex justify-between items-center">
-              <span className="text-neutral-400">&lt; 10mm:</span>
+              <span className="text-neutral-400">&lt; 1% diag:</span>
               <div className="flex items-center gap-2">
                 <div className="w-16 h-1.5 bg-neutral-600 rounded-full overflow-hidden">
                   <div

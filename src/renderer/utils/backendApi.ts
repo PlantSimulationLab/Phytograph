@@ -4257,9 +4257,9 @@ export interface AlignmentDistanceResponse {
   percentile_90?: number;
   percentile_95?: number;
   percentile_99?: number;
-  points_within_1mm?: number;   // Percentage of points within 1mm
-  points_within_5mm?: number;   // Percentage of points within 5mm
-  points_within_10mm?: number;  // Percentage of points within 10mm
+  points_within_1mm?: number;   // % of points within 0.1% of the bbox diagonal (field name is historical)
+  points_within_5mm?: number;   // % of points within 0.5% of the bbox diagonal (field name is historical)
+  points_within_10mm?: number;  // % of points within 1% of the bbox diagonal (field name is historical)
   point_count?: number;
 }
 

@@ -584,10 +584,10 @@ The **Alignment** panel opens with point-to-mesh distance statistics:
 
 - **Mean / Median / RMSE** and **standard deviation**
 - **Min / Max** distance and the **90th / 95th / 99th percentiles**
-- **Coverage** — the share of cloud points within three distance bands. The
-  panel labels these *< 1mm*, *< 5mm*, and *< 10mm*, but they are **relative**,
-  not absolute: the thresholds are 0.1%, 0.5%, and 1% of the cloud's
-  bounding-box diagonal. On a 10 m cloud, "< 1mm" means within 10 mm
+- **Coverage** — the share of cloud points within three distance bands,
+  labelled *< 0.1% diag*, *< 0.5% diag*, and *< 1% diag*. The bands are
+  **relative**, not absolute: the thresholds are 0.1%, 0.5%, and 1% of the
+  cloud's bounding-box diagonal. On a 10 m cloud, "< 0.1% diag" means within 10 mm
 - The **point count** the statistics were computed from
 
 ## Cloud-to-mesh ICP (snap to fit)

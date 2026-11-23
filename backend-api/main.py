@@ -47401,9 +47401,9 @@ class C2MDistanceResponse(BaseModel):
     percentile_95: Optional[float] = None
     percentile_99: Optional[float] = None
     # Coverage metrics
-    points_within_1mm: Optional[float] = None  # Percentage of points within 1mm
-    points_within_5mm: Optional[float] = None  # Percentage of points within 5mm
-    points_within_10mm: Optional[float] = None  # Percentage of points within 10mm
+    points_within_1mm: Optional[float] = None  # % within 0.1% of bbox diagonal (name is historical)
+    points_within_5mm: Optional[float] = None  # % within 0.5% of bbox diagonal (name is historical)
+    points_within_10mm: Optional[float] = None  # % within 1% of bbox diagonal (name is historical)
     # Raw data for visualization (optional, can be large)
     point_count: Optional[int] = None
 
