@@ -116,6 +116,49 @@ Diameter at 1.3 m on the reconstructed trunk against the tape-measured DBH:
 **−3.3%** median, **3.9%** mean absolute error at the app default, stable across
 input densities. TreeQSM's own DBH on the same trees: −3.1% / 3.8%.
 
+## Speed, and other QSM tools
+
+The same 65 harvested trees were reconstructed by three other open tools on
+the same computer (Apple M2 Pro, 16 GB), one tree and one tool at a time,
+single-threaded, from the same clouds at full resolution:
+[TreeQSM](https://github.com/InverseTampere/TreeQSM) v2.4.1 (MATLAB),
+[AdTree](https://github.com/tudelft3d/AdTree) and
+[raycloudtools](https://github.com/csiro-robotics/raycloudtools) (both C++).
+
+| Tool | Time per tree (median) | All 65 trees | Bias | Mean abs. error | Concordance |
+|---|---|---|---|---|---|
+| **Phytograph** (app default, 60 000 points) | 4.8 s | 5.2 min | −6.5% | **7.0%** | 0.97 |
+| **Phytograph** (every point) | 15.7 s | 20.5 min | −3.8% | 7.7% | **0.98** |
+| raycloudtools | **1.0 s** | 1.3 min | −9.6% | 11.4% | 0.95 |
+| AdTree | 4.4 s | 5.9 min | +156% | 178% | 0.10 |
+| TreeQSM, one run | 61.8 s | 89 min | (see below) | | |
+| TreeQSM, the authors' optimized models | — | — | +21.8% | 25.9% | 0.86 |
+
+- **TreeQSM** takes about 4.6 times as long per run as Phytograph at the same
+  input, and it needs its parameters optimized for each tree: the published
+  models of these trees took 70 runs each, about 72 minutes per tree here.
+  Phytograph runs once, with no parameters to tune. (Its accuracy row uses the
+  authors' published models; a single run of the current TreeQSM version with
+  the same parameters read about 30% higher.)
+- **raycloudtools** is the fastest tool and the closest in accuracy on ash
+  and beech, but weaker on larch (−26%) and pine (−18%). It is faster mainly
+  because it does not fit branch radii to the points: each branch's radius
+  comes from a tree-wide taper and an area-preserving split rule (its own
+  documentation says so), while Phytograph fits every cylinder to its own
+  points (about two-thirds of Phytograph's time) and resolves about 5–10 times
+  as many cylinders. raycloudtools is also compiled C++, where Phytograph's
+  fitting loop is Python.
+- **AdTree** is bimodal: a quarter of the trees are within 18%, but on half
+  its trunk is up to three times too thick its whole height, so volume is not
+  reliable.
+
+What each tool hands back also differs. Phytograph returns continuous shoots
+with a rank (trunk, scaffolds, secondaries). raycloudtools returns a chain of
+short cylinders with parent links and no branch grouping or rank; AdTree
+returns a skeleton graph without branch identities and a branch mesh in
+thousands of unjoined pieces; TreeQSM returns cylinders with branch order but
+no codominant-fork handling.
+
 ## Synthetic trees
 
 ### Data
