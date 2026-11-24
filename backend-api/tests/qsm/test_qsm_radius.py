@@ -286,13 +286,15 @@ def test_cross_fork_cap_clears_all_violations_on_real_tree():
     ]
     assert not violations, f"{len(violations)} child>parent fork violations remain"
 
-    # With the density-free taper anchors (CylinderFitOptions.anchor_*) and the
-    # area-preserving taper the defect no longer arises before the cap. Rebuild
+    # With the density-free taper anchors (CylinderFitOptions.anchor_*), the
+    # distal-length bound (pipe_clip_*) and the area-preserving taper the defect
+    # no longer arises before the cap. Rebuild
     # with the pre-2026-11-23 settings, where it does, to keep proving the cap
     # clears it.
     legacy_fit = fit_qsm_cylinders(
         segments_to_qsm(extract_skeleton(points)), points,
-        CylinderFitOptions(anchor_max_gap_deg=0.0, anchor_min_radius_over_mad=0.0))
+        CylinderFitOptions(anchor_max_gap_deg=0.0, anchor_min_radius_over_mad=0.0,
+                           pipe_clip_ratio=0.0))
     legacy = correct_radii(legacy_fit, RadiusCorrectionOptions(taper_exponent=0.4))
     by_id = legacy.cylinder_by_id()
     assert legacy.meta["cross_fork_capped"] >= 1  # the defect was present...

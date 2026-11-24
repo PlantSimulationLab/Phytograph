@@ -7,17 +7,16 @@ radius, length and rank. Both are run with the same code the app uses, at the
 defaults you get when you click **Build QSM**.
 
 !!! summary "In short"
-    - On 65 harvested trees, total woody volume is within **−4.2%** of harvest
-      on average (mean absolute error 9.7%, concordance 0.96) at the app's
+    - On 65 harvested trees, total woody volume is within **−6.7%** of harvest
+      on average (mean absolute error 7.1%, concordance 0.97) at the app's
       default input, against +21.8% for the published TreeQSM models of the
       same trees and −11.7% for TreeQSM corrected with rTwig.
-    - The answer does not depend much on how dense the input cloud is: the bias
-      stays between −7% and +10% from 30 000 points to every point.
+    - The answer barely depends on how dense the input cloud is: the bias
+      stays between −7.3% and −1.8% from 30 000 points to every point.
     - Trunk diameter at breast height is 3% low on average (4% mean absolute
       error), the same as TreeQSM.
-    - Larch, with its dense whorls, is the weak case (+17%), and very noisy
-      scans of thin trees (range noise comparable to the trunk radius) are
-      outside what any cylinder fit can resolve.
+    - Scots pine reads 7–13% low, possibly partly because the pines were
+      weighed with needles; scaffold counts still rise with input density.
 
 ## Harvested trees
 
@@ -65,7 +64,7 @@ total woody volume:
 
 | Method | Bias | Mean abs. error | RMSE (rel.) | R² | Concordance (CCC) |
 |---|---|---|---|---|---|
-| **Phytograph** | **−4.2%** | **9.7%** | **15.8%** | **0.94** | **0.96** |
+| **Phytograph** | **−6.7%** | **7.1%** | **13.1%** | **0.98** | **0.97** |
 | TreeQSM | +21.8% | 25.9% | 35.1% | 0.85 | 0.86 |
 | TreeQSM + rTwig | −11.7% | 10.8% | 21.6% | 0.92 | 0.92 |
 
@@ -73,11 +72,11 @@ By species (bias, Phytograph / TreeQSM / TreeQSM + rTwig):
 
 | Species | Phytograph | TreeQSM | TreeQSM + rTwig |
 |---|---|---|---|
-| Ash | −0.8% | +35.3% | −0.1% |
-| Beech | −2.2% | +20.8% | −3.0% |
-| Larch | +17.5% | +111.0% | −9.7% |
-| Scots pine A | −12.6% | +3.2% | −20.5% |
-| Scots pine B | −5.9% | +10.9% | −19.1% |
+| Ash | −3.1% | +35.3% | −0.1% |
+| Beech | −3.0% | +20.8% | −3.0% |
+| Larch | −4.0% | +111.0% | −9.7% |
+| Scots pine A | −13.4% | +3.2% | −20.5% |
+| Scots pine B | −7.3% | +10.9% | −19.1% |
 
 ### Input density
 
@@ -86,21 +85,30 @@ from the same clouds thinned to different densities:
 
 | Input | Bias | Mean abs. error | CCC |
 |---|---|---|---|
-| 30 000 points | −6.5% | 8.3% | 0.96 |
-| 60 000 points (app) | −4.2% | 9.7% | 0.96 |
-| 120 000 points | −1.9% | 8.1% | 0.98 |
-| 250 000 points | +2.1% | 10.9% | 0.98 |
-| every point | +5.9% | 14.3% | 0.95 |
-| one point per 10 mm voxel | +9.5% | 15.7% | 0.92 |
-| one point per 20 mm voxel | +8.4% | 12.8% | 0.95 |
-| one point per 40 mm voxel | +2.3% | 10.3% | 0.97 |
+| 30 000 points | −7.3% | 8.1% | 0.96 |
+| 60 000 points (app) | −6.7% | 7.1% | 0.97 |
+| 120 000 points | −5.1% | 7.0% | 0.98 |
+| 250 000 points | −4.2% | 8.0% | 0.98 |
+| every point | −3.8% | 7.7% | 0.98 |
+| one point per 10 mm voxel | −2.6% | 7.1% | 0.98 |
+| one point per 20 mm voxel | −1.8% | 7.2% | 0.99 |
+| one point per 40 mm voxel | −3.5% | 7.0% | 0.98 |
 
-This was not always so. Before the fix described in
-[Build a QSM → Radius correction](../workflows/build-qsm.md#how-it-works),
-the bias climbed from +8% at 30 000 points to +54% at 20 mm voxels: a denser
-cloud let more thin branches be "measured" at the scanner's noise level, with
-radii far too large. The thresholds of the fix were chosen on the synthetic
-trees below and only then run, once, on these harvested trees.
+This was not always so. Before the fixes described in
+[Build a QSM → How it works](../workflows/build-qsm.md#how-it-works), the bias
+climbed from +8% at 30 000 points to +54% at 20 mm voxels: a denser cloud let
+more thin branches be "measured" at the scanner's noise level, with radii far
+too large. A second fix, a bound on each branch's radius from the wood it
+grows from, removed the larch error (+60% → +10% at full density), where
+unresolved spur shoots and twigs inflated thin branches.
+
+!!! note "How the settings were chosen"
+    The thresholds of both fixes were chosen on the synthetic trees below and
+    only then run on these harvested trees, once each. Two disclosures: the
+    synthetic trees rarely show the twig halos that inflate larch branches, so
+    the larch result is out of sample but its mechanism was barely present
+    where the bound was tuned; and while developing the bound one rejected
+    early variant was tried on a single larch tree before the rule was frozen.
 
 ### Trunk diameter
 
@@ -135,22 +143,22 @@ Total woody volume against the exact truth (all 13 trees):
 
 | Scan | 30k pts | 60k (app) | 120k | every point | 10 mm voxels | 20 mm voxels |
 |---|---|---|---|---|---|---|
-| fine | −4% | +5% | +11% | +23% | +37% | +53% |
-| coarse | −2% | −2% | +12% | +14% | +29% | +36% |
-| fine, noisy | +167% | +103% | +192% | +57% | +190% | +182% |
+| fine | −10% | +1% | +7% | +15% | +13% | +19% |
+| coarse | −10% | −3% | +3% | +9% | +11% | +11% |
+| fine, noisy | +5% | +12% | +7% | −2% | −1% | +38% |
 
-Stem diameter is within ±4% at 5 mm noise. Fine branches (1–2 cm diameter)
-are still overestimated, by roughly a factor of two to three in volume, and
-wood under 1 cm is partly missed; the two partly cancel in the total.
-
-With 15 mm range noise on trunks only 15–48 mm in radius, no cylinder fit can
-recover the radius, and volume is overestimated several-fold on the smallest
-trees. Keep range noise well below the radius of the wood you want to measure.
+Stem diameter is within ±2% at 5 mm noise (but +32% at 15 mm noise, where
+the noise rivals the trunk radius of these young trees). Fine branches
+(1–2 cm diameter) are still overestimated, by roughly a factor of two to
+three in volume, while wood under 1 cm and 2–5 cm branches are
+underestimated; the errors partly cancel in the total.
 
 ## Known limitations
 
-- **Larch** (+17.5%, CCC 0.31): dense branch whorls along the stem are partly
-  absorbed into the trunk axis. Under investigation.
+- **Larch at full density** is still +10%, mostly wood under 2 cm (at the
+  app default it is −4%).
+- **Scots pine** reads 7–13% low; part of that may be the reference, since
+  the pines were scanned and possibly weighed with needles.
 - **Scaffold count still depends on density** (median 23 at 30 000 points to
   46 with every point on the harvested trees): a denser cloud resolves more
   side branches, and some of them pass the size floors for a scaffold.
@@ -159,8 +167,7 @@ trees. Keep range noise well below the radius of the wood you want to measure.
   cylinders down to the **twig radius**, so that setting matters on trees
   with much fine wood. On the synthetic trees, entering each species' true
   twig radius (1.5–4 mm) instead of the 4.23 mm default moved total volume by
-  about −20 to −25 points (fine scan: +5% → −20% at 60 000 points, +23% → −5%
-  with every point). The default happens to suit the harvested forest trees;
+  about −20 to −25 points (measured before the branch-radius bound was added). The default happens to suit the harvested forest trees;
   for small orchard trees, check the volume against the twig radius you use.
 
 ## Reproducing

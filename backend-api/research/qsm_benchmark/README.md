@@ -256,3 +256,62 @@ At the app default: bias −4.2%, MAPE 9.7%, CCC 0.96, against TreeQSM published
 axis at low density), as the independent study found. DBH unchanged (median
 −3.3%, MAPE 3.9%). Scaffold count still rises with density (median 23 at n30
 to 46 at full): topology is not yet density-invariant.
+
+## Distal-length bound (v3, 2026-11-24)
+
+Larch was +17.5% (CCC 0.31) at the app default and +60% at full under v2. A
+follow-up study (scripts and diagnostics kept outside the repo) found the trunk
+correct (within ~1 cm of the TreeQSM taper to 14 m; the 0.5 m radius cap never
+hit) and the excess in branch wood. Nearest-axis assignment hands a thin
+branch the unresolved spur shoots and twigs within 0.5 m, which form a SHELL
+4–8 cm round a ~1 cm branch, so the fit inflates and still passes the anchor
+tests (interior-fill / ring-shape tests do not separate it from real bark);
+Stage E then spreads the inflated anchor's taper scale over its subtree.
+
+Fix (`qsm/cylinders.py`, `CylinderFitOptions.pipe_clip_*`): fit root to tip;
+bound each branch fit by b = s_bound * sqrt(GL) + 5 mm with
+s_bound = min(parent's s_bound, 2 x r_parent / sqrt(GL_parent)) (area-
+preserving branching; never grows toward the tips); refit a wider fit from the
+points within b of the skeleton axis, else leave the radius to the taper. The
+root and fits with SurfCov >= 0.7 are exempt. `--fit-variant clip0` disables
+it (reproduces v2 exactly, checked).
+
+Chosen on the synthetic trees (K = 1.5 / 2 / 3, mean MAPE 59.5 / 58.8 / 59.8;
+the SurfCov exemption added because a blunt-ended 45 mm test stem was clipped).
+Disclosures: the Helios trees rarely show the twig halo (1% of anchors vs 40% on
+larch), so the larch result is out of sample but the mechanism was barely
+present in tuning; one rejected early variant was smoke-tested on LXDC3 before
+freezing. An alternative Stage E gate (drop branch anchors whose taper scale
+exceeds 2x the parent's, factor partly chosen on Demol) gave similar results
+and is unnecessary on top of this bound (< 1 point).
+
+### Demol, run once (variant `v3`; `results/demol_v3_*.csv`)
+
+| Config | v2 | v3 |
+|---|---|---|
+| n30 | −6.5% | −7.3% |
+| app | −4.2% (MAPE 9.7, CCC 0.96) | −6.7% (MAPE 7.1, CCC 0.97) |
+| n120 | −1.9% | −5.1% |
+| n250 | +2.1% | −4.2% |
+| full | +5.9% (MAPE 14.3, CCC 0.95) | −3.8% (MAPE 7.7, CCC 0.98) |
+| vox10 | +9.5% | −2.6% |
+| vox20 | +8.4% | −1.8% |
+| vox40 | +2.3% | −3.5% |
+| spread | 16 pts | 5.5 pts |
+
+By species, app / full: ash −3.1 / −1.7%, beech −3.0 / +1.2%, larch −4.0 /
++10.1% (CCC 0.97 / 0.95; was 0.31 / 0.29), pine A −13.4 / −12.9%, pine B −7.3 /
+−5.4%. The pines drop ~8 points at full vs v2 (needle-on reference caveat).
+DBH unchanged (median −3.4%, MAPE 4.0% at app). Scaffold count still rises
+with density (23 at n30 to 46 at full).
+
+### Synthetic trees (variant `v3`)
+
+| Scan | n30 | app | n120 | full | vox10 | vox20 | spread |
+|---|---|---|---|---|---|---|---|
+| hi | −9.8% | +0.5% | +6.7% | +15.4% | +13.3% | +19.1% | 29 pts (v2 57) |
+| lo | −10.1% | −3.2% | +3.0% | +8.8% | +10.5% | +10.6% | 21 pts (v2 38) |
+| hinoisy | +5.0% | +12.1% | +6.9% | −2.2% | −1.3% | +37.7% | 40 pts (v2 135) |
+
+Stem diameter within ±1% at 5 mm noise (+32% median at 15 mm noise). The 2–5 cm
+class goes more negative (hi full −21%, was −8%).

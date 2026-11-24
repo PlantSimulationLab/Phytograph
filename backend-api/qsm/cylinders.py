@@ -127,6 +127,28 @@ class CylinderFitOptions:
     # (research/qsm_benchmark), never on the Demol harvest trees used to test them.
     anchor_min_radius_over_mad: float = 6.0
 
+    # --- distal-length (pipe-model) bound on a branch's fitted radius ---
+    # Nearest-axis assignment hands a thin branch every unresolved twig and spur
+    # point within reach (max_assign_dist), and on a twiggy crown (larch spur
+    # shoots) those form a shell 4-8 cm round a ~1 cm branch: the fit inflates
+    # 5x and, being a shell, passes the anchor tests above. Area-preserving
+    # branching says a branch carries no more cross-section per sqrt(distal
+    # length) than the wood it grows from, so cylinders are fitted root to tip
+    # and each may be at most
+    #     b = s_bound * sqrt(GL) + pipe_clip_abs,
+    #     s_bound = min(parent's s_bound, pipe_clip_ratio * r_parent / sqrt(GL_parent))
+    # (r_parent from the parent's measured fit; GL = distal skeleton length). The
+    # bound never grows toward the tips. A wider fit is refitted from only the
+    # assigned points within b of the skeleton axis; if that still exceeds b, the
+    # cylinder keeps its provisional radius, unmeasured. The root is unbounded
+    # and a fit with SurfCov >= pipe_clip_exempt_surfcov (a well-seen ring, e.g. a
+    # blunt stem end) is never clipped. On the Demol harvest larch this took total
+    # volume from +60% to +10% at full density. 2.0 / 5 mm / 0.7 were chosen on
+    # the synthetic Helios trees (research/qsm_benchmark). 0 disables.
+    pipe_clip_ratio: float = 2.0
+    pipe_clip_abs: float = 0.005
+    pipe_clip_exempt_surfcov: float = 0.7
+
 
 # ---------------------------------------------------------------------------
 # Rotation helpers (build R(alpha, beta) and its derivatives), matching the
@@ -496,14 +518,49 @@ def fit_qsm_cylinders(
     # tagged with its cyl_id), so it is fast (O(N log M)) rather than O(N*cyls).
     assigned = _assign_nearest_cylinder(qsm, cloud, opts)
 
-    n_fit = 0
+    # Root -> tip, so a cylinder's parent is final before its own fit is bounded
+    # (the distal-length bound, CylinderFitOptions.pipe_clip_*). Output keeps the
+    # input order.
+    by_id = {c.cyl_id: c for c in qsm.cylinders}
+    kids: dict[int, list[int]] = {c.cyl_id: [] for c in qsm.cylinders}
     for c in qsm.cylinders:
-        pts = assigned.get(c.cyl_id, _EMPTY)
-        fit = (
-            fit_cylinder(pts, c.start, c.end, c.radius, opts)
-            if pts.shape[0] >= opts.min_points
-            else None
-        )
+        if c.parent_id in kids:
+            kids[c.parent_id].append(c.cyl_id)
+    order: list[int] = []
+    stack = sorted((c.cyl_id for c in qsm.cylinders if c.parent_id not in by_id), reverse=True)
+    while stack:
+        cid = stack.pop()
+        order.append(cid)
+        stack.extend(sorted(kids[cid], reverse=True))
+    gl: dict[int, float] = {}
+    for cid in reversed(order):
+        gl[cid] = by_id[cid].length + sum(gl[k] for k in kids[cid])
+    clip = opts.pipe_clip_ratio > 0
+    s_bound: dict[int, float] = {}
+
+    n_fit = n_clipped = n_refit = 0
+    done: dict[int, Cylinder] = {}
+    for cid in order:
+        c = by_id[cid]
+        pts = assigned.get(cid, _EMPTY)
+        fit, ok = _fit_and_accept(c, pts, opts)
+
+        bound = np.inf
+        if clip and c.parent_id in done:
+            pc = done[c.parent_id]
+            s_par = (pc.radius / np.sqrt(max(gl[c.parent_id], 1e-9))
+                     if pc.radius_measured else np.inf)
+            s_bound[cid] = min(s_bound.get(c.parent_id, np.inf), opts.pipe_clip_ratio * s_par)
+            bound = s_bound[cid] * np.sqrt(max(gl[cid], 1e-9)) + opts.pipe_clip_abs
+        if (ok and fit.radius > bound
+                and fit.surf_cov < opts.pipe_clip_exempt_surfcov):
+            n_clipped += 1
+            ab = c.end - c.start
+            t = np.clip((pts - c.start) @ ab / (float(ab @ ab) or 1.0), 0.0, 1.0)
+            d_axis = np.linalg.norm(pts - (c.start + t[:, None] * ab), axis=1)
+            fit, ok = _fit_and_accept(c, pts[d_axis <= bound], opts)
+            ok = ok and fit.radius <= bound
+            n_refit += int(ok)
 
         nc = _clone(c)
         nc.radius_measured = False
@@ -514,32 +571,7 @@ def fit_qsm_cylinders(
                 if pts.shape[0] > 0 else 0.0
             )
             nc.mad = None
-            new_cyls.append(nc)
-            continue
-
-        # Runaway = a fit that ballooned far past the provisional radius because it
-        # is radially under-constrained. There are TWO tells of an under-constrained
-        # balloon, and the fit only needs ONE of them (the old guard required the
-        # first AND missed the second entirely):
-        #   (1) LOOSE -- points scattered off the inflated circle (large mad/r). The
-        #       classic "arc that doesn't even fit a circle" case.
-        #   (2) ONE-SIDED -- points span less than runaway_angular_cov of the circle.
-        #       A shallow arc looks locally flat, so least-squares prefers a huge
-        #       circle and the few points sit TIGHTLY on it (small mad) -- so (1)
-        #       does NOT catch it. This is the dominant child>parent balloon on the
-        #       L1 trees (e.g. a 212 mm fit to 3 points spanning 31 deg).
-        # A legitimate thick-but-short trunk slice has low SurfCov (few axial layers)
-        # but is FULLY WRAPPED (high angular_cov) and TIGHT (small mad), so neither
-        # tell fires and it is correctly kept. Independently, a fit constrained by
-        # only a handful of band points is meaningless and is rejected outright.
-        loose = fit.mad is None or fit.mad > opts.runaway_mad_frac * fit.radius
-        one_sided = fit.angular_cov < opts.runaway_angular_cov
-        inflated = fit.radius > opts.runaway_factor * max(c.radius, opts.radius_min)
-        runaway = (
-            (inflated and fit.surf_cov < opts.runaway_surfcov and (loose or one_sided))
-            or (inflated and fit.n_band_points < opts.runaway_min_band_points)
-        )
-        if fit.reliable and not runaway:
+        elif ok:
             nc.start = fit.start
             nc.end = fit.end
             nc.radius = fit.radius
@@ -551,13 +583,51 @@ def fit_qsm_cylinders(
         else:
             nc.surf_cov = fit.surf_cov
             nc.mad = fit.mad
-        new_cyls.append(nc)
+        done[cid] = nc
+    new_cyls = [done[c.cyl_id] for c in qsm.cylinders]
 
     _reconnect_child_bases(new_cyls, qsm)
     out = _rebuild(qsm, new_cyls, fitted=n_fit, reason="ok")
     out.meta["n_radius_measured"] = sum(1 for c in new_cyls if c.radius_measured)
     out.meta["n_radius_anchor"] = sum(1 for c in new_cyls if c.radius_anchor)
+    out.meta["n_pipe_clipped"] = n_clipped
+    out.meta["n_pipe_clip_refit"] = n_refit
     return out
+
+
+def _fit_and_accept(
+    c: Cylinder, pts: np.ndarray, opts: CylinderFitOptions
+) -> tuple[_FitResult | None, bool]:
+    """Fit cylinder ``c`` to ``pts`` and decide whether the fit may replace the
+    provisional radius. Returns (fit or None, accepted).
+
+    Runaway = a fit that ballooned far past the provisional radius because it is
+    radially under-constrained. There are TWO tells of an under-constrained
+    balloon, and the fit only needs ONE of them:
+      (1) LOOSE -- points scattered off the inflated circle (large mad/r). The
+          classic "arc that doesn't even fit a circle" case.
+      (2) ONE-SIDED -- points span less than runaway_angular_cov of the circle. A
+          shallow arc looks locally flat, so least-squares prefers a huge circle
+          and the few points sit TIGHTLY on it (small mad) -- so (1) does NOT
+          catch it. This is the dominant child>parent balloon on the L1 trees
+          (e.g. a 212 mm fit to 3 points spanning 31 deg).
+    A legitimate thick-but-short trunk slice has low SurfCov (few axial layers)
+    but is FULLY WRAPPED (high angular_cov) and TIGHT (small mad), so neither tell
+    fires and it is correctly kept. Independently, a fit constrained by only a
+    handful of band points is meaningless and is rejected outright."""
+    if pts.shape[0] < opts.min_points:
+        return None, False
+    fit = fit_cylinder(pts, c.start, c.end, c.radius, opts)
+    if fit is None:
+        return None, False
+    loose = fit.mad is None or fit.mad > opts.runaway_mad_frac * fit.radius
+    one_sided = fit.angular_cov < opts.runaway_angular_cov
+    inflated = fit.radius > opts.runaway_factor * max(c.radius, opts.radius_min)
+    runaway = (
+        (inflated and fit.surf_cov < opts.runaway_surfcov and (loose or one_sided))
+        or (inflated and fit.n_band_points < opts.runaway_min_band_points)
+    )
+    return fit, bool(fit.reliable and not runaway)
 
 
 def _supported(fit: _FitResult, opts: CylinderFitOptions) -> bool:

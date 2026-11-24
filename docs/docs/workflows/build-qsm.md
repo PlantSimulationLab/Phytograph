@@ -393,6 +393,18 @@ them, and the hard-coded parameters you can't see in the UI.
    — what fraction of its surface the scanner actually saw; low means
    one-sided/occluded) and **mad** (mean fit residual).
 
+    Cylinders are fitted from the base outward, and a branch's fit is
+    **bounded by the wood it grows from**: under area-preserving branching a
+    branch carries no more cross-section per √(branch length it supports)
+    than its parent, so a fit may be at most 2× the parent's share plus
+    5 mm. A wider fit is refitted from only the points inside that bound,
+    and if it is still too wide the cylinder's radius is left to the taper
+    (step 4). The trunk base and well-seen rings (surface coverage ≥ 0.7)
+    are exempt. This stops a twiggy crown from inflating its branches: on
+    larch, unresolved spur shoots and twigs surround a 1 cm branch in a
+    shell 4–8 cm across, which a least-squares fit takes for bark (on the
+    harvested larch, total volume fell from +60% to +10% at full density).
+
 4. **Radius correction.** Raw per-cylinder fits are locally noisy and, on
    occluded wood, biased. This stage turns them into a coherent radius
    field with five ingredients, applied in this order:
@@ -483,6 +495,7 @@ relevant:
 | Taper exponent | 0.5 | `r = r_twig + s·GL^b` for radii the points cannot pin down — area-preserving branching |
 | Radius anchor tests | 120° gap, 6× residual | A fitted radius anchors the taper only if its points wrap the axis and the radius clears the fit noise |
 | Close-fork merge | 3 parent radii | Forks this close are one fork for axis termination |
+| Distal-length bound | 2× parent share + 5 mm | Upper limit on a branch's fitted radius from the wood it grows from; exempt at surface coverage ≥ 0.7 |
 
 ### Known limitations
 

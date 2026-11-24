@@ -8,8 +8,9 @@ shipped defaults.
   rmadN   CylinderFitOptions.anchor_min_radius_over_mad = N (0 disables)
   bX      RadiusCorrectionOptions.taper_exponent = X (fixed); 'bfit' = per-tree fit
   mergeX  ContinuationOptions.fork_merge_radii = X (0 disables close-fork merging)
+  clipX   CylinderFitOptions.pipe_clip_ratio = X (0 disables the distal-length bound)
   legacy  the pre-2026-11-23 behaviour: point-count anchors only, fixed b = 0.4,
-          no close-fork merging (= gap0+rmad0+b0.4+merge0)
+          no close-fork merging, no distal-length bound (= gap0+rmad0+b0.4+merge0+clip0)
 """
 
 from __future__ import annotations
@@ -50,9 +51,12 @@ def parse(spec: str) -> tuple[dict, dict, dict]:
         return fit, rad, cont
     for tok in spec.split("+"):
         if tok == "legacy":
-            fit.update(anchor_max_gap_deg=0.0, anchor_min_radius_over_mad=0.0)
+            fit.update(anchor_max_gap_deg=0.0, anchor_min_radius_over_mad=0.0,
+                       pipe_clip_ratio=0.0)
             rad.update(taper_exponent=0.4)
             cont.update(fork_merge_radii=0.0)
+        elif tok.startswith("clip"):
+            fit["pipe_clip_ratio"] = float(tok[4:])
         elif tok.startswith("merge"):
             cont["fork_merge_radii"] = float(tok[5:])
         elif tok.startswith("gap"):
