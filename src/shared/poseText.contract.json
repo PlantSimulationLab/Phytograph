@@ -1,0 +1,321 @@
+{
+ "_comment": "Text trajectories and what parsePoseStreamCsv (src/renderer/lib/poseStream.ts) makes of each: poses, or the error message. Generated and asserted by src/renderer/lib/poseTextContract.test.ts; asserted by python/tests/test_pose_text_contract.py (Trajectory.from_text).",
+ "cases": [
+  {
+   "name": "quaternion rows, comma separated",
+   "text": "0,1,2,3,0,0,0,1\n0.5,1.5,2,3,0,0,0.2,0.98\n",
+   "expected": {
+    "poses": [
+     {
+      "t": 0,
+      "x": 1,
+      "y": 2,
+      "z": 3,
+      "qx": 0,
+      "qy": 0,
+      "qz": 0,
+      "qw": 1
+     },
+     {
+      "t": 0.5,
+      "x": 1.5,
+      "y": 2,
+      "z": 3,
+      "qx": 0,
+      "qy": 0,
+      "qz": 0.19996001199600139,
+      "qw": 0.9798040587804068
+     }
+    ]
+   }
+  },
+  {
+   "name": "quaternion rows, off-unit (normalized)",
+   "text": "0 0 0 0 0 0 0 2\n1 1 0 0 0 0 1 1\n",
+   "expected": {
+    "poses": [
+     {
+      "t": 0,
+      "x": 0,
+      "y": 0,
+      "z": 0,
+      "qx": 0,
+      "qy": 0,
+      "qz": 0,
+      "qw": 1
+     },
+     {
+      "t": 1,
+      "x": 1,
+      "y": 0,
+      "z": 0,
+      "qx": 0,
+      "qy": 0,
+      "qz": 0.7071067811865475,
+      "qw": 0.7071067811865475
+     }
+    ]
+   }
+  },
+  {
+   "name": "euler radians, comments",
+   "text": "# t x y z roll pitch yaw\n// a comment\n0 0 0 0 0.1 0.2 0.3\n1 1 0 0 -0.1 0 3.0\n",
+   "expected": {
+    "poses": [
+     {
+      "t": 0,
+      "x": 0,
+      "y": 0,
+      "z": 0,
+      "qx": 0.03427079855048209,
+      "qy": 0.10602051106179562,
+      "qz": 0.1435721750273919,
+      "qw": 0.9833474432563557
+     },
+     {
+      "t": 1,
+      "x": 1,
+      "y": 0,
+      "z": 0,
+      "qx": -0.0035353865758842333,
+      "qy": -0.049853970782137054,
+      "qz": 0.9962483776134727,
+      "qw": 0.07064879858522952
+     }
+    ]
+   }
+  },
+  {
+   "name": "euler degrees, detected",
+   "text": "0 0 0 0 10 20 300\n1 1 0 0 0 0 90\n",
+   "expected": {
+    "poses": [
+     {
+      "t": 0,
+      "x": 0,
+      "y": 0,
+      "z": 0,
+      "qx": -0.16082608733096473,
+      "qy": -0.10689565208487771,
+      "qz": 0.5036369370577098,
+      "qw": -0.8420558917496451
+     },
+     {
+      "t": 1,
+      "x": 1,
+      "y": 0,
+      "z": 0,
+      "qx": 0,
+      "qy": 0,
+      "qz": 0.7071067811865475,
+      "qw": 0.7071067811865476
+     }
+    ]
+   }
+  },
+  {
+   "name": "euler degrees, forced",
+   "text": "0 0 0 0 1 2 3\n",
+   "euler_in_degrees": true,
+   "expected": {
+    "poses": [
+     {
+      "t": 0,
+      "x": 0,
+      "y": 0,
+      "z": 0,
+      "qx": 0.008265383148751184,
+      "qy": 0.017674160904072977,
+      "qz": 0.026019717990453804,
+      "qw": 0.9994710009567254
+     }
+    ]
+   }
+  },
+  {
+   "name": "HELIOS++ header, position first",
+   "text": "Easting Northing Height Time Roll Pitch Yaw\n500000 4200000 100 5 0 0 90\n500001 4200000 100 6 0 0 90\n",
+   "expected": {
+    "poses": [
+     {
+      "t": 5,
+      "x": 500000,
+      "y": 4200000,
+      "z": 100,
+      "qx": 0,
+      "qy": 0,
+      "qz": 0.7071067811865475,
+      "qw": 0.7071067811865476
+     },
+     {
+      "t": 6,
+      "x": 500001,
+      "y": 4200000,
+      "z": 100,
+      "qx": 0,
+      "qy": 0,
+      "qz": 0.7071067811865475,
+      "qw": 0.7071067811865476
+     }
+    ]
+   }
+  },
+  {
+   "name": "unit-bracketed header",
+   "text": "Time [s], X [m], Y [m], Z [m], qx, qy, qz, qw\n0, 0, 0, 0, 0, 0, 0, 1\n",
+   "expected": {
+    "poses": [
+     {
+      "t": 0,
+      "x": 0,
+      "y": 0,
+      "z": 0,
+      "qx": 0,
+      "qy": 0,
+      "qz": 0,
+      "qw": 1
+     }
+    ]
+   }
+  },
+  {
+   "name": "a single pose",
+   "text": "7 1 2 3 0 0 0 1\n",
+   "expected": {
+    "poses": [
+     {
+      "t": 7,
+      "x": 1,
+      "y": 2,
+      "z": 3,
+      "qx": 0,
+      "qy": 0,
+      "qz": 0,
+      "qw": 1
+     }
+    ]
+   }
+  },
+  {
+   "name": "times not increasing",
+   "text": "0 0 0 0 0 0 0 1\n0 1 0 0 0 0 0 1\n",
+   "expected": {
+    "error": "Trajectory times must be strictly increasing; row 2 (t=0) is not after row 1 (t=0)."
+   }
+  },
+  {
+   "name": "wrong width",
+   "text": "0 0 0 0 0 0\n",
+   "expected": {
+    "error": "Trajectory rows must have 7 columns (t x y z roll pitch yaw) or 8 (t x y z qx qy qz qw); got 6."
+   }
+  },
+  {
+   "name": "ragged rows",
+   "text": "0 0 0 0 0 0 0 1\n1 0 0 0 0 0 0\n",
+   "expected": {
+    "error": "Trajectory rows must all have the same width; expected 8 columns, got 7 in \"1 0 0 0 0 0 0\"."
+   }
+  },
+  {
+   "name": "non-numeric value",
+   "text": "0 0 0 0 0 0 0 1\n1 0 0 x 0 0 0 1\n",
+   "expected": {
+    "error": "Trajectory row has a non-numeric value: \"1 0 0 x 0 0 0 1\""
+   }
+  },
+  {
+   "name": "no data",
+   "text": "# only a comment\n",
+   "expected": {
+    "error": "Trajectory file has no data rows."
+   }
+  },
+  {
+   "name": "fixture livox_stationary.csv",
+   "text": "# Stationary Livox rosette capture for the synthetic-scan E2E: a tripod scan is\n# a trajectory of TWO IDENTICAL poses (same position + attitude) separated in time\n# by the acquisition duration. The scanner sits 3 m out along -y looking toward +y\n# (identity attitude → the Risley optical axis +y points at a plant near the\n# origin). PRF x 0.5 s sets the pulse budget.\n# t x y z qx qy qz qw  (Hamilton body->world)\n0.0 0.0 -3.0 1.0 0 0 0 1\n0.5 0.0 -3.0 1.0 0 0 0 1\n",
+   "expected": {
+    "poses": [
+     {
+      "t": 0,
+      "x": 0,
+      "y": -3,
+      "z": 1,
+      "qx": 0,
+      "qy": 0,
+      "qz": 0,
+      "qw": 1
+     },
+     {
+      "t": 0.5,
+      "x": 0,
+      "y": -3,
+      "z": 1,
+      "qx": 0,
+      "qy": 0,
+      "qz": 0,
+      "qw": 1
+     }
+    ]
+   }
+  },
+  {
+   "name": "fixture low_pass.csv",
+   "text": "# Low straight pass for the synthetic moving-scan E2E: the platform flies +X at\n# z=2 m directly over a plant at the origin, nadir-looking (heading +X), so a\n# moving scan's per-beam origins span x in [-1.5, 1.5] (vs a static point).\n# t x y z qx qy qz qw  (Hamilton body->world)\n0.0 -1.5 0.0 2.0 0 0 0 1\n0.5 -0.75 0.0 2.0 0 0 0 1\n1.0 0.0 0.0 2.0 0 0 0 1\n1.5 0.75 0.0 2.0 0 0 0 1\n2.0 1.5 0.0 2.0 0 0 0 1\n",
+   "expected": {
+    "poses": [
+     {
+      "t": 0,
+      "x": -1.5,
+      "y": 0,
+      "z": 2,
+      "qx": 0,
+      "qy": 0,
+      "qz": 0,
+      "qw": 1
+     },
+     {
+      "t": 0.5,
+      "x": -0.75,
+      "y": 0,
+      "z": 2,
+      "qx": 0,
+      "qy": 0,
+      "qz": 0,
+      "qw": 1
+     },
+     {
+      "t": 1,
+      "x": 0,
+      "y": 0,
+      "z": 2,
+      "qx": 0,
+      "qy": 0,
+      "qz": 0,
+      "qw": 1
+     },
+     {
+      "t": 1.5,
+      "x": 0.75,
+      "y": 0,
+      "z": 2,
+      "qx": 0,
+      "qy": 0,
+      "qz": 0,
+      "qw": 1
+     },
+     {
+      "t": 2,
+      "x": 1.5,
+      "y": 0,
+      "z": 2,
+      "qx": 0,
+      "qy": 0,
+      "qz": 0,
+      "qw": 1
+     }
+    ]
+   }
+  }
+ ]
+}

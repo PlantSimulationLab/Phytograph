@@ -10,7 +10,8 @@ Part of the `phytograph` skill. `help(pg.Backend.lad)` gives every parameter.
 - GPS time must be float64.
 - Scan geometry (`pg.Scan` origin, sample counts, sweep) must be the scanner's own:
   `pg.Scan.from_cloud(cloud)` reads it from an E57/PTX and follows registration.
-- A moving platform (drone, vehicle): `pg.Scan(..., trajectory=be.read_trajectory("x.sbet"))`.
+- A moving platform (drone, vehicle): `pg.Scan(..., trajectory=be.read_trajectory(path))`, an
+  SBET or a text trajectory (Euler angles over 2*pi are read as degrees).
   The trajectory is world coordinates; move it with `traj.transformed(m)` when you move its
   cloud.
 - Georeferenced input is shifted automatically on import (the default `world_shift="auto"`);

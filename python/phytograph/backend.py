@@ -1048,14 +1048,17 @@ class Backend:
 
     def read_trajectory(self, path: PathLike, *, smrmsg: Optional[PathLike] = None,
                         max_poses: int = 3000) -> "Trajectory":
-        """A moving platform's trajectory from an SBET file (``.sbet`` /
-        ``.out``, Applanix/POSPac), projected to UTM meters, decimated to at
-        most ``max_poses`` poses: what the app's Import trajectory reads.
-        ``smrmsg`` is the accuracy companion file, for a quality warning
-        (``raw["warnings"]``). Attach the result to a :class:`Scan` as
-        ``trajectory=``."""
+        """A moving platform's trajectory, as the app's Import trajectory reads
+        one: an SBET file (``.sbet`` / ``.out``, Applanix/POSPac), projected to
+        UTM meters and decimated to at most ``max_poses`` poses, with
+        ``smrmsg`` its accuracy companion for a quality warning
+        (``raw["warnings"]``); or a text trajectory (``.csv``, ``.txt``,
+        ``.tsv``, ``.traj``; see :meth:`Trajectory.from_text`). Attach the
+        result to a :class:`Scan` as ``trajectory=``."""
         from .results import Trajectory
         p = Path(path).expanduser().resolve()
+        if p.suffix.lower() in (".csv", ".txt", ".tsv", ".traj"):
+            return Trajectory.from_text(p.read_text(encoding="utf-8", errors="replace"))
         body: Dict[str, Any] = {"path": str(p), "target_poses": int(max_poses)}
         if smrmsg is not None:
             body["smrmsg_path"] = str(Path(smrmsg).expanduser().resolve())

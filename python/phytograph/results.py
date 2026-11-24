@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import csv
 import math
+import re
 import struct
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -849,6 +850,20 @@ class Trajectory:
     def __len__(self) -> int:
         return len(self.poses)
 
+    @classmethod
+    def from_text(cls, text: str, *, euler_in_degrees: Optional[bool] = None) -> "Trajectory":
+        """A trajectory from a text file's contents, as the app's Import
+        trajectory reads CSV / TXT / TSV / .traj (a port of
+        ``parsePoseStreamCsv``, pinned by ``src/shared/poseText.contract.json``).
+
+        Rows are ``t x y z qx qy qz qw`` (Hamilton quaternion) or ``t x y z roll
+        pitch yaw`` (intrinsic Z-Y-X), comma or whitespace separated; ``#`` and
+        ``//`` lines are comments. An optional header names the columns in any
+        order (``Easting Northing Height Time Roll Pitch Yaw``, ``Time [s]``).
+        Euler angles are radians unless any exceeds 2*pi, then degrees (HELIOS++
+        writes degrees); ``euler_in_degrees`` overrides. Times must increase."""
+        return cls._from_wire(_parse_pose_text(text, euler_in_degrees))
+
     def transformed(self, matrix: Union[np.ndarray, Sequence[float]]) -> "Trajectory":
         """This path moved by a rigid 4x4 (as :meth:`Cloud.transform` or a
         registration moves its cloud): positions by the matrix, attitudes
@@ -867,6 +882,108 @@ class Trajectory:
         out[:, 7] = aw * qw - ax * qx - ay * qy - az * qz
         return Trajectory(poses=out, lever_arm=self.lever_arm, boresight_rpy=self.boresight_rpy,
                           frame=dict(self.frame), source_format=self.source_format, raw=self.raw)
+
+
+_POSE_FIELDS = {
+    **dict.fromkeys(("t", "time", "gpstime", "timestamp", "times"), "t"),
+    **dict.fromkeys(("x", "easting", "east", "posx"), "x"),
+    **dict.fromkeys(("y", "northing", "north", "posy"), "y"),
+    **dict.fromkeys(("z", "height", "altitude", "alt", "elevation", "posz"), "z"),
+    "roll": "roll", "pitch": "pitch", "yaw": "yaw", "heading": "yaw",
+    "qx": "qx", "qy": "qy", "qz": "qz", "qw": "qw"}
+
+
+def _quat_from_rpy(roll: float, pitch: float, yaw: float) -> Tuple[float, float, float, float]:
+    """``quatFromRpy`` / helios-core ``quat_from_rpy``: (qx, qy, qz, qw)."""
+    cr, sr = math.cos(roll * 0.5), math.sin(roll * 0.5)
+    cp, sp = math.cos(pitch * 0.5), math.sin(pitch * 0.5)
+    cy, sy = math.cos(yaw * 0.5), math.sin(yaw * 0.5)
+    return (sr * cp * cy - cr * sp * sy, cr * sp * cy + sr * cp * sy,
+            cr * cp * sy - sr * sp * cy, cr * cp * cy + sr * sp * sy)
+
+
+def _js_number_or_nan(tok: str) -> float:
+    """``Number(tok)`` for the tokens a row split yields: JavaScript reads
+    ``Infinity`` and hex (``0x1A``) but not ``inf``, ``nan`` or ``1_000``."""
+    t = tok.strip()
+    if re.fullmatch(r"[+-]?Infinity", t):
+        return math.inf if not t.startswith("-") else -math.inf
+    if re.fullmatch(r"0[xX][0-9a-fA-F]+", t):
+        return float(int(t, 16))
+    if "_" in t or re.search(r"(?i)inf|nan", t):
+        return math.nan
+    try:
+        return float(t)
+    except ValueError:
+        return math.nan
+
+
+def _parse_pose_text(text: str, euler_in_degrees: Optional[bool]) -> Dict[str, Any]:
+    from .errors import PhytographError
+    rows: List[List[float]] = []
+    cols: Optional[int] = None
+    order: Optional[List[int]] = None
+    for raw in re.split(r"\r?\n", text):
+        line = raw.strip()
+        if not line or line.startswith("#") or line.startswith("//"):
+            continue
+        tokens = [t for t in re.split(r"[,\s]+", line) if t]
+        if not rows and cols is None and math.isnan(_js_number_or_nan(tokens[0])):
+            head = [t.strip() for t in re.split(r"[,\t]|\s{2,}|\s+",
+                                                re.sub(r"\[[^\]]*\]", "", line)) if t.strip()]
+            fields = [_POSE_FIELDS.get(re.sub(r"[^a-z0-9]+", "",
+                                              re.sub(r"\[.*?\]", "", h), flags=re.I).lower())
+                      for h in head]
+            base = ["t", "x", "y", "z"]
+            for want, n in ((base + ["qx", "qy", "qz", "qw"], 8),
+                            (base + ["roll", "pitch", "yaw"], 7)):
+                if len(head) == n and all(f in fields for f in want):
+                    order = [fields.index(f) for f in want]
+                    break
+            continue
+        nums = [_js_number_or_nan(t) for t in tokens]
+        if any(math.isnan(v) for v in nums):
+            raise PhytographError(f'Trajectory row has a non-numeric value: "{line}"')
+        if order is not None and len(nums) == len(order):
+            nums = [nums[i] for i in order]
+        if cols is None:
+            if len(nums) not in (8, 7):
+                raise PhytographError("Trajectory rows must have 7 columns (t x y z roll pitch "
+                                      f"yaw) or 8 (t x y z qx qy qz qw); got {len(nums)}.")
+            cols = len(nums)
+        elif len(nums) != cols:
+            raise PhytographError(f"Trajectory rows must all have the same width; expected "
+                                  f'{cols} columns, got {len(nums)} in "{line}".')
+        rows.append(nums)
+    if not rows:
+        raise PhytographError("Trajectory file has no data rows.")
+    degrees = bool(euler_in_degrees)
+    if euler_in_degrees is None and cols == 7:
+        degrees = max(max(abs(r[4]), abs(r[5]), abs(r[6])) for r in rows) > 2 * math.pi
+    k = math.pi / 180 if degrees else 1.0
+    poses = []
+    for r in rows:
+        if cols == 8:
+            q = r[4:8]
+            n = math.sqrt(sum(v * v for v in q)) or 1.0
+            q = [v / n for v in q]
+        else:
+            q = list(_quat_from_rpy(r[4] * k, r[5] * k, r[6] * k))
+        poses.append({"t": r[0], "x": r[1], "y": r[2], "z": r[3],
+                      "qx": q[0], "qy": q[1], "qz": q[2], "qw": q[3]})
+    for i in range(1, len(poses)):
+        if poses[i]["t"] <= poses[i - 1]["t"]:
+            raise PhytographError(
+                f"Trajectory times must be strictly increasing; row {i + 1} "
+                f"(t={_js(poses[i]['t'])}) is not after row {i} (t={_js(poses[i - 1]['t'])}).")
+    return {"poses": poses, "frame": {"crs": None, "up_axis": "z", "body_convention": "FLU",
+                                      "time_ref": None},
+            "lever_arm": [0.0, 0.0, 0.0], "boresight_rpy": [0.0, 0.0, 0.0],
+            "source_format": "pose_csv"}
+
+
+def _js(x: float) -> str:
+    return _js_number(x)
 
 
 def _quat_from_rotation(r: np.ndarray) -> Tuple[float, float, float, float]:
