@@ -74,3 +74,49 @@ def test_open_qsm_reads_another_tools_csv(backend):
     assert len(q) > 0 and q.metrics["tree_height_m"] > 0
     with pytest.raises(Exception, match="not found"):
         backend.open_qsm(E2E_FIXTURES / "no-such-qsm.csv")
+
+
+def test_leaves_on_a_qsm_are_a_textured_mesh_on_its_shoots(backend, tmp_path):
+    """Add Leaves as the app does it: phyllotaxis read from the branching, the
+    first curated texture, leaves placed on the shoots in world coordinates."""
+    assert "AlmondLeaf.png" in backend.leaf_textures()
+    assert "AppleBark.jpg" in backend.bark_textures()
+    with backend.open(TREE) as tree:
+        q = tree.qsm(max_points=None)
+    ph = q.phyllotaxis()
+    assert ph["pattern"] in ("opposite", "spiral", "decussate", "alternate")
+    assert 0.0 <= ph["confidence"] <= 1.0
+
+    leaves = q.add_leaves(leaf_spacing=0.05, leaf_size_m=0.06)
+    n = leaves.raw["leaf_count"]
+    assert n > 10 and len(leaves.faces) == leaves.raw["triangle_count"] > 0
+    assert leaves.uvs is not None and leaves.uvs.shape == (len(leaves.vertices), 2)
+    assert [m.texture for m in leaves.materials] == ["AlmondLeaf.png"]
+    assert leaves.materials[0].has_alpha
+    assert (leaves.face_materials == 0).all()
+    assert leaves.textures["AlmondLeaf.png"][:8] == b"\x89PNG\r\n\x1a\n"
+    # On the tree: within a leaf length of the wood's bounding box.
+    ends = np.array([c[k] for c in q.cylinders for k in ("start", "end")])
+    lo, hi = ends.min(0) - 0.07, ends.max(0) + 0.07
+    assert ((leaves.vertices >= lo) & (leaves.vertices <= hi)).all()
+
+    # Denser spacing places more leaves; an explicit phyllotaxis is used as given.
+    denser = q.add_leaves(leaf_spacing=0.025, leaf_size_m=0.06, phyllotaxis_deg=90,
+                          leaves_per_node=2)
+    assert denser.raw["leaf_count"] > n
+
+    obj = leaves.to_obj(tmp_path / "leaves.obj")
+    text = obj.read_text()
+    assert "mtllib leaves.mtl" in text and "usemtl " in text and "\nvt " in text
+    mtl = (tmp_path / "leaves.mtl").read_text()
+    assert "map_Kd AlmondLeaf.png" in mtl and "map_d AlmondLeaf.png" in mtl
+    assert (tmp_path / "AlmondLeaf.png").read_bytes() == leaves.textures["AlmondLeaf.png"]
+    faces = [ln for ln in text.splitlines() if ln.startswith("f ")]
+    assert len(faces) == len(leaves.faces) and faces[0].count("/") == 6   # v/vt/vn
+
+
+def test_add_leaves_rejects_a_misspelled_keyword(backend):
+    with backend.open(TREE) as tree:
+        q = tree.qsm(max_points=None)
+    with pytest.raises(TypeError, match="leaf_spacing"):
+        q.add_leaves(leaf_spaceing=0.1)

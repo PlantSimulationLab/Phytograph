@@ -16,6 +16,8 @@ from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Sequence,
 
 import numpy as np
 
+from ._tools import checked_tool
+
 if TYPE_CHECKING:  # pragma: no cover
     from .backend import Backend
 
@@ -83,13 +85,36 @@ def write_npz(path: PathLike, arrays: Dict[str, np.ndarray]) -> Path:
 
 # --------------------------------------------------------------------------
 @dataclass
+class Material:
+    """A mesh material: a flat ``color`` (r, g, b in 0-1) and/or a ``texture``
+    (a key of :attr:`Mesh.textures`). ``has_alpha``: the texture is a cutout
+    (a leaf image), so its transparent pixels are holes."""
+    name: str
+    color: Optional[Sequence[float]] = None
+    texture: Optional[str] = None
+    has_alpha: bool = False
+
+
+@dataclass
 class Mesh:
-    """A triangle mesh: ``vertices`` (N,3), ``faces`` (M,3) vertex indices,
-    optional per-vertex ``normals`` (N,3)."""
+    """A triangle mesh: ``vertices`` (N,3) in world coordinates, ``faces``
+    (M,3) vertex indices, optional per-vertex ``normals`` (N,3), ``uvs``
+    (N,2) and ``colors`` (N,3, 0-1).
+
+    A textured mesh (QSM leaves, a plant) also has ``materials``,
+    ``face_materials`` ((M,) index into ``materials`` per face) and
+    ``textures`` (image file name -> encoded image bytes, PNG or JPEG);
+    :meth:`to_obj` writes them as a ``.mtl`` and image files beside the
+    ``.obj``."""
     vertices: np.ndarray
     faces: np.ndarray
     normals: Optional[np.ndarray] = None
     raw: Dict[str, Any] = field(default_factory=dict, repr=False)
+    uvs: Optional[np.ndarray] = None
+    colors: Optional[np.ndarray] = None
+    materials: List[Material] = field(default_factory=list)
+    face_materials: Optional[np.ndarray] = None
+    textures: Dict[str, bytes] = field(default_factory=dict, repr=False)
 
     @classmethod
     def _from_frame(cls, meta: Dict[str, Any], bufs: Dict[str, np.ndarray],
@@ -102,22 +127,90 @@ class Mesh:
                    normals=None if n is None or n.size != v.size else n.reshape(-1, 3),
                    raw=meta)
 
+    @classmethod
+    def _from_textured_json(cls, res: Dict[str, Any]) -> "Mesh":
+        """From the JSON shape plants and QSM leaves share (PlantGenerationResponse:
+        nested vertex/index lists, ``materials`` + ``material_groups`` of
+        triangle indices, base64 ``textures``)."""
+        v = np.asarray(res.get("vertices") or [], dtype=np.float64).reshape(-1, 3)
+        f = np.asarray(res.get("indices") or [], dtype=np.int64).reshape(-1, 3)
+
+        def per_vertex(key: str, width: int) -> Optional[np.ndarray]:
+            a = res.get(key)
+            if not a:
+                return None
+            a = np.asarray(a, dtype=np.float64)
+            return a.reshape(-1, width) if a.size == len(v) * width else None
+
+        mats = [Material(name=m["name"], color=m.get("color"), texture=m.get("texture_name"),
+                         has_alpha=bool(m.get("has_alpha"))) for m in res.get("materials") or []]
+        face_mat = None
+        groups = res.get("material_groups") or []
+        if mats and groups:
+            index = {m.name: i for i, m in enumerate(mats)}
+            face_mat = np.full(len(f), -1, dtype=np.int64)
+            for g in groups:
+                face_mat[np.asarray(g["triangle_indices"], dtype=np.int64)] = index[g["material_name"]]
+        tex = {name: base64.b64decode(data) for name, data in (res.get("textures") or {}).items()}
+        meta = {k: val for k, val in res.items()
+                if k not in ("vertices", "indices", "normals", "uv_coordinates", "colors",
+                             "textures", "materials", "material_groups")}
+        return cls(vertices=v, faces=f, normals=per_vertex("normals", 3), raw=meta,
+                   uvs=per_vertex("uv_coordinates", 2), colors=per_vertex("colors", 3),
+                   materials=mats, face_materials=face_mat, textures=tex)
+
     @property
     def area(self) -> float:
         a, b, c = (self.vertices[self.faces[:, i]] for i in range(3))
         return float(0.5 * np.linalg.norm(np.cross(b - a, c - a), axis=1).sum())
 
     def to_obj(self, path: PathLike) -> Path:
+        """Wavefront OBJ. With materials, also writes ``<name>.mtl`` and every
+        texture image beside it (keep them together: an ``.obj`` without its
+        ``.mtl`` loses its colors). A cutout texture is also its ``map_d``, so
+        a leaf comes back leaf-shaped rather than as an opaque rectangle."""
         p = Path(path).expanduser()
+        textured = bool(self.materials) and self.face_materials is not None
+        uv = self.uvs is not None
+        nrm = self.normals is not None
         with open(p, "w") as f:
             f.write("# Phytograph mesh\n")
+            if textured:
+                f.write(f"mtllib {p.stem}.mtl\n")
             np.savetxt(f, self.vertices, fmt="v %.6f %.6f %.6f")
-            if self.normals is not None:
+            if uv:
+                np.savetxt(f, self.uvs, fmt="vt %.6f %.6f")
+            if nrm:
                 np.savetxt(f, self.normals, fmt="vn %.6f %.6f %.6f")
-                # v//vn with the same index: [a, a, b, b, c, c]
-                np.savetxt(f, np.repeat(self.faces + 1, 2, axis=1), fmt="f %d//%d %d//%d %d//%d")
+            # a/b/c by kind: v, v/vt, v//vn, v/vt/vn, all sharing the vertex index.
+            per = 1 + uv + nrm
+            fmt_one = ("%d" if not (uv or nrm) else "%d/%d" if uv and not nrm
+                       else "%d//%d" if nrm and not uv else "%d/%d/%d")
+            fmt = "f " + " ".join([fmt_one] * 3)
+            idx = np.repeat(self.faces + 1, per, axis=1)
+            if textured:
+                order = np.argsort(self.face_materials, kind="stable")
+                fm = self.face_materials[order]
+                for mi in np.unique(fm):
+                    name = self.materials[mi].name if mi >= 0 else "default"
+                    f.write(f"usemtl {name}\n")
+                    np.savetxt(f, idx[order][fm == mi], fmt=fmt)
             else:
-                np.savetxt(f, self.faces + 1, fmt="f %d %d %d")
+                np.savetxt(f, idx, fmt=fmt)
+        if textured:
+            with open(p.with_suffix(".mtl"), "w") as m:
+                for mat in self.materials:
+                    m.write(f"newmtl {mat.name}\n")
+                    r, g, b = mat.color if mat.color is not None else (0.8, 0.8, 0.8)
+                    m.write(f"Kd {r:.6f} {g:.6f} {b:.6f}\n")
+                    if mat.texture and mat.texture in self.textures:
+                        img = Path(mat.texture).name
+                        m.write(f"map_Kd {img}\n")
+                        if mat.has_alpha:
+                            m.write(f"map_d {img}\n")
+                    m.write("\n")
+            for name, data in self.textures.items():
+                (p.parent / Path(name).name).write_bytes(data)
         return p
 
     def to_ply(self, path: PathLike) -> Path:
@@ -276,16 +369,95 @@ class QSM:
     metrics: Dict[str, Any]
     tree_id: Optional[int] = None
     raw: Dict[str, Any] = field(default_factory=dict, repr=False)
+    _backend: Optional["Backend"] = field(default=None, repr=False, compare=False)
 
     def __len__(self) -> int:
         return len(self.cylinders)
 
     @classmethod
-    def _from(cls, res: Dict[str, Any], tree_id: Optional[int] = None) -> "QSM":
+    def _from(cls, res: Dict[str, Any], tree_id: Optional[int] = None,
+              backend: Optional["Backend"] = None) -> "QSM":
         """From a QSMBuildResponse (a build, an import, or one batch record)."""
         return cls(cylinders=list(res.get("cylinders") or []),
                    shoots=list(res.get("shoots") or []),
-                   metrics=dict(res.get("metrics") or {}), tree_id=tree_id, raw=res)
+                   metrics=dict(res.get("metrics") or {}), tree_id=tree_id, raw=res,
+                   _backend=backend)
+
+    def _post(self, path: str, body: Dict[str, Any], what: str) -> Dict[str, Any]:
+        if self._backend is None:
+            raise RuntimeError(f"{what} needs the backend this QSM came from "
+                               "(build or open it with a Backend)")
+        res = self._backend.transport.post_json(path, {
+            "cylinders": self.cylinders, "shoots": self.shoots, **body})
+        if not isinstance(res, dict) or not res.get("success"):
+            from .errors import PhytographError
+            err = res.get("error") if isinstance(res, dict) else res
+            raise PhytographError(f"{what} failed: {err}", detail=res)
+        return res
+
+    def phyllotaxis(self) -> Dict[str, Any]:
+        """The leaf arrangement read from the branching: ``angle_deg`` (azimuth
+        between successive nodes), ``pattern`` (``opposite``, ``spiral``,
+        ``decussate`` or ``alternate``), ``leaves_per_node`` and ``confidence``
+        (0-1; 0 when no shoot carries several children to read it from). The
+        app's Add Leaves dialog pre-fills its fields with this."""
+        res = self._post("/api/qsm/phyllotaxis", {}, "phyllotaxis detection")
+        return {k: res.get(k) for k in ("angle_deg", "pattern", "leaves_per_node",
+                                        "confidence", "n_parents_sampled")}
+
+    @checked_tool()
+    def add_leaves(self, *, leaf_spacing: float = 0.05, leaf_pitch_deg: float = 45.0,
+                   leaf_size_m: float = 0.08, phyllotaxis_deg: Optional[float] = None,
+                   leaves_per_node: Optional[int] = None,
+                   builtin_texture_name: Optional[str] = None,
+                   texture_path: Optional[PathLike] = None, obj_path: Optional[PathLike] = None,
+                   max_leaves: int = 200000) -> "Mesh":
+        """Leaves on the terminal shoots, as a textured :class:`Mesh` (world
+        coordinates, meters): the app's Add Leaves. Each shoot is leafed on its
+        distal stretch, from its outermost child fork to the tip.
+
+        Parameters
+        ----------
+        leaf_spacing : float
+            Distance (m) between leaf nodes along a shoot. Smaller = denser.
+        leaf_pitch_deg : float
+            Angle of each leaf from the shoot axis (degrees). Match a measured
+            leaf-angle distribution afterwards with ``adjust_leaf_angles``.
+        leaf_size_m : float
+            Leaf length (m).
+        phyllotaxis_deg : float, optional
+            Azimuth step between successive nodes (degrees; 137.5 = golden-angle
+            spiral). ``None`` uses :meth:`phyllotaxis`, as the app pre-fills it.
+        leaves_per_node : int, optional
+            Leaves at each node. ``None`` uses :meth:`phyllotaxis`.
+        builtin_texture_name : str, optional
+            One of :meth:`Backend.leaf_textures`. ``None`` (with no
+            ``texture_path``/``obj_path``) is ``"AlmondLeaf.png"``, the app's
+            first choice.
+        texture_path : path, optional
+            Your own PNG leaf image (alpha = the leaf's outline). Wins over
+            ``builtin_texture_name``.
+        obj_path : path, optional
+            Your own leaf model (OBJ). Wins over both textures.
+        max_leaves : int
+            Refuse to place more leaves than this.
+        """
+        if phyllotaxis_deg is None or leaves_per_node is None:
+            ph = self.phyllotaxis()
+            phyllotaxis_deg = ph["angle_deg"] if phyllotaxis_deg is None else phyllotaxis_deg
+            leaves_per_node = ph["leaves_per_node"] if leaves_per_node is None else leaves_per_node
+        body: Dict[str, Any] = {
+            "leaf_spacing": float(leaf_spacing), "leaf_pitch_deg": float(leaf_pitch_deg),
+            "leaf_size_m": float(leaf_size_m), "phyllotaxis_deg": float(phyllotaxis_deg),
+            "leaves_per_node": int(leaves_per_node), "max_leaves": int(max_leaves)}
+        if obj_path is not None:
+            body["obj_path"] = str(Path(obj_path).expanduser().resolve())
+        elif texture_path is not None:
+            body["texture_path"] = str(Path(texture_path).expanduser().resolve())
+        else:
+            body["builtin_texture_name"] = builtin_texture_name or "AlmondLeaf.png"
+        res = self._post("/api/qsm/leaves", body, "adding leaves")
+        return Mesh._from_textured_json(res)
 
     def to_csv(self, path: PathLike) -> Path:
         """One row per cylinder: every field of the cylinder dicts, flattened

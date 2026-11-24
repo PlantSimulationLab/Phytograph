@@ -62,6 +62,9 @@ TOOLS = [
         "frame_origin": "the renderer's stored-frame choice; the client adds the returned "
                         "vertex_origin back in float64, so any frame gives world coordinates",
     }),
+    (pg.QSM.add_leaves, main.QSMLeavesRequest, {}, {
+        "cylinders": "from this QSM", "shoots": "from this QSM",
+    }),
     (pg.Cloud.fit_crown, main.CrownFitRequest, {}, {"source": "the client sends its session"}),
     (pg.Cloud.register_to, main.CloudToCloudICPRequest, {}, {
         "target_points": "inline input", "source_points": "inline input",

@@ -668,7 +668,17 @@ class Backend:
         if not isinstance(res, dict) or not res.get("success"):
             err = res.get("error") if isinstance(res, dict) else res
             raise PhytographError(f"QSM import of {p} failed: {err}", detail=res)
-        return QSM._from(res)
+        return QSM._from(res, backend=self)
+
+    def leaf_textures(self) -> List[str]:
+        """The built-in leaf images :meth:`QSM.add_leaves` accepts as
+        ``builtin_texture_name``."""
+        return list(self._transport.get_json("/api/qsm/leaf-textures").get("textures") or [])
+
+    def bark_textures(self) -> List[str]:
+        """The built-in bark images (the five the Helios plant library ships),
+        for :meth:`QSM.to_obj`'s textured bark."""
+        return list(self._transport.get_json("/api/qsm/bark-textures").get("textures") or [])
 
     def cloud(self, session_id: str) -> "Cloud":
         """A handle on an existing session (e.g. one the app created)."""

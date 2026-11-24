@@ -619,7 +619,7 @@ class Cloud:
                 warnings.warn(f"QSM failed for tree {r.get('tree_id')}: {r.get('error')}",
                               QSMFailedWarning, stacklevel=3)  # past checked_tool
                 continue
-            out[int(r["tree_id"])] = QSM._from(r, tree_id=int(r["tree_id"]))
+            out[int(r["tree_id"])] = QSM._from(r, tree_id=int(r["tree_id"]), backend=self._be)
         return out
 
     def _sources(self, also: Optional[Iterable["Cloud"]],
@@ -703,7 +703,7 @@ class Cloud:
             "axis_termination": axis_termination, "fork_symmetry": fork_symmetry})
         if not res.get("success"):
             raise PhytographError(f"qsm failed: {res.get('error')}", detail=res)
-        return QSM._from(res)
+        return QSM._from(res, backend=self._be)
 
     @checked_tool()
     def skeleton(self, *, max_points: Optional[int] = None, search_radius: float = 0.05,
