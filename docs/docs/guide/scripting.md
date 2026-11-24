@@ -89,7 +89,7 @@ press Ctrl-C.
 
 | Call | What it does |
 |---|---|
-| `be.open(path)` | Import LAS/LAZ/E57/PLY/PCD/PTX/XYZ with the same importer the app uses. Accepts `world_shift=[x, y, z]` and `source_units="ft"`, like the import wizard. A file holding several scan positions (multi-scan E57, multi-block PTX) is not merged into one cloud: pass `scan_index=i` to get one scan. |
+| `be.open(path)` | Import LAS/LAZ/E57/PLY/PCD/PTX/XYZ with the same importer the app uses. Accepts `world_shift=[x, y, z]` and `source_units="ft"`, like the import wizard; by default the unit a file declares is converted, as in the app. A file holding several scan positions (multi-scan E57, multi-block PTX) is not merged into one cloud: pass `scan_index=i` to get one scan. |
 | `be.from_numpy(xyz, colors=..., intensity=..., timestamp=..., columns={...})` | A cloud made from arrays you already have, such as simulation output or points edited with NumPy. `xyz` is `(N, 3)` in world coordinates; colors and intensity are 0–1 (uint8/uint16 colors are rescaled). Each entry in `columns` becomes a per-point column, and `{"is_miss": ...}` marks sky/miss points as on an imported scan. Rows keep their order, so a tool's result column lines up with your input arrays. |
 | `be.open_scans(path)` | One cloud per scan position, each with its own scanner pose, as the app does. Any other file gives a list of one. |
 | `len(cloud)`, `cloud.columns`, `cloud.info()` | Point count (sky/miss points not counted), scalar column names, and details, including `source_units` (the unit you imported with) and each column's source type. |
@@ -104,9 +104,12 @@ press Ctrl-C.
 | `cloud.export(path, columns=[...], las_scale=None)` | Write LAS/LAZ/XYZ/TXT/CSV/PLY. The format comes from the file extension. LAS/LAZ keep the grid the points are already on, else 10 µm; pass `las_scale=0.001` (meters) for a smaller file on a 1 mm grid. Integer columns are written as integers. |
 | `cloud.close()` | Free the cloud's memory. A `with` block does this for you. |
 
-**Units.** Clouds are in meters once imported. A file with no unit
-information is read as meters, so pass `source_units` (`"mm"`, `"cm"`, `"ft"`,
-…) for anything else; `cloud.info()["source_units"]` records what you chose.
+**Units.** Clouds are in meters once imported. As in the app, `be.open()`
+converts the unit a file declares: a LAS/LAZ whose coordinate system is in feet
+comes in as meters. PLY, PCD, PTX and ASCII files declare no unit and are read
+as meters, so pass `source_units` (`"mm"`, `"cm"`, `"ft"`, …) for anything else;
+`source_units="m"` turns the conversion off. `cloud.info()["source_units"]`
+records the unit used.
 
 **Coordinates are always world coordinates.** If you import with a large
 `world_shift` (UTM coordinates, for example), you still crop with, read and
@@ -175,8 +178,8 @@ The [recipes](#recipes) use the app's choices.
 | `cloud.segment_organs()` | Columns `plant_organ` and `leaflet_id` (uses an ML model). |
 | `cloud.tree_inventory()` | An `Inventory`: `.trees` (one dict per tree: `dbh_m`, `height_m`, `stem_base`, lean, crown, …), `.stem_curve`, `.stand`. Write it with `.to_csv()`. |
 | `cloud.tree_qsms()` | `{tree_id: QSM}`, one QSM per segmented tree. |
-| `cloud.qsm()` | A `QSM` of the whole cloud as one tree: `.cylinders`, `.metrics` (height, trunk diameter, woody volume, …), `.to_csv()`. |
-| `cloud.skeleton()` | A `Skeleton`: `.points` `(N, 3)`, `.edges` `(M, 2)`. |
+| `cloud.qsm()` | A `QSM` of the whole cloud as one tree: `.cylinders`, `.metrics` (height, trunk diameter, woody volume, …), `.to_csv()`. Pass `max_points=60000` to thin the input as the app does. |
+| `cloud.skeleton()` | A `Skeleton`: `.points` `(N, 3)`, `.edges` `(M, 2)`. The app thins to `max_points=20000`. |
 | `cloud.triangulate(method="ball_pivoting"/"poisson"/"alpha_shape"/"delaunay")` | A `Mesh`: `.vertices`, `.faces`, `.area`, `.to_ply()`, `.to_obj()`. |
 | `cloud.fit_crown("ellipsoid"/"prism"/"cone"/"alpha")` | Crown envelopes with their volume and area. |
 | `cloud.register_to(target, method="icp"/"global")` | Moves this cloud onto `target` and returns a `Registration` holding the 4×4 `.matrix`, `.fitness` and `.rmse`. Pass `apply=False` to compute the alignment without moving the cloud. |
@@ -197,6 +200,9 @@ res.lad              # (nx, ny, nz) array in m²/m³
 res.total_leaf_area
 res.to_csv("lad.csv")   # one row per voxel
 ```
+
+Scan origins, the grid and the cell centers in the result are world coordinates.
+Scans inverted together must share one `world_shift` (or none).
 
 ## Recipes
 

@@ -48,7 +48,10 @@ PathLike = Union[str, Path]
 # before deleting more than 20%; a script has nobody to ask, so it refuses.
 NOISE_ADVISORY_FRACTION = 0.03
 NOISE_REFUSE_FRACTION = 0.20
-# The app thins a tree to 60 000 points before a QSM; /api/qsm/build does not.
+# The app thins a tree to 60 000 points before a QSM, with a row stride on the
+# backend (`Cloud.qsm(max_points=)`). The recipe thins to the same count with a
+# seeded uniform subsample of its own (`_thin`), so it knows exactly which points
+# were fitted and can export them; the two pick different points.
 QSM_POINTS = 60_000
 # A QSM radius whose surface coverage is below this leans on the taper model:
 # the test for a backend that does not say which radii it measured.

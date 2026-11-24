@@ -352,7 +352,8 @@ class Scan:
     XML or the scanner's metadata).
 
     ``n_theta``/``n_phi`` are the zenith/azimuth sample counts over
-    ``theta=(min, max)`` and ``phi=(min, max)`` degrees."""
+    ``theta=(min, max)`` and ``phi=(min, max)`` degrees. ``origin`` is in world
+    coordinates, like every other position in this API."""
     cloud: Any
     origin: Sequence[float]
     n_theta: Optional[int] = None
@@ -363,9 +364,12 @@ class Scan:
     beam_exit_diameter: Optional[float] = None
     beam_divergence: Optional[float] = None
 
-    def _entry(self) -> Dict[str, Any]:
+    def _entry(self, shift: Sequence[float] = (0.0, 0.0, 0.0)) -> Dict[str, Any]:
+        # The inversion runs on the session's STORED positions (world_shift
+        # subtracted), so the origin has to be in that frame too.
+        origin = np.asarray(self.origin, dtype=np.float64) - np.asarray(shift, dtype=np.float64)
         e: Dict[str, Any] = {"session_id": self.cloud.session_id,
-                             "origin": [float(v) for v in self.origin],
+                             "origin": [float(v) for v in origin],
                              "theta_min": float(self.theta[0]), "theta_max": float(self.theta[1]),
                              "phi_min": float(self.phi[0]), "phi_max": float(self.phi[1]),
                              "return_type": self.return_type}
@@ -385,8 +389,10 @@ class Grid:
     n: Sequence[int] = (1, 1, 1)
     rotation: float = 0.0
 
-    def _body(self) -> Dict[str, Any]:
-        return {"center": [float(v) for v in self.center], "size": [float(v) for v in self.size],
+    def _body(self, shift: Sequence[float] = (0.0, 0.0, 0.0)) -> Dict[str, Any]:
+        # World center -> the scans' stored frame (see Scan._entry).
+        center = np.asarray(self.center, dtype=np.float64) - np.asarray(shift, dtype=np.float64)
+        return {"center": [float(v) for v in center], "size": [float(v) for v in self.size],
                 "nx": int(self.n[0]), "ny": int(self.n[1]), "nz": int(self.n[2]),
                 "rotation": float(self.rotation)}
 
@@ -395,7 +401,8 @@ class Grid:
 class LADResult:
     """Leaf area density per voxel. ``lad`` is (nx, ny, nz) in m²/m³ (NaN where
     a voxel was not solved); ``cells`` keeps every per-voxel record (G(θ), beam
-    and hit counts, confidence intervals, …)."""
+    and hit counts, confidence intervals, …). Cell centers, ``grid_center`` and
+    ``bounds`` in ``raw`` are world coordinates."""
     lad: np.ndarray
     total_leaf_area: Optional[float]
     cells: List[Dict[str, Any]]
@@ -403,7 +410,19 @@ class LADResult:
     raw: Dict[str, Any] = field(default_factory=dict, repr=False)
 
     @classmethod
-    def _from(cls, res: Dict[str, Any]) -> "LADResult":
+    def _from(cls, res: Dict[str, Any],
+              shift: Sequence[float] = (0.0, 0.0, 0.0)) -> "LADResult":
+        # The backend reports positions in the frame it inverted in, the scans'
+        # stored one; hand them back in world coordinates.
+        s = np.asarray(shift, dtype=np.float64)
+        if np.any(s != 0.0):
+            res = dict(res)
+            res["cells"] = [dict(c, center=(np.asarray(c["center"], dtype=np.float64) + s).tolist())
+                            if c.get("center") is not None else c for c in res.get("cells", [])]
+            res["grid_center"] = (np.asarray(res["grid_center"], dtype=np.float64) + s).tolist()
+            if res.get("bounds"):
+                res["bounds"] = [(np.asarray(b, dtype=np.float64) + s).tolist()
+                                 for b in res["bounds"]]
         nx, ny, nz = int(res["nx"]), int(res["ny"]), int(res["nz"])
         lad = np.full((nx, ny, nz), np.nan)
         # Place each voxel by its CENTER rather than by assuming Helios's index
