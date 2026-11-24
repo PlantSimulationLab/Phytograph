@@ -162,7 +162,6 @@ are based on the size of this cloud, as the app fills them in;
 | `segment_wood` | `method="sota"` | `method="ml"` (more accurate) |
 | `skeleton` | `search_radius=0.05`, `threshold_filter=30` | `search_radius=0` (automatic), `threshold_filter=5` |
 | `be.lad` | `lmax=0.1` | estimated from the scan |
-| `qsm` | every point (refused above 3 million) | the tree thinned to 60 000 points |
 
 The [recipes](#recipes) use the app's choices.
 
@@ -178,7 +177,7 @@ The [recipes](#recipes) use the app's choices.
 | `cloud.segment_organs()` | Columns `plant_organ` and `leaflet_id` (uses an ML model). |
 | `cloud.tree_inventory()` | An `Inventory`: `.trees` (one dict per tree: `dbh_m`, `height_m`, `stem_base`, lean, crown, …), `.stem_curve`, `.stand`. Write it with `.to_csv()`. |
 | `cloud.tree_qsms()` | `{tree_id: QSM}`, one QSM per segmented tree. |
-| `cloud.qsm()` | A `QSM` of the whole cloud as one tree: `.cylinders`, `.metrics` (height, trunk diameter, woody volume, …), `.to_csv()`. Pass `max_points=60000` to thin the input as the app does. |
+| `cloud.qsm()` | A `QSM` of the whole cloud as one tree: `.cylinders`, `.metrics` (height, trunk diameter, woody volume, …), `.to_csv()`. Thins the input to 60 000 points by a seeded uniform subsample, exactly as the app does (`max_points=None` for every point). |
 | `cloud.skeleton()` | A `Skeleton`: `.points` `(N, 3)`, `.edges` `(M, 2)`. The app thins to `max_points=20000`. |
 | `cloud.triangulate(method="ball_pivoting"/"poisson"/"alpha_shape"/"delaunay")` | A `Mesh`: `.vertices`, `.faces`, `.area`, `.to_ply()`, `.to_obj()`. |
 | `cloud.fit_crown("ellipsoid"/"prism"/"cone"/"alpha")` | Crown envelopes with their volume and area. |

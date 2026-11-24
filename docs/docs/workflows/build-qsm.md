@@ -81,9 +81,11 @@ segmentation → cylinder fitting → radius correction → metrics). A
 **progress bar** tracks each stage; when several scans are selected it
 shows which scan is building (*"Scan 2 of 3 — Fitting cylinders"*) and you
 can **cancel** mid-run. On a typical dormant tree each tree takes a few
-seconds to a minute. Large clouds are automatically downsampled to 60,000
-points first — dormant trees are sparse enough that this is plenty for an
-accurate model.
+seconds to a minute. Large clouds are automatically thinned to 60,000
+points first (a seeded random subsample, taken after the selected scans are
+merged), the same rule the batch QSM and the Python client use. On 65
+harvested trees 60,000 points was as accurate as 120,000 or every point (see
+the [QSM benchmark](../reference/qsm-benchmark.md)).
 
 !!! tip "Minimum data"
     The build needs at least **50 points**. Below that — or if the cloud
@@ -480,7 +482,7 @@ relevant:
 | Parameter | Value | What it controls |
 |---|---|---|
 | Min points to build | 50 | Below this the build refuses |
-| Point cap | 60,000 | Clouds are downsampled to this before building |
+| Point cap | 60,000 | Seeded uniform subsample of the merged input (seed 0); the same rule in the app, batch QSM and Python client |
 | Backend hard cap | 3,000,000 | A backstop for callers that bypass the downsample (scripted / direct API use); the build refuses rather than running for minutes |
 | Twig radius (UI) | 4.23 mm | Tip diameter the taper is anchored to |
 | Continuation weights | (1, 0, 0) | Largest-GrowthLength axis rule |

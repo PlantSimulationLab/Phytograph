@@ -198,7 +198,7 @@ export function buildStemCurveCsv(scanName: string, rows: StemCurveRow[]): strin
 }
 
 export const TREE_QSM_CSV_HEADER = [
-  'scan_name', 'tree_id', 'success', 'error', 'points_in_tree', 'points_used', 'voxel_m', 'wood_only',
+  'scan_name', 'tree_id', 'success', 'error', 'points_in_tree', 'points_used', 'thin_method', 'wood_only',
   'n_cylinders', 'n_shoots', 'total_woody_volume_m3', 'stem_volume_m3', 'branch_volume_m3',
   'trunk_diameter_mm', 'tcsa_m2', 'tree_height_m', 'total_length_m', 'n_scaffolds',
   'n_shoots_total', 'max_rank', 'canopy_width_m', 'canopy_height_m',
@@ -211,7 +211,7 @@ export function buildTreeQsmCsv(scanName: string, results: TreeQSMResult[]): str
     const m = r.metrics;
     return [
       scanName, String(r.tree_id), String(r.success), r.error ?? '',
-      String(r.points_in_tree), String(r.points_used), num(r.voxel_m, 4), String(r.wood_only),
+      String(r.points_in_tree), String(r.points_used), String(r.thin_method), String(r.wood_only),
       String(r.n_cylinders), String(r.n_shoots),
       num(m?.total_woody_volume_m3, 6), num(m?.stem_volume_m3, 6), num(m?.branch_volume_m3, 6),
       num(m?.trunk_diameter_mm, 1), num(m?.tcsa_m2, 6), num(m?.tree_height_m, 3),

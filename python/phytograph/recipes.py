@@ -48,10 +48,11 @@ PathLike = Union[str, Path]
 # before deleting more than 20%; a script has nobody to ask, so it refuses.
 NOISE_ADVISORY_FRACTION = 0.03
 NOISE_REFUSE_FRACTION = 0.20
-# The app thins a tree to 60 000 points before a QSM, with a row stride on the
-# backend (`Cloud.qsm(max_points=)`). The recipe thins to the same count with a
-# seeded uniform subsample of its own (`_thin`), so it knows exactly which points
-# were fitted and can export them; the two pick different points.
+# Every QSM path thins to 60 000 points by the same seeded uniform subsample,
+# on the backend (QSMBuildRequest.max_points; backend-api/qsm/thin.py). The
+# recipe draws that same subsample itself (`_thin`, the identical draw), so it
+# knows exactly which points were fitted and can export them; the backend's
+# own thinning is then a no-op.
 QSM_POINTS = 60_000
 # A QSM radius whose surface coverage is below this leans on the taper model:
 # the test for a backend that does not say which radii it measured.
@@ -407,7 +408,10 @@ def _fit_one_tree(rec: RecipeRecord, cloud: "Cloud", *, remove_ground: bool,
             written = work.to_npz(points_path)
             rec._step("export_points", {"path": str(written)}, {"points": len(work)})
         try:
-            q = work.qsm(**qsm_params)
+            # Already thinned above (the same draw the backend would make), so
+            # the backend must not thin again: with max_points above 60 000 its
+            # default would cut the tree a second time.
+            q = work.qsm(max_points=None, **qsm_params)
         except PhytographError as e:
             # The builder ran and refused this input (`success: false`): an
             # unusable result, like the zero-cylinder case below.

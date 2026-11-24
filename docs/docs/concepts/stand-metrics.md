@@ -182,9 +182,11 @@ is read from the cloud separately (as in the inventory). If the cloud
 carries [leaf/wood labels](../workflows/segment-wood.md), only the **wood**
 points are used, since a QSM models the woody structure. A tree with more
 points than the per-tree budget (default 60,000, as for a single QSM) is
-thinned on a voxel grid, which keeps the point spacing even; taking every
-k-th point would keep the scan's near-range density bias. The QSM
-reconstruction itself is the same pipeline as a single QSM. Each tree's
+thinned by the single QSM's own rule, a seeded uniform subsample, so a tree's
+batch QSM is the QSM you would get by building it alone. (A voxel grid, which
+evens out a scan's near-range density, made no difference to QSM accuracy on
+the harvested-tree benchmark.) The QSM reconstruction itself is the same
+pipeline as a single QSM. Each tree's
 metrics (woody volume, trunk diameter, height, branch counts) join its
 table row and export as a QSM metrics CSV, and each model is added to the
 scene.

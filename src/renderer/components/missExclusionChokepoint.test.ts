@@ -86,7 +86,9 @@ describe('no compute path serializes raw positions', () => {
     // The compounding defect: striding the raw array spent the budget on the
     // miss shell -- on a 61%-miss scan a 60k budget kept ~37k misses and
     // decimated the actual tree to ~23k.
-    expect(src).toMatch(/collectHitPointsCapped\(ps\.data,\s*MAX_QSM_POINTS\)/);
+    // The point BUDGET is now applied by the backend after merging; the inline
+    // send only caps for transport, but must still be a HITS-only cap.
+    expect(src).toMatch(/collectHitPointsCapped\(ps\.data,\s*INLINE_TRANSPORT_CAP\)/);
   });
 
   it('triangulation decimates HITS', async () => {

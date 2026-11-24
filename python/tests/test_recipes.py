@@ -187,10 +187,10 @@ def test_tree_qsm_spells_out_cloud_qsm_keywords_with_the_same_defaults():
     import inspect
     from phytograph import Cloud
     # `max_points` is the same cap in both, but the recipe thins the tree itself
-    # (seeded, so it can export exactly the fitted points) and never forwards it;
-    # its default is the app's 60 000 where Cloud.qsm's is None (every point).
+    # (seeded, so it can export exactly the fitted points) and forwards
+    # max_points=None; its `seed` is Cloud.qsm's `thin_seed`.
     qsm = {k: p.default for k, p in inspect.signature(Cloud.qsm).parameters.items()
-           if k not in ("self", "max_points")}
+           if k not in ("self", "max_points", "thin_seed")}
     assert inspect.signature(recipes.tree_qsm).parameters["max_points"].default == recipes.QSM_POINTS
     tq = inspect.signature(recipes.tree_qsm).parameters
     assert not any(p.kind is inspect.Parameter.VAR_KEYWORD for p in tq.values())

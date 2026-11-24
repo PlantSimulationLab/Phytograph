@@ -132,7 +132,7 @@ describe('buildTreeQsmCsv fractal columns', () => {
     per_rank: [], fractal,
   });
   const result = (tree_id: number, m: QSMMetrics | null): TreeQSMResult => ({
-    tree_id, success: m != null, points_in_tree: 1000, points_used: 1000, voxel_m: null,
+    tree_id, success: m != null, points_in_tree: 1000, points_used: 1000, thin_method: 'none',
     wood_only: false, n_cylinders: 10, n_shoots: 10, metrics: m,
   });
 

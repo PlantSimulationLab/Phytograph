@@ -19126,7 +19126,12 @@ export default function PointCloudViewer({
     if (targets.length === 0) return;
 
     const { twigRadiusMm, forkSymmetry } = opts;
-    const MAX_QSM_POINTS = 60000; // dormant trees are sparse; this is plenty
+    // The QSM's point budget is applied ONCE, by the backend, after every source
+    // and inline part is merged (QSMBuildRequest.max_points; qsm/thin.py), so
+    // the app, the batch QSM and the Python client thin the same way. Sources go
+    // uncapped; inline flat-cloud hits are only capped for transport (a JSON body
+    // of millions of points), far above the budget.
+    const INLINE_TRANSPORT_CAP = 2_000_000;
     // 'aggregate' fuses several multi-view scans of ONE tree into a single QSM;
     // 'per-scan' builds one QSM per scan (separate trees). Only meaningful for
     // >1 scan — a single selection always builds one QSM regardless.
@@ -19148,12 +19153,12 @@ export default function PointCloudViewer({
       let source: BackendPointSource | undefined;
 
       if (ps.kind === 'source') {
-        source = { ...ps.source, max_points: MAX_QSM_POINTS };
+        source = { ...ps.source };
       } else {
         // Hit points only, and filtered BEFORE the stride. Striding the raw
         // array spends the budget on the ~1 km miss shell: on a 61%-miss scan a
         // 60 k budget kept ~37 k misses and decimated the actual tree to ~23 k.
-        const capped = collectHitPointsCapped(ps.data, MAX_QSM_POINTS);
+        const capped = collectHitPointsCapped(ps.data, INLINE_TRANSPORT_CAP);
         points = capped.points;
         if (capped.droppedMisses > 0) {
           console.log(`QSM: excluded ${capped.droppedMisses} sky/miss points`);
@@ -19186,7 +19191,7 @@ export default function PointCloudViewer({
         const inlineParts: number[][] = [];
         for (const { ps } of resolved) {
           if (ps.kind === 'source') {
-            sources.push({ ...ps.source, max_points: MAX_QSM_POINTS });
+            sources.push({ ...ps.source });
           } else {
             // Flat cloud: concatenate its HIT points. They come from the display
             // copy, which already carries any pending translation
@@ -19199,11 +19204,12 @@ export default function PointCloudViewer({
         }
 
         // Send both: the backend reads every `source` and concatenates the
-        // inline `points`, so a mixed octree+flat selection fuses correctly.
-        // Downsample the flat inline points to the budget (sources are capped
-        // server-side via max_points). When there are no sources, `sources` is
+        // inline `points`, so a mixed octree+flat selection fuses correctly, and
+        // thins the MERGED cloud to its budget (it used to cap each scan
+        // separately, so N scans could reach N x the budget). Inline points are
+        // only capped for transport. When there are no sources, `sources` is
         // omitted and this is a pure inline build.
-        const skip = inlineParts.length > MAX_QSM_POINTS ? Math.ceil(inlineParts.length / MAX_QSM_POINTS) : 1;
+        const skip = inlineParts.length > INLINE_TRANSPORT_CAP ? Math.ceil(inlineParts.length / INLINE_TRANSPORT_CAP) : 1;
         const points = skip > 1 ? inlineParts.filter((_, i) => i % skip === 0) : inlineParts;
         // Single fused build: the streamed fraction IS the overall bar.
         const report: BinaryFrameProgress = (p, msg) =>

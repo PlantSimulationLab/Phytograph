@@ -6191,6 +6191,10 @@ def session_tree_inventory(session_id: str, request: TreeInventoryRequest, http_
         request=http_request, cancel_event=cancel_event, run_id=run_id)
 
 
+# A QSM build refuses an input larger than this rather than reading it all to
+# thin it (QSMBuildRequest.max_points): a cloud this size is a plot, not a tree.
+_QSM_READ_MAX_POINTS = 20_000_000
+
 # Per-tree point budget ceiling for the batch QSM. The skeleton's cost climbs
 # steeply with its input (38 s / 2.6 GB at 2 M points, see _SKELETON_MAX_POINTS),
 # and a batch pays it once per tree, so a budget a single QSM could afford is
@@ -6202,9 +6206,11 @@ class TreeQSMRequest(BaseModel):
     """One QSM per segmented tree of a session (docs/docs/concepts/
     stand-metrics.md#batch-qsm). The QSM options mirror QSMBuildRequest."""
     tree_ids: Optional[List[int]] = None
-    # Per-tree point budget; a larger tree is voxel-thinned to it. 60 000 is the
-    # single-tree QSM's budget.
+    # Per-tree point budget; a larger tree is thinned to it by the single-tree
+    # QSM's own rule (qsm/thin.py: seeded uniform subsample, `thin_seed`), so a
+    # tree's batch QSM equals its single-tree QSM. 60 000 is that budget.
     max_points_per_tree: int = 60000
+    thin_seed: int = 0
     # Use only wood_class == wood points when the cloud carries wood labels.
     wood_only: bool = True
     # Return each tree's cylinders/shoots (for the scene) or only its metrics.
@@ -6268,10 +6274,12 @@ def _do_tree_qsm(sess: "CloudSession", request: TreeQSMRequest, progress=None) -
                 n_tree = len(pts)
                 if wood_only:
                     pts = pts[cols[WOOD_CLASS_SLUG] == WOOD_CLASS_WOOD]
-                keep, voxel = ti.voxel_thin(pts, request.max_points_per_tree)
-                pts = pts[keep]
+                from qsm.thin import QSM_THIN_METHOD, thin_points
+                n_wood = len(pts)
+                pts = thin_points(pts, request.max_points_per_tree, request.thin_seed)
                 rec = {"tree_id": tid, "points_in_tree": int(n_tree), "points_used": int(len(pts)),
-                       "voxel_m": voxel, "wood_only": wood_only, "success": False, "error": None,
+                       "thin_method": QSM_THIN_METHOD if len(pts) < n_wood else "none",
+                       "wood_only": wood_only, "success": False, "error": None,
                        "n_cylinders": 0, "n_shoots": 0, "metrics": None}
                 if len(pts) < 50:
                     rec["error"] = (f"{len(pts)} {'wood ' if wood_only else ''}points; "
@@ -21706,6 +21714,13 @@ class QSMBuildRequest(BaseModel):
     # through more forks, lower it to end the trunk more readily.
     axis_termination: bool = True
     fork_symmetry: float = 0.75
+    # INPUT THINNING, the one rule every QSM path shares (qsm/thin.py): after
+    # all sources and inline points are merged, keep at most `max_points` of
+    # them by a seeded uniform subsample (`thin_seed`). None = every point (the
+    # 3 000 000-point skeleton cap still applies). Callers should send their
+    # sources WITHOUT PointSource.max_points, or a stride runs first.
+    max_points: Optional[int] = 60_000
+    thin_seed: int = 0
 
 
 class QSMCylinder(BaseModel):
@@ -21801,6 +21816,11 @@ class QSMBuildResponse(BaseModel):
     n_cylinders: int = 0
     n_shoots: int = 0
     points_used: int = 0
+    # How the input was thinned (QSMBuildRequest.max_points / thin_seed): the
+    # points read before thinning, and the rule, so a build can be reproduced.
+    points_read: int = 0
+    thin_method: Optional[str] = None
+    thin_seed: Optional[int] = None
     error: Optional[str] = None
     # TOPOLOGY REPORT (built QSMs only; 0 on an import). A QSM has exactly one
     # root cylinder and one root shoot. `basal_stems_joined`: stems the tree
@@ -22001,6 +22021,17 @@ def _do_qsm_build(request: QSMBuildRequest, progress=None) -> dict:
 
     try:
         _report(0.05, "Reading points")
+        srcs = list(request.sources or ([request.source] if request.source is not None else []))
+        est = sum(_source_point_count_estimate(s) if not s.max_points
+                  else min(_source_point_count_estimate(s), int(s.max_points)) for s in srcs)
+        if est > _QSM_READ_MAX_POINTS:
+            # Reading it all just to thin it would be a multi-GB spike, and no
+            # single tree needs it: a cloud this large is a plot, not a tree.
+            return QSMBuildResponse(
+                success=False, points_used=0, points_read=est,
+                error=(f"{est:,} points is far more than one tree; crop to a single "
+                       f"tree first (QSM reads at most {_QSM_READ_MAX_POINTS:,})."),
+            ).dict()
         if request.sources:
             # Aggregate: read each source and concatenate in world space, plus any
             # inline `points` (a mixed selection of octree-backed and flat clouds
@@ -22016,9 +22047,17 @@ def _do_qsm_build(request: QSMBuildRequest, progress=None) -> dict:
         else:
             points = np.array(request.points or [], dtype=np.float64)
 
+        # Thin ONCE, after merging (qsm/thin.py): the same rule on every path.
+        from qsm.thin import QSM_THIN_METHOD, thin_points
+        points_read = len(points)
+        points = thin_points(points, request.max_points, request.thin_seed)
+        thin_info = dict(points_read=points_read,
+                         thin_method=QSM_THIN_METHOD if len(points) < points_read else "none",
+                         thin_seed=request.thin_seed)
+
         if len(points) < 50:
             return QSMBuildResponse(
-                success=False, points_used=len(points),
+                success=False, points_used=len(points), **thin_info,
                 error="Need at least 50 points to build a QSM",
             ).dict()
 
@@ -22045,7 +22084,8 @@ def _do_qsm_build(request: QSMBuildRequest, progress=None) -> dict:
             ).dict()
 
         _report(1.0, "Done")
-        return _qsm_to_response(qsm, m, points_used=len(points)).dict()
+        return _qsm_to_response(qsm, m, points_used=len(points)).model_copy(
+            update=thin_info).dict()
     except ScanCanceled:
         # Must escape the catch-all below: the streaming layer turns this into a
         # terminal `canceled` marker, and reporting it as "QSM build failed" would

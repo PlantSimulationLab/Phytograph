@@ -126,7 +126,7 @@ def test_budget_thins_on_a_voxel_grid(wood):
     _session(pts)
     res = _run("tqsm", tree_ids=[4], max_points_per_tree=2000)
     r = res["results"][0]
-    assert r["points_used"] <= 2000 and r["voxel_m"] > 0
+    assert r["points_used"] <= 2000 and r["thin_method"] == "random"
 
 
 def test_voxel_thin():

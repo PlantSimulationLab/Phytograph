@@ -48,7 +48,7 @@ TOOLS = [
     (pg.Cloud.denoise, main.SessionDenoiseRequest, {}, {}),
     (pg.Cloud.tree_inventory, main.TreeInventoryRequest, {}, {}),
     (pg.Cloud.tree_qsms, main.TreeQSMRequest, {}, {}),
-    (pg.Cloud.qsm, main.QSMBuildRequest, {"max_points": "source.max_points"}, dict(_INPUT)),
+    (pg.Cloud.qsm, main.QSMBuildRequest, {}, dict(_INPUT)),
     (pg.Cloud.skeleton, main.SkeletonRequest, {"max_points": "source.max_points"}, {
         **_INPUT, "dominant_axis": "legacy, unused by the algorithm",
     }),
@@ -154,13 +154,19 @@ _POINT_SOURCE_EXCLUDED = {
     "include_misses": "misses are never fed to these tools",
 }
 _POINT_SOURCE_TOOLS = [pg.Cloud.qsm, pg.Cloud.skeleton, pg.Cloud.triangulate]
+# Per-tool PointSource fields a tool leaves out on purpose.
+_POINT_SOURCE_EXCLUDED_BY_TOOL = {
+    pg.Cloud.qsm: {"max_points": "QSMBuildRequest.max_points thins once, after the "
+                                 "sources are merged (qsm/thin.py)"},
+}
 
 
 @pytest.mark.parametrize("fn", _POINT_SOURCE_TOOLS, ids=lambda f: f.__qualname__)
 def test_every_point_source_field_is_exposed_or_excluded(fn):
     renamed = next(t[2] for t in TOOLS if t[0] is fn)
     exposed = {v.split(".", 1)[1] for v in renamed.values() if v.startswith("source.")}
-    missing = set(main.PointSource.model_fields) - exposed - set(_POINT_SOURCE_EXCLUDED)
+    missing = (set(main.PointSource.model_fields) - exposed - set(_POINT_SOURCE_EXCLUDED)
+               - set(_POINT_SOURCE_EXCLUDED_BY_TOOL.get(fn, {})))
     assert not missing, (f"PointSource fields {sorted(missing)} are neither keywords of "
                          f"{fn.__qualname__} nor in _POINT_SOURCE_EXCLUDED with a reason")
     stale = set(_POINT_SOURCE_EXCLUDED) - set(main.PointSource.model_fields)

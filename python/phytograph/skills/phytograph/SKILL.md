@@ -85,7 +85,6 @@ The recipes already correct the first two. Correct them yourself when calling th
 | `skeleton` | `search_radius=0.05` m | auto radius: `search_radius=0` |
 | `skeleton` | `threshold_filter=30` | the app's block minimum: `threshold_filter=5` |
 | `be.lad` | `lmax=0.1` m fixed | the app estimates it; set `lmax` for the scene's spacing |
-| `cloud.qsm` | no thinning, refuses above 3 000 000 points | thin to ~60 000 first (`tree_qsm` does) |
 
 ## Order of operations
 

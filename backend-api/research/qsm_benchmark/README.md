@@ -359,3 +359,9 @@ the sampling noise), and 120k buys ~1.5 points of Demol bias at ~1.7x the time
 while doing slightly worse on the synthetic trees, so 60k stays a sound
 default. A seeded random subsample is order-independent (no aliasing with a
 scanner raster or concatenated scans) at no accuracy cost.
+
+**Shipped (2026-11-24):** every QSM path now thins once, on the backend, after
+merging, by a seeded uniform subsample to 60 000 points
+(`backend-api/qsm/thin.py`; `QSMBuildRequest.max_points` / `thin_seed`,
+`TreeQSMRequest.max_points_per_tree` / `thin_seed`, `Cloud.qsm(max_points=60_000)`).
+That is the benchmark's `r60`; `app` keeps its old stride meaning.

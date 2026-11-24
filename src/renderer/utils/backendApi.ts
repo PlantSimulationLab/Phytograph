@@ -6249,6 +6249,11 @@ export interface QSMBuildRequest {
   // trunk stops at the head instead of being traced up one scaffold.
   axis_termination?: boolean;   // default true
   fork_symmetry?: number;       // aRchi sibling-radius test r2/r1; default 0.75
+  // Input thinning, applied by the backend after merging sources and inline
+  // points (qsm/thin.py): at most max_points by a seeded uniform subsample.
+  // Omit for the shared default (60 000); null = every point.
+  max_points?: number | null;
+  thin_seed?: number;           // default 0
 }
 
 export interface QSMCylinder {
@@ -6318,6 +6323,9 @@ export interface QSMBuildResponse {
   n_cylinders: number;
   n_shoots: number;
   points_used: number;
+  points_read?: number;         // before thinning
+  thin_method?: string | null;  // 'random' or 'none'
+  thin_seed?: number | null;
   error?: string;
 }
 
@@ -6592,7 +6600,7 @@ export interface TreeQSMResult {
   error?: string | null;
   points_in_tree: number;
   points_used: number;
-  voxel_m: number | null;
+  thin_method: string;  // 'random' (seeded uniform subsample) or 'none'
   wood_only: boolean;
   n_cylinders: number;
   n_shoots: number;

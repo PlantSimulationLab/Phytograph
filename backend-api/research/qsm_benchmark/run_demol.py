@@ -13,7 +13,9 @@ scanning. Zenodo, doi:10.5281/zenodo.4557401 (CC-BY-4.0). Download into
 
 Configurations:
   ``app``     -- the cloud is stride-thinned to 60 000 points, as the app's Build
-                 QSM does (PointCloudViewer.tsx MAX_QSM_POINTS).
+                 QSM did until 2026-11-24. Since then every QSM path uses a seeded
+                 uniform subsample (backend-api/qsm/thin.py), which is ``r60``;
+                 ``app`` keeps its old meaning so earlier results stay comparable.
   ``full``    -- every point (the clouds are 80 k - 930 k points).
   ``n<K>``    -- stride-thinned to K thousand points, e.g. ``n120``.
   ``r<K>[s<S>]`` -- seeded uniform random subsample to K thousand points

@@ -537,7 +537,7 @@ One row per tree of a batch QSM, failed trees included:
 |---|---|
 | `scan_name`, `tree_id` | As in the tree list. |
 | `success`, `error` | Whether the QSM was built, and why not. |
-| `points_in_tree`, `points_used`, `voxel_m`, `wood_only` | The tree's points, those used (after the wood filter and voxel thinning), the voxel edge (empty when not thinned), and whether only wood points were used. |
+| `points_in_tree`, `points_used`, `thin_method`, `wood_only` | The tree's points, those used (after the wood filter and thinning), how they were thinned (`random`: a seeded uniform subsample, the single-tree QSM's rule; `none`), and whether only wood points were used. |
 | `n_cylinders`, `n_shoots` | Model size. |
 | `total_woody_volume_m3`, `stem_volume_m3`, `branch_volume_m3` | Woody volumes. |
 | `trunk_diameter_mm`, `tcsa_m2` | Trunk diameter and cross-sectional area at the base cylinder. |

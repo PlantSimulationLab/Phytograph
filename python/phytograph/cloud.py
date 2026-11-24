@@ -577,7 +577,7 @@ class Cloud:
 
     @checked_tool()
     def tree_qsms(self, *, tree_ids: Optional[Iterable[int]] = None,
-                  max_points_per_tree: int = 60000, wood_only: bool = True,
+                  max_points_per_tree: int = 60000, thin_seed: int = 0, wood_only: bool = True,
                   include_models: bool = True, twig_radius_mm: float = 4.23,
                   w_growthlength: float = 1.0, w_area: float = 0.0, w_colinear: float = 0.0,
                   axis_termination: bool = True, fork_symmetry: float = 0.75) -> Dict[int, "QSM"]:
@@ -591,7 +591,11 @@ class Cloud:
         tree_ids : iterable of int, optional
             Only these ``tree_instance`` ids; ``None`` = every tree.
         max_points_per_tree : int
-            A larger tree is voxel-thinned to this many points first.
+            A larger tree is thinned to this many points first, by the same rule
+            as :meth:`qsm` (a seeded uniform subsample), so a tree's batch QSM is
+            its single-tree QSM.
+        thin_seed : int
+            Seed of that subsample.
         wood_only : bool
             Use only ``wood_class == WOOD`` points when the column exists.
         include_models : bool
@@ -601,7 +605,7 @@ class Cloud:
         """
         from .results import QSM
         body = Cloud._given(
-            max_points_per_tree=max_points_per_tree, wood_only=wood_only,
+            max_points_per_tree=max_points_per_tree, thin_seed=thin_seed, wood_only=wood_only,
             include_models=include_models, twig_radius_mm=twig_radius_mm,
             w_growthlength=w_growthlength, w_area=w_area, w_colinear=w_colinear,
             axis_termination=axis_termination, fork_symmetry=fork_symmetry,
@@ -632,7 +636,8 @@ class Cloud:
         return src
 
     @checked_tool()
-    def qsm(self, *, max_points: Optional[int] = None, twig_radius_mm: float = 4.23,
+    def qsm(self, *, max_points: Optional[int] = 60_000, thin_seed: int = 0,
+            twig_radius_mm: float = 4.23,
             w_growthlength: float = 1.0, w_area: float = 0.0, w_colinear: float = 0.0,
             axis_termination: bool = True, fork_symmetry: float = 0.75) -> "QSM":
         """A QSM of this whole cloud as ONE tree (cylinders + metrics).
@@ -644,9 +649,14 @@ class Cloud:
         Parameters
         ----------
         max_points : int, optional
-            Thin the input on the backend to at most this many points by keeping
-            every n-th row, as the app does: it passes 60 000. ``None`` uses every
-            point, and the backend refuses above 3 000 000.
+            Thin the input on the backend to at most this many points by a seeded
+            uniform subsample: the one rule the app, the batch QSM and this client
+            share, so the same cloud gives the same QSM everywhere. 60 000 is the
+            shared default (on the Demol harvest trees as accurate as 120 000 at
+            ~60% of the time). ``None`` uses every point; the backend refuses
+            above 3 000 000 after thinning, or 20 000 000 to read.
+        thin_seed : int
+            Seed of that subsample (the result's ``raw["thin_seed"]``).
         twig_radius_mm : float
             Measured twig radius (mm) the radius taper is anchored to at the
             tips. 4.23 is rTwig's published example; set the species' own.
@@ -663,8 +673,12 @@ class Cloud:
             raise it.
         """
         from .results import QSM
+        if max_points is not None and int(max_points) < 1:
+            raise ValueError("max_points must be a positive number of points")
         res = self._t.post_stream("/api/qsm/build", {
-            "source": self._source(max_points), "twig_radius_mm": twig_radius_mm,
+            "source": self._source(),
+            "max_points": None if max_points is None else int(max_points),
+            "thin_seed": int(thin_seed), "twig_radius_mm": twig_radius_mm,
             "w_growthlength": w_growthlength, "w_area": w_area, "w_colinear": w_colinear,
             "axis_termination": axis_termination, "fork_symmetry": fork_symmetry})
         if not res.get("success"):
