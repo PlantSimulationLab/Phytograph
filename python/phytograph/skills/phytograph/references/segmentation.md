@@ -21,6 +21,13 @@ tool gives their units and defaults.
 - Several trees coming back as one instance (for example a whole orchard row) is a known solver
   defect that no parameter fixes. Re-run on a slightly cropped or thinned cloud.
 - Seeds can join segments but cannot split them.
+- Fix a result by hand as the app's Refine does: `cloud.merge_trees([a, b])` joins trees,
+  `cloud.split_tree(id, max_gap=0.65)` splits one at gaps wider than `max_gap`. Both renumber
+  the trees 1..K, so re-read the ids afterwards. A tree already in pieces at that gap splits
+  into all of them.
+- Label points yourself (ground truth, corrections): `cloud.label(to_class, box=..., 
+  from_classes=[...])` paints a `manual_class` column; `cloud.pick_segment(xyz)` selects the
+  piece under a point; `cloud.undo_labels()` rolls strokes back.
 - For CHM, `chm_crown_scale` is the width of the smaller crowns, not the trunk spacing, and
   should err low.
 

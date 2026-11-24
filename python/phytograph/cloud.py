@@ -44,6 +44,12 @@ def rescale_stats(st: Dict[str, Any], *, scale: float = 1.0, offset: float = 0.0
     return st
 
 
+def _encode_keys(keys: np.ndarray) -> str:
+    """int32 (i, j, k) voxel keys as the backend's voxel_set region takes them."""
+    import base64
+    return base64.b64encode(np.ascontiguousarray(keys, dtype="<i4").tobytes()).decode("ascii")
+
+
 class Cloud:
     """A point cloud living in the backend as an in-RAM session.
 
@@ -340,34 +346,216 @@ class Cloud:
 
         Undoable with :meth:`undo_deletes`. Returns the backend's counts.
         """
-        given = [r for r in (box, spheres, slab) if r is not None]
-        if len(given) != 1:
-            raise ValueError("delete() takes exactly one of box=, spheres=, slab=")
-        sh = self.world_shift
-        if box is not None:
-            region: Dict[str, Any] = {"kind": "box", **self._session_region(*box)}
-        elif spheres is not None:
-            spheres = list(spheres)
-            region = {"kind": "spheres_union",
-                      "centers": [(np.asarray(c, dtype=float) - sh).tolist() for c, _ in spheres],
-                      "radii": [float(r) for _, r in spheres]}
-        else:
-            unknown = set(slab) - {"a", "b", "depth", "z_min", "z_max", "offset"}
-            if unknown:
-                raise ValueError(f"slab= does not take {sorted(unknown)}")
-            region = {"kind": "slab", "depth": float(slab["depth"]),
-                      "a": (np.asarray(slab["a"], dtype=float)[:2] - sh[:2]).tolist(),
-                      "b": (np.asarray(slab["b"], dtype=float)[:2] - sh[:2]).tolist(),
-                      "offset": float(slab.get("offset", 0.0))}
-            # Unbounded in z unless given (JSON has no infinity).
-            z_min, z_max = slab.get("z_min"), slab.get("z_max")
-            region["zMin"] = -1e12 if z_min is None else float(z_min) - sh[2]
-            region["zMax"] = 1e12 if z_max is None else float(z_max) - sh[2]
+        region = self._world_region("delete", box=box, spheres=spheres, slab=slab)
         region["invert"] = bool(invert)
         res = self._t.post_json(f"/api/cloud/session/{self.session_id}/delete_region",
                                 {"region": region})
         self._info = None
         return res
+
+    def _world_region(self, what: str, *, box=None, spheres=None, slab=None,
+                      region: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+        """One world-coordinate region in the backend's stored-frame shape: a
+        box, a sphere union, a slab, or a region :meth:`pick_segment` returned
+        (already in the stored frame)."""
+        given = [r for r in (box, spheres, slab, region) if r is not None]
+        if len(given) != 1:
+            raise ValueError(f"{what}() takes exactly one region: box=, spheres=, slab=" +
+                             (" or region=" if what == "label" else ""))
+        if region is not None:
+            return dict(region)
+        sh = self.world_shift
+        if box is not None:
+            return {"kind": "box", **self._session_region(*box)}
+        if spheres is not None:
+            spheres = list(spheres)
+            return {"kind": "spheres_union",
+                    "centers": [(np.asarray(c, dtype=float) - sh).tolist() for c, _ in spheres],
+                    "radii": [float(r) for _, r in spheres]}
+        unknown = set(slab) - {"a", "b", "depth", "z_min", "z_max", "offset"}
+        if unknown:
+            raise ValueError(f"slab= does not take {sorted(unknown)}")
+        z_min, z_max = slab.get("z_min"), slab.get("z_max")
+        # Unbounded in z unless given (JSON has no infinity).
+        return {"kind": "slab", "depth": float(slab["depth"]),
+                "a": (np.asarray(slab["a"], dtype=float)[:2] - sh[:2]).tolist(),
+                "b": (np.asarray(slab["b"], dtype=float)[:2] - sh[:2]).tolist(),
+                "offset": float(slab.get("offset", 0.0)),
+                "zMin": -1e12 if z_min is None else float(z_min) - sh[2],
+                "zMax": 1e12 if z_max is None else float(z_max) - sh[2]}
+
+    # -- labels ----------------------------------------------------------------
+    #
+    # The app's Label Points and the Tree Segmentation panel's Refine. A label
+    # column holds whole-number classes; strokes repaint them in place (undoable
+    # with undo_labels). Points are never deleted.
+
+    def label(self, to_class: int, *, column: str = "manual_class", label: Optional[str] = None,
+              box=None, spheres=None, slab=None, region: Optional[Mapping[str, Any]] = None,
+              from_classes: Optional[Iterable[int]] = None,
+              exclude_classes: Optional[Iterable[int]] = None,
+              invert: bool = False) -> Dict[str, Any]:
+        """Paint ``to_class`` into ``column`` for the points inside a region, as
+        a Label Points stroke does. The column is created on first use (its
+        display name ``label``). Give one region: ``box``, ``spheres``,
+        ``slab`` (as in :meth:`delete`) or ``region`` from
+        :meth:`pick_segment`. ``from_classes`` repaints only points currently
+        in those classes (a ``leaf -> wood`` correction cannot spill onto the
+        ground); ``exclude_classes`` are never changed. Returns the column's
+        class counts after the stroke."""
+        import uuid
+        r = self._world_region("label", box=box, spheres=spheres, slab=slab, region=region)
+        r["invert"] = bool(invert)
+        stroke: Dict[str, Any] = {"region": r, "to_class": int(to_class),
+                                  "stroke_id": uuid.uuid4().hex}
+        if from_classes is not None:
+            stroke["from_classes"] = [int(c) for c in from_classes]
+        if exclude_classes is not None:
+            stroke["exclude_classes"] = [int(c) for c in exclude_classes]
+        return self._strokes(column, [stroke], label)
+
+    def _strokes(self, column: str, strokes: List[Dict[str, Any]],
+                 label: Optional[str] = None) -> Dict[str, Any]:
+        body: Dict[str, Any] = {"slug": column, "strokes": strokes}
+        if label is not None:
+            body["label"] = label
+        elif column == "tree_instance":
+            body["label"] = "Tree instance"
+        res = self._t.post_json(f"/api/cloud/session/{self.session_id}/label_region", body)
+        self._info = None
+        return res
+
+    def pick_segment(self, seed: Sequence[float], *, mode: str = "pieces",
+                     size: Optional[float] = None, grow: bool = False,
+                     max_angle: float = 20.0) -> Dict[str, Any]:
+        """The Label Points click-to-pick: the piece of the cloud at ``seed``
+        (a world point), as a region to pass to :meth:`label`. ``mode``
+        ``"pieces"`` cuts the cloud into surface patches, ``"connected"`` into
+        connected bodies; ``size`` (m) is their scale (``None`` from the point
+        spacing); ``grow`` extends across neighbors whose normals differ by
+        less than ``max_angle`` degrees. Read-only. The result carries
+        ``points`` (how many it selects) and ``region``."""
+        res = self._t.post_json(f"/api/cloud/session/{self.session_id}/segment_pick", {
+            "seed": (np.asarray(seed, dtype=float) - self.world_shift).tolist(), "mode": mode,
+            "size": size, "grow": bool(grow), "max_angle": float(max_angle)})
+        return res
+
+    def label_counts(self, column: str = "manual_class") -> Dict[str, Any]:
+        """Points per class in a label column (live points only)."""
+        return self._t.get_json(f"/api/cloud/session/{self.session_id}/label_summary",
+                                slug=column)
+
+    def unlabeled_clusters(self, column: str = "manual_class") -> Dict[str, Any]:
+        """Where the column's still-unlabeled points gather (biggest first), with
+        world ``center``/``min``/``max`` per cluster: what is left to label."""
+        res = self._t.get_json(f"/api/cloud/session/{self.session_id}/unlabeled_clusters",
+                               slug=column)
+        sh = self.world_shift
+        for c in res.get("clusters") or []:
+            for k in ("center", "min", "max"):
+                if c.get(k) is not None:
+                    c[k] = (np.asarray(c[k], dtype=float) + sh).tolist()
+        return res
+
+    def label_extent(self, column: str, value: int) -> Dict[str, Any]:
+        """How many points carry class ``value`` and their world bounding box."""
+        res = self._t.get_json(f"/api/cloud/session/{self.session_id}/label_extent",
+                               slug=column, value=int(value))
+        if res.get("count"):
+            sh = self.world_shift
+            res["min"] = (np.asarray(res["min"], dtype=float) + sh).tolist()
+            res["max"] = (np.asarray(res["max"], dtype=float) + sh).tolist()
+        return res
+
+    def undo_labels(self, column: str = "manual_class", keep: int = 0) -> Dict[str, Any]:
+        """Undo :meth:`label` strokes on ``column``: keep the first ``keep`` and
+        roll back the rest (``0``: back to before the first)."""
+        res = self._t.post_json(f"/api/cloud/session/{self.session_id}/reset_label_edits",
+                                {"slug": column, "edit_count": int(keep)})
+        self._info = None
+        return res
+
+    # -- refining a tree segmentation ------------------------------------------
+
+    def _renumber_trees(self, column: str) -> int:
+        """``compactLabels``: tree ids made contiguous 1..K in ascending order of
+        the old id (0 stays 0). Relabeling in ascending order is safe: each id
+        moves down or stays, onto a slot the ids below it have already left."""
+        ids = np.unique(np.rint(self.column(column)).astype(np.int64))
+        ids = ids[ids > 0]
+        everything = {"kind": "box", "min": [-1e12] * 3, "max": [1e12] * 3}
+        strokes = [{"region": everything, "to_class": int(new), "from_classes": [int(old)],
+                    "stroke_id": f"renumber-{old}-{new}"}
+                   for new, old in enumerate(ids, start=1) if new != old]
+        if strokes:
+            self._strokes(column, strokes)
+        return len(ids)
+
+    def merge_trees(self, ids: Iterable[int], *, column: str = "tree_instance") -> int:
+        """Merge two or more trees of a segmentation into one (the smallest id),
+        then renumber 1..K as the app's Refine -> Merge does. Returns K."""
+        group = sorted({int(round(i)) for i in ids if int(round(i)) > 0})
+        if len(group) >= 2:
+            everything = {"kind": "box", "min": [-1e12] * 3, "max": [1e12] * 3}
+            self._strokes(column, [{"region": everything, "to_class": group[0],
+                                    "from_classes": group[1:], "stroke_id": "merge"}])
+        return self._renumber_trees(column)
+
+    def split_tree(self, tree_id: int, *, max_gap: float = 0.65,
+                   column: str = "tree_instance") -> int:
+        """Split one tree into its pieces separated by more than ``max_gap`` (m),
+        as the app's Refine -> Split does (a voxel union-find at that size; the
+        first piece keeps the id, the others become new trees), then renumber
+        1..K. ``max_gap`` is the segmentation's ``max_outlier_gap`` (0.65 m by
+        default): "how far apart is too far to be one tree". Returns K."""
+        from collections import deque
+        tid = int(round(tree_id))
+        arrays = self.to_numpy(fields=[column], colors=False)
+        pts = arrays["positions"] - self.world_shift          # the stored frame
+        lab = np.rint(arrays[column]).astype(np.int64)
+        res = max(float(max_gap), 1e-6)
+        mine = lab == tid
+        if not mine.any():
+            raise ValueError(f"no points carry {column} {tid}")
+        vox = np.floor(pts[mine] / res).astype(np.int64)
+        keys, inverse = np.unique(vox, axis=0, return_inverse=True)
+        index = {tuple(k): i for i, k in enumerate(keys)}
+        comp = np.full(len(keys), -1, dtype=np.int64)
+        offsets = [(dx, dy, dz) for dx in (-1, 0, 1) for dy in (-1, 0, 1) for dz in (-1, 0, 1)
+                   if (dx, dy, dz) != (0, 0, 0)]
+        n = 0
+        for start in range(len(keys)):
+            if comp[start] >= 0:
+                continue
+            comp[start] = n
+            todo = deque([start])
+            while todo:
+                k = keys[todo.popleft()]
+                for d in offsets:
+                    j = index.get((k[0] + d[0], k[1] + d[1], k[2] + d[2]))
+                    if j is not None and comp[j] < 0:
+                        comp[j] = n
+                        todo.append(j)
+            n += 1
+        if n <= 1:
+            return self._renumber_trees(column)
+        # The app numbers pieces by first appearance; the piece holding the
+        # tree's first point keeps the id.
+        first = comp[inverse[0]]
+        order = [first] + [c for c in range(n) if c != first]
+        next_id = int(lab.max())
+        strokes = []
+        for c in order[1:]:
+            next_id += 1
+            ks = keys[comp == c]
+            for lo in range(0, len(ks), 4_000_000):
+                strokes.append({"region": {"kind": "voxel_set", "voxel": res,
+                                           "origin": [0.0, 0.0, 0.0],
+                                           "keys": _encode_keys(ks[lo:lo + 4_000_000])},
+                                "to_class": next_id, "from_classes": [tid],
+                                "stroke_id": f"split-{tid}-{c}-{lo}"})
+        self._strokes(column, strokes)
+        return self._renumber_trees(column)
 
     def undo_deletes(self, keep: int = 0) -> Dict[str, Any]:
         """Undo :meth:`delete` calls: keep the first ``keep`` of them since the

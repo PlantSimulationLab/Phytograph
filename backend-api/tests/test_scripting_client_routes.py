@@ -56,12 +56,6 @@ PLANNED = {
     "/api/cloud/session/{}/bake": "phase 2: Cloud.compact, once bake can compact without a PotreeConverter run",
     # Phase 3: LAD end to end
     # Phase 4: plot products
-    "/api/cloud/session/{}/label_region": "phase 4: Cloud.label, merge_trees, split_tree",
-    "/api/cloud/session/{}/segment_pick": "phase 4: Cloud.pick_segment",
-    "/api/cloud/session/{}/label_summary": "phase 4: Cloud.label_counts",
-    "/api/cloud/session/{}/unlabeled_clusters": "phase 4: Cloud.unlabeled_clusters",
-    "/api/cloud/session/{}/label_extent": "phase 4: Cloud.label_extent",
-    "/api/cloud/session/{}/reset_label_edits": "phase 4: Cloud.undo_labels",
     "/api/ml/models": "phase 4: be.ml_models",
     "/api/ml/device": "phase 4: be.ml_device",
     "/api/ml/models/import": "phase 4: be.import_ml_model",

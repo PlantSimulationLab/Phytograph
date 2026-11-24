@@ -8,7 +8,6 @@ package. Do not try to reproduce them by calling private endpoints.
 - Backfilling misses.
 - Simulated scans. Build the cloud with PyHelios and pass it to `be.from_numpy` with `is_miss`
   and `timestamp`.
-- Refining a tree segmentation by merging or splitting.
 - Stand-level biomass.
 - Generating or morphing plants, importing meshes, and opening or saving `.phyto` projects.
 - Listing the installed ML models. Leave `model_id` unset on `segment_wood` and `segment_organs`
