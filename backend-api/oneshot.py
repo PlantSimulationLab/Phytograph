@@ -70,6 +70,9 @@ STEP_OPS = {
     "segment_wood": "segment_wood",
     "segment_trees": "segment_trees",
     "compute_normals": "compute_normals",
+    "dem": "dem",
+    "resample": "resample",
+    "segment_organs": "segment_organs",
 }
 
 

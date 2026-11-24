@@ -338,6 +338,33 @@ def test_a_bad_step_keyword_exits_2_before_the_cloud_is_opened(tmp_path, step, n
     assert needle in proc.stderr and "step 0" in proc.stderr
 
 
+def test_a_dem_step_gives_the_prepared_cloud_heights_above_ground(tmp_path):
+    """`dem` with add_height_column, after segment_ground, writes
+    height_above_ground into the cloud the recipe receives (and into
+    prepared.npz); `resample` thins it first. No other step could."""
+    steps = _steps(tmp_path, [
+        {"op": "resample", "mode": "random", "fraction": 0.5, "seed": 1},
+        {"op": "segment_ground", "auto_class_threshold": True},
+        {"op": "dem", "add_height_column": True}])
+    proc = run(tmp_path, "plot_inventory", "--in", str(PLOT), "--out", str(tmp_path / "out"),
+               "--work", str(tmp_path / "work"), "--steps", str(steps), "--export-prepared")
+    assert proc.returncode == 0, proc.stderr[-3000:]
+    rec = json.loads((tmp_path / "out" / "record.json").read_text())
+    assert [s["op"] for s in rec["steps"][:3]] == ["steps.resample", "steps.segment_ground",
+                                                   "steps.dem"]
+    n_plot = sum(1 for ln in PLOT.read_text().splitlines() if ln[:1] in "-0123456789")
+    with np.load(tmp_path / "out" / "prepared.npz") as z:
+        assert len(z["xyz"]) == pytest.approx(n_plot / 2, abs=2)
+        h = z["height_above_ground"]
+        ground = z["ground_class"] == 1
+        assert np.abs(h[ground]).mean() < 0.2 < h[~ground].mean()
+
+
+def test_resample_step_needs_its_mode(tmp_path):
+    proc = tree_qsm(tmp_path, "--steps", str(_steps(tmp_path, [{"op": "resample", "fraction": 0.5}])))
+    assert proc.returncode == 2 and "mode" in proc.stderr
+
+
 def test_selecting_a_column_the_cloud_lacks_exits_2_listing_its_columns(tmp_path):
     cloud = _labelled_tree(tmp_path)
     steps = _steps(tmp_path, [{"op": "select", "where": {"Scalar field #3": [1]}}])

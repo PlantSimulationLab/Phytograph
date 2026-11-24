@@ -44,6 +44,18 @@ Part of the `phytograph` skill. Parameters named here are keywords of `Cloud.qsm
 - `recipes.tree_qsm(cloud, points_path=...)` also writes the exact points the QSM was fitted to
   (`.npz`, see [headless-run.md](headless-run.md)); `recipes.tree_qsms` does the same per tree
   with `points_dir`. `Cloud.tree_qsms` thins inside the engine and cannot.
+- Several registered scans of ONE tree: `cloud.qsm(also=[other, ...])` fuses them into one QSM
+  (the app's "One QSM from all scans"); they are thinned once, after merging. Register first:
+  the points are concatenated as they stand. Different trees get one QSM each.
+- `be.open_qsm(path)` reads a QSM CSV back (the app's, `to_treeqsm_csv`'s, or another
+  SimpleForest/TreeQSM-family tool's); the metrics are recomputed.
+- `qsm.to_obj(path, color_mode=..., leaves=...)` and `qsm.to_ply(path)` write the tube mesh the
+  app draws, for viewing. A mesh cannot be read back as a QSM; keep the CSV for that.
+- `qsm.summary()` gives the app's results window: `dbh_mm` is interpolated from the trunk taper
+  at 1.3 m and is `None` on a shorter trunk (never extrapolated). `coverage["grade"] == "low"`
+  means the model infers more wood than the scan saw (add scan positions), not a failed fit.
+- Leaves: `qsm.add_leaves()` returns a textured `Mesh`, its phyllotaxis read from the branching
+  unless `phyllotaxis_deg` is given; write it with the tree as `qsm.to_obj(path, leaves=leaves)`.
 
 ## Skeleton (`skeleton`)
 

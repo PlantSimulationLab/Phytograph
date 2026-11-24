@@ -44,7 +44,10 @@ A JSON list of `{"op": NAME, ...keywords}` applied in order. The keywords are th
 
 - Ops: `transform` (`matrix`), `translate` (`dx`, `dy`, `dz`), `crop` (`min`, `max`, `invert`),
   `filter` (`box`, `where`, `invert`), `select` (`where` only), `denoise`, `segment_ground`,
-  `segment_wood`, `segment_trees` (`seeds` as `[[x, y, z], ...]`), `compute_normals`.
+  `segment_wood`, `segment_trees` (`seeds` as `[[x, y, z], ...]`), `compute_normals`, `dem`
+  (`add_height_column: true` writes `height_above_ground`; run `segment_ground` first),
+  `resample` (`mode` `"random"` with `fraction`, or `"voxel"` with `voxel_size`; committed),
+  `segment_organs`.
 - In `where`, a list is a set of whole-number class values (matched after rounding, so a float
   label column works); `{"min": lo, "max": hi}` is an inclusive range, `filter` only. A list is
   never a range. `intensity` is 0-1 and takes only a range.

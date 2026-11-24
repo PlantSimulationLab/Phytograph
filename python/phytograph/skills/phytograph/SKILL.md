@@ -57,9 +57,11 @@ below.
 
 ## Rules that hold for every tool
 
-- **Units.** Everything is meters after import. A file with no unit information is read as
-  meters, so pass `be.open(path, source_units="mm")` for a millimeter scan. A cloud imported in
-  the wrong units is wrong in every later step, and nothing warns. Compare
+- **Units.** Everything is meters after import. `be.open()` converts the unit a file declares,
+  as the app does (a LAS/LAZ whose coordinate system is in feet). PLY, PCD, PTX and ASCII files
+  declare none and are read as meters, so pass `be.open(path, source_units="mm")` for a
+  millimeter scan (`be.preview(path)` shows what was detected). A cloud imported in the wrong
+  units is wrong in every later step, and nothing warns. Compare
   `cloud.defaults()["robust_extent"]` (m) with the plant's real size before going on.
 - **Multiple scans.** `be.open()` raises on a multi-scan E57 or multi-block PTX. Use
   `be.open_scans()` for one cloud per scan (each keeps its scanner pose), or `scan_index=i`.
@@ -84,6 +86,7 @@ The recipes already correct the first two. Correct them yourself when calling th
 | `segment_wood` | `method="sota"` (wood IoU ~0.61) | `method="ml"` (~0.80) |
 | `skeleton` | `search_radius=0.05` m | auto radius: `search_radius=0` |
 | `skeleton` | `threshold_filter=30` | the app's block minimum: `threshold_filter=5` |
+| `skeleton` | `max_points=None`: every point | the app thins to `max_points=20000` |
 | `be.lad` | `lmax=0.1` m fixed | the app estimates it; set `lmax` for the scene's spacing |
 
 ## Order of operations
@@ -93,8 +96,10 @@ The recipes already correct the first two. Correct them yourself when calling th
    a registration error, not noise.
 2. **Register**: `global` for no initial pose, `icp` to polish a pose already within ~10 cm and a
    few degrees. Never trust `fitness`. A zero error can mean no overlap. On a built scene, pass
-   `scene_type="urban"` or `scene_type_confirmed=True`. Loop closure over 3+ scans and stitching
-   exist only in the app.
+   `scene_type="urban"` or `scene_type_confirmed=True`. With three or more overlapping scans use
+   `be.register_scans(clouds)`: only a closed loop exposes a wrong-but-well-fitting pose on a
+   repetitive planting, so read `validated` and the loop errors. Then `be.merge(clouds)` to
+   stitch, if one cloud is wanted.
 3. **Ground** (`segment_ground`) and then **DEM** with `add_height_column=True`. Stem detection
    and the inventory both need `height_above_ground`. Use `fill_voids=True` under closed canopy.
    A grid above ~4 000 000 cells is refused, so raise `cell_size`.

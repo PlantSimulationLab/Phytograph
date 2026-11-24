@@ -99,6 +99,9 @@ same name (`help(pg.Cloud.segment_wood)` lists them):
 | `segment_wood` | Adds `wood_class`. | as `Cloud.segment_wood` |
 | `segment_trees` | Adds `tree_instance`. | as `Cloud.segment_trees` (`seeds` as a list of `[x, y, z]`) |
 | `compute_normals` | Adds `nx`, `ny`, `nz`, `curvature`, `verticality`. | as `Cloud.compute_normals` |
+| `dem` | Builds a terrain model; with `add_height_column` it adds `height_above_ground`. Run `segment_ground` first. | as `Cloud.dem` |
+| `resample` | Thins the cloud: a random share, or one point per voxel. | as `Cloud.resample` (`mode` is required) |
+| `segment_organs` | Adds `plant_organ` and `leaflet_id` (one herbaceous plant). | as `Cloud.segment_organs` |
 
 Any other op is refused with exit 2 before the engine loads. Every step's
 keywords are bound against the real method before the cloud is opened, so an
