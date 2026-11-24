@@ -55,7 +55,11 @@ httpx and numpy.
 | `GET /api/cloud/session/{id}/info` | Row, live and hit counts, `world_shift`, and the readable columns (the extras plus `intensity` and `timestamp`). The renderer gets these from the create response; a client holding only an id needs a way to ask. |
 | `GET /api/cloud/session/{id}/arrays` | Live points as `.npz`: `positions` in float64 world coordinates, colors, intensity, and each extra column in its stored dtype. It goes through `_read_points_and_extras`, so deletions, miss exclusion and lockstep filtering of columns behave as they do for compute. It uses `.npz` because PHB1 only carries f32/u32. |
 
-Both are pinned by `backend-api/tests/test_session_arrays.py`.
+| `POST /api/cloud/session/{id}/set_column` | A script's own per-point array written onto an existing session (`Cloud.set_column`): one value per live hit in `/arrays` order, 0 on deleted and miss rows, the array's type declared so float64 survives. Before it a script could only make a new cloud with `from_numpy`, losing the scanner pose and the undo history. |
+| `scanner_origin` in `/info` | The scanner's world position, kept current by transforms; `Cloud.scanner_origin` and `Scan.from_cloud` read it so a registered scan's LAD geometry follows it. |
+
+The first two are pinned by `backend-api/tests/test_session_arrays.py`; `set_column` by
+`python/tests/test_plot_products.py`.
 
 ## Launch, auth, and lifetime
 

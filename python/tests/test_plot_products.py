@@ -263,3 +263,25 @@ def test_cloud_to_mesh_distance_and_mesh_registration(backend):
         assert mean == pytest.approx(0.005, abs=5e-4)
         assert e_cloud < 0.01 and e_mesh < 1e-3
     assert out[1][0] == pytest.approx(out[0][0], abs=1e-5)
+
+
+def test_set_column_writes_a_scripts_array_back(backend):
+    """A column computed in NumPy lands on the same cloud, row for row, keeps
+    its type, and works in filters; a wrong length is refused."""
+    with backend.open(E2E_FIXTURES / "lad-leafcube" / "leafcube.xyz",
+                      ascii_format="x y z is_miss") as c:
+        p = c.positions
+        n_rows = c.info()["row_count"]
+        assert n_rows > len(p)                                  # misses present
+        h = np.round(p[:, 2] - p[:, 2].min(), 9)                # float64 heights
+        c.set_column("my_height", h, label="My height")
+        np.testing.assert_array_equal(c.column("my_height"), h)
+        assert c.column("my_height").dtype == np.float64
+        top = (p[:, 2] > np.median(p[:, 2])).astype(np.int32)
+        c.set_column("top", top)
+        with c.extract(where={"top": [1]}) as upper:
+            assert len(upper) == int(top.sum())
+        with pytest.raises(pg.PhytographError, match="live points"):
+            c.set_column("bad", np.zeros(len(p) - 1))
+        with pytest.raises(pg.PhytographError, match="not allowed"):
+            c.set_column("classification", top)

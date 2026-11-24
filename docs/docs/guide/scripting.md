@@ -97,6 +97,7 @@ press Ctrl-C.
 | `cloud.positions` | An `(N, 3)` NumPy array of world coordinates, as float64. |
 | `cloud.to_numpy()` | Positions, colors, intensity, and every scalar column, all in the same row order. A column comes back in the type its source file declared (a PLY `int` is `int32`), else `int32` for whole numbers, so the same column has the same dtype from every file. |
 | `cloud.column("ground_class")` | One scalar column, in the same row order as `positions`. |
+| `cloud.set_column("my_class", values)` | Write an array you computed (one value per point, in `to_numpy` order) back onto the cloud as a column, usable by `filter`/`extract`/`split` and exported with the rest. Integers and float64 keep their type. |
 | `cloud.crop(min, max, invert=False)` | Keep the points inside a box, or outside it with `invert=True`. |
 | `cloud.filter(box=..., where={...})` | Keep only the points that pass. In `where`, a tuple `(lo, hi)` is an inclusive range (use `None` for an open end), and a list such as `[1, 2]` matches those class numbers. Intensity is 0–1 here, the same as when you read it. |
 | `cloud.extract(...)` | Same arguments as `filter`, but returns the selected points as a **new** cloud and leaves this one unchanged. |

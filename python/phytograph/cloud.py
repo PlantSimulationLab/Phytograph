@@ -676,6 +676,25 @@ class Cloud:
             raise PhytographError(f"cloud-to-mesh distance failed: {err}", detail=res)
         return res
 
+    def set_column(self, name: str, values: "np.ndarray", *, label: Optional[str] = None) -> "Cloud":
+        """Write ``values`` as the per-point column ``name`` on THIS cloud: one
+        value per live point, in the order :meth:`to_numpy` returns them, so a
+        column read, changed in NumPy and written back lines up. Overwrites a
+        column of that name. Deleted and sky/miss points get 0. Integers and
+        float64 keep their type. Tools and ``where=`` filters can use it at
+        once (e.g. your own labels, then ``extract(where={name: [1]})``)."""
+        import io
+        v = np.asarray(values)
+        buf = io.BytesIO()
+        np.savez(buf, values=v)
+        params = {"slug": name}
+        if label is not None:
+            params["label"] = label
+        self._t.post_bytes(f"/api/cloud/session/{self.session_id}/set_column", buf.getvalue(),
+                           params=params)
+        self._info = None
+        return self
+
     def normals_status(self) -> Dict[str, Any]:
         """Whether this cloud has normals (``has_normals``) and whether an edit
         since they were computed made them ``stale``, as the app's Compute

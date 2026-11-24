@@ -68,6 +68,9 @@ below.
 - **Results are columns, not new clouds.** Segmentation never deletes points. Isolate a class
   with `cloud.extract(where={"wood_class": [pg.WOOD]})`, `filter(...)` (in place) or
   `split("tree_instance")`, which skips 0 by default.
+- **Your own per-point values** (from NumPy) go back with `cloud.set_column(name, values)`:
+  one value per point in `to_numpy` order. Do not rebuild the cloud with `from_numpy` for this;
+  that drops the scanner pose.
 - **Edits are permanent in the session and never touch the file.** `export()` what you keep.
 - **Sky/miss points** (beams that hit nothing) are excluded from every tool except `be.lad()`,
   which needs them. `cloud.info()["row_count"] > len(cloud)` means misses are present.

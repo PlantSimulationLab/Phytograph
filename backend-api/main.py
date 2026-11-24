@@ -42546,6 +42546,74 @@ async def create_cloud_session_from_arrays(http_request: Request, world_shift: O
     return await run_in_threadpool(_build)
 
 
+@app.post("/api/cloud/session/{session_id}/set_column")
+async def set_session_column(session_id: str, http_request: Request, slug: str,
+                             label: Optional[str] = None):
+    """Write a per-point column computed by a script (the Python client's
+    `Cloud.set_column`), on an existing session.
+
+    The body is an `.npz` with `values`: one entry per LIVE HIT (not deleted,
+    not a sky/miss point), in the row order `/arrays` returns them, so a column
+    read with `/arrays`, changed in NumPy and written back lines up. Deleted
+    and sky/miss rows get 0, as a neighborhood tool's column does
+    (`_session_add_extra_column`). The array's own type is declared, so a
+    float64 column stays float64 and `/arrays` hands it back unchanged.
+
+    Before this a script could make a new column only by building a NEW cloud
+    with `from_numpy`, which drops the scanner pose and the undo history.
+    `async` only to read the body."""
+    import io
+    body = await http_request.body()
+
+    def _set() -> dict:
+        if not _ARRAY_COLUMN_NAME.match(slug) or slug in _ARRAY_RESERVED \
+                or slug.lower() in _LAS_RESERVED_SLUGS or slug in ("x", "y", "z", _MISS_SLUG):
+            raise HTTPException(status_code=400, detail=(
+                f"Column name {slug!r} is not allowed: use letters, digits and '_', start "
+                "with a letter, and avoid the coordinate, intensity, timestamp, is_miss and "
+                "standard LAS names."))
+        try:
+            with np.load(io.BytesIO(body), allow_pickle=False) as z:
+                values = np.asarray(z["values"])
+        except Exception as exc:  # noqa: BLE001 — not an npz, or no `values`
+            raise HTTPException(status_code=400,
+                                detail=f"Body is not an .npz with a `values` array: {exc}")
+        if values.ndim != 1 or values.dtype.kind not in "biuf":
+            raise HTTPException(status_code=400, detail="`values` must be a 1-D numeric array.")
+        if values.dtype.kind == "f" and not np.all(np.isfinite(values)):
+            raise HTTPException(status_code=400, detail="`values` holds NaN or infinity.")
+        sess = _get_cloud_session(session_id)
+        with _cloud_session_lock:
+            n = len(sess.positions)
+            live = ~np.asarray(sess.deleted)
+            miss = sess.extras.get(_MISS_SLUG)
+            hit = live if miss is None else (live & (np.asarray(miss) == 0))
+            if values.shape[0] != int(hit.sum()):
+                raise HTTPException(status_code=400, detail=(
+                    f"`values` has {values.shape[0]} entries; this cloud has "
+                    f"{int(hit.sum())} live points (the rows /arrays returns)."))
+            kind = values.dtype.kind
+            full = np.zeros(n, dtype=values.dtype if kind in "biuf" else np.float64)
+            full[hit] = values
+            declared = "float64" if values.dtype == np.float64 else None
+            _session_put_column_locked(sess, slug, _compact_column(full, slug, declared))
+            sess.label_history.pop(slug, None)
+            entry = next((ed for ed in sess.extra_dims_meta if ed["slug"] == slug), None)
+            if entry is None:
+                entry = {"slug": slug, "label": label or slug}
+                sess.extra_dims_meta.append(entry)
+            elif label:
+                entry["label"] = label
+            entry["dtype"] = str(values.dtype)
+            sess.derived_fields.pop(slug, None)
+            if not _overlay_column_locked(sess, slug):
+                _mark_octree_stale_locked(sess)
+        return {"session_id": session_id, "slug": slug, "count": int(values.shape[0]),
+                "dtype": str(values.dtype)}
+
+    return await run_in_threadpool(_set)
+
+
 @app.get("/api/cloud/session/{session_id}/defaults")
 def session_defaults(session_id: str):
     """Extent-seeded ground / DEM / tree-segmentation parameters for this cloud,
