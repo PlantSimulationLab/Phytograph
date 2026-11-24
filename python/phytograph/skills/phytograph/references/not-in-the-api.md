@@ -4,11 +4,10 @@ Part of the `phytograph` skill. These exist in the Phytograph desktop app but no
 package. Do not try to reproduce them by calling private endpoints.
 
 - Erase brush and screen-space crops.
-- Mesh ICP and cloud-to-mesh distance.
 - Backfilling misses.
 - Simulated scans. Build the cloud with PyHelios and pass it to `be.from_numpy` with `is_miss`
   and `timestamp`.
-- Generating or morphing plants, importing meshes, and opening or saving `.phyto` projects.
+- Generating or morphing plants, and opening or saving `.phyto` projects.
 
 These ARE in the API, though older notes may say otherwise: a canopy height model
 (`cloud.dem(surface="chm")`, built as the app builds it, not a DSM minus a DTM), resampling

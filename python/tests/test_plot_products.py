@@ -207,3 +207,59 @@ def test_export_writes_class_names_into_las(backend, tmp_path):
             {"value": 1, "label": "trunk", "color": "#8b5a2b"}]}})
         # The LAS classification lookup and Phytograph's palette record name it.
         assert out.read_bytes().count(b"trunk") >= 2
+
+
+def test_open_mesh_obj_ply_stl_and_axes(backend):
+    quad = backend.open_mesh(E2E_FIXTURES / "quad.obj")
+    assert len(quad.faces) == 2 and quad.materials and quad.textures and quad.uvs is not None
+    ply = backend.open_mesh(E2E_FIXTURES / "cube-mesh.ply")
+    stl = backend.open_mesh(E2E_FIXTURES / "cube-mesh-binary.stl")
+    assert len(ply.faces) == len(stl.faces) == 12
+    np.testing.assert_allclose(np.ptp(stl.vertices, axis=0), np.ptp(ply.vertices, axis=0), rtol=1e-5)
+    # A Y-up file (Blender's OBJ default) rotated onto Z up: its +Y becomes +Z.
+    yup = backend.open_mesh(E2E_FIXTURES / "tall-block.ply", up="Y", forward="-Z")
+    zup = backend.open_mesh(E2E_FIXTURES / "tall-block.ply")
+    np.testing.assert_allclose(np.ptp(yup.vertices, axis=0)[2], np.ptp(zup.vertices, axis=0)[1],
+                               rtol=1e-6)
+    with pytest.raises(ValueError, match="differ"):
+        backend.open_mesh(E2E_FIXTURES / "cube-mesh.ply", up="Z", forward="-Z")
+
+
+def _surface_points(mesh, n, offset, rng):
+    """Points spread over a mesh's faces (by area), pushed `offset` m along each
+    face's normal."""
+    a, b, c = (mesh.vertices[mesh.faces[:, i]] for i in range(3))
+    nrm = np.cross(b - a, c - a)
+    area = 0.5 * np.linalg.norm(nrm, axis=1)
+    f = rng.choice(len(area), size=n, p=area / area.sum())
+    u, v = rng.random(n), rng.random(n)
+    flip = u + v > 1
+    u[flip], v[flip] = 1 - u[flip], 1 - v[flip]
+    pts = a[f] + u[:, None] * (b[f] - a[f]) + v[:, None] * (c[f] - a[f])
+    return pts + offset * nrm[f] / np.linalg.norm(nrm[f], axis=1)[:, None]
+
+
+def test_cloud_to_mesh_distance_and_mesh_registration(backend):
+    """Points 5 mm off a cube's faces read a 5 mm distance; a moved copy of the
+    cube is put back onto the points and onto the unmoved cube. At UTM world
+    coordinates too (cloud auto-shifted, mesh in world)."""
+    cube = backend.open_mesh(E2E_FIXTURES / "cube-mesh.ply")
+    rng = np.random.default_rng(5)
+    surf = _surface_points(cube, 20000, 0.005, rng)
+    out = []
+    for offset in (np.zeros(3), np.array([612345.0, 4271234.0, 85.0])):
+        mesh = cube.transformed(np.r_[np.c_[np.eye(3), offset], [[0, 0, 0, 1]]])
+        with backend.from_numpy(surf + offset) as c:
+            d = c.distance_to(mesh)
+            m = np.eye(4)
+            m[:3, 3] = [0.03, -0.02, 0.01]
+            moved = mesh.transformed(m)
+            to_cloud = backend.register_mesh(moved, c)
+            to_mesh = backend.register_mesh(moved, mesh)
+            out.append((d["mean_distance"],
+                        np.abs(moved.transformed(to_cloud.matrix).vertices - mesh.vertices).max(),
+                        np.abs(moved.transformed(to_mesh.matrix).vertices - mesh.vertices).max()))
+    for mean, e_cloud, e_mesh in out:
+        assert mean == pytest.approx(0.005, abs=5e-4)
+        assert e_cloud < 0.01 and e_mesh < 1e-3
+    assert out[1][0] == pytest.approx(out[0][0], abs=1e-5)

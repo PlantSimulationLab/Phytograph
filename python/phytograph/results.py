@@ -134,14 +134,18 @@ class Mesh:
         """From the JSON shape plants and QSM leaves share (PlantGenerationResponse:
         nested vertex/index lists, ``materials`` + ``material_groups`` of
         triangle indices, base64 ``textures``)."""
-        v = np.asarray(res.get("vertices") or [], dtype=np.float64).reshape(-1, 3)
-        f = np.asarray(res.get("indices") or [], dtype=np.int64).reshape(-1, 3)
+        def arr(key: str, dtype) -> np.ndarray:
+            a = res.get(key)
+            return np.asarray([] if a is None else a, dtype=dtype)
+
+        v = arr("vertices", np.float64).reshape(-1, 3)
+        f = arr("indices", np.int64).reshape(-1, 3)
 
         def per_vertex(key: str, width: int) -> Optional[np.ndarray]:
             a = res.get(key)
-            if not a:
+            if a is None or len(a) == 0:
                 return None
-            a = np.asarray(a, dtype=np.float64)
+            a = np.array(a, dtype=np.float64)
             return a.reshape(-1, width) if a.size == len(v) * width else None
 
         mats = [Material(name=m["name"], color=m.get("color"), texture=m.get("texture_name"),
@@ -169,6 +173,18 @@ class Mesh:
         return cls(vertices=v, faces=f, normals=per_vertex("normals", 3), raw=meta,
                    uvs=uvs, colors=per_vertex("colors", 3),
                    materials=mats, face_materials=face_mat, textures=tex)
+
+    def transformed(self, matrix: Union[np.ndarray, Sequence[float]]) -> "Mesh":
+        """A copy moved by a 4x4 (e.g. :meth:`Backend.register_mesh`'s matrix):
+        vertices by the full matrix, normals by its rotation."""
+        import copy
+        m = np.asarray(matrix, dtype=np.float64).reshape(4, 4)
+        out = copy.copy(self)
+        out.vertices = self.vertices @ m[:3, :3].T + m[:3, 3]
+        if self.normals is not None:
+            nrm = self.normals @ np.linalg.inv(m[:3, :3])
+            out.normals = nrm / np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-300)
+        return out
 
     def leaf_angles(self, *, by_cell: bool = False, inclination_bins: int = 18,
                     azimuth_bins: int = 36) -> Dict[str, Any]:

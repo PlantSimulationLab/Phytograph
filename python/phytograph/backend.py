@@ -28,7 +28,8 @@ from ._version import EXPECTED_BACKEND_VERSION
 from .errors import BackendNotFound, BackendStartError, PhytographError, VersionMismatch
 
 if TYPE_CHECKING:  # pragma: no cover
-    from .results import DEM, QSM, Grid, LADResult, LeafMesh, MultiRegistration, Scan, Trajectory
+    from .results import (DEM, QSM, Grid, LADResult, LeafMesh, Mesh, MultiRegistration,
+                          Registration, Scan, Trajectory)
 
 PathLike = Union[str, "os.PathLike[str]"]
 
@@ -1105,6 +1106,58 @@ class Backend:
             raise PhytographError(f"scan export failed: {err}", detail=res)
         return [dest / f["name"] for f in res.get("files") or []]
 
+    def open_mesh(self, path: PathLike, *, up: str = "Z", forward: str = "Y") -> "Mesh":
+        """Import a mesh (OBJ with its MTL and textures, PLY with faces, or
+        STL), as File -> Import -> Mesh does, with its materials. ``up`` and
+        ``forward`` name the file's axes (``"X"``, ``"-Y"``, ...; Blender's
+        convention) and rotate it onto Phytograph's +Z up / +Y forward, as the
+        app's Up/Forward choice does. Coordinates come back as the file has
+        them (meters)."""
+        from .results import Mesh
+        p = Path(path).expanduser().resolve()
+        if p.suffix.lower() == ".stl":
+            mesh = _read_stl(p)        # the app parses STL itself too
+        else:
+            meta, bufs = self._transport.post_stream("/api/mesh/import", {"path": str(p)})
+            if not meta.get("success", True):
+                raise PhytographError(f"mesh import of {p} failed: {meta.get('error')}",
+                                      detail=meta)
+            mesh = Mesh._from_textured_json({**meta, **bufs})
+        rot = _mesh_axes_rotation(up, forward)
+        return mesh if rot is None else mesh.transformed(rot)
+
+    def register_mesh(self, mesh: "Mesh", target: Union["Cloud", "Mesh"], *,
+                      max_correspondence_distance: Optional[float] = None,
+                      max_iterations: int = 100, rmse_threshold: float = 1e-6) -> Registration:
+        """Align ``mesh`` onto ``target`` (a cloud, which stays fixed: the app's
+        Align Mesh to Cloud; or another mesh: Align Mesh to Mesh) by ICP, after
+        moving its center onto the target's. Returns the 4x4 world matrix;
+        ``mesh.transformed(reg.matrix)`` is the aligned mesh. Judge it by
+        ``rmse`` against the mesh's size, not ``fitness``."""
+        import numpy as np
+        from .cloud import Cloud
+        from .results import Registration
+        buffers = [("source_vertices" if not isinstance(target, Cloud) else "mesh_vertices",
+                    np.asarray(mesh.vertices, dtype=np.float64).ravel()),
+                   ("source_indices" if not isinstance(target, Cloud) else "mesh_indices",
+                    np.asarray(mesh.faces, dtype=np.uint32).ravel())]
+        params = {"max_correspondence_distance": max_correspondence_distance,
+                  "max_iterations": int(max_iterations), "rmse_threshold": float(rmse_threshold)}
+        if isinstance(target, Cloud):
+            res = self._transport.post_stream("/api/c2m/icp-register", {
+                "source": target._source(), "mesh_vertex_origin": [0.0, 0.0, 0.0],
+                **params}, buffers)
+        else:
+            buffers += [("target_vertices", np.asarray(target.vertices, dtype=np.float64).ravel()),
+                        ("target_indices", np.asarray(target.faces, dtype=np.uint32).ravel())]
+            res = self._transport.post_stream("/api/m2m/icp-register", params, buffers)
+        if not isinstance(res, dict) or not res.get("success"):
+            err = res.get("error") if isinstance(res, dict) else res
+            raise PhytographError(f"mesh registration failed: {err}", detail=res)
+        return Registration(matrix=np.asarray(res["transformation_matrix"], dtype=np.float64)
+                            .reshape(4, 4), fitness=res.get("fitness"), rmse=res.get("rmse"),
+                            warning=res.get("quality_warning"), raw=res)
+
     def ml_models(self, task: Optional[str] = None) -> List[Dict[str, Any]]:
         """The installed ML models (bundled and imported), each with its ``id``
         (what ``segment_wood(model_id=...)`` and ``segment_organs(model_id=...)``
@@ -1159,6 +1212,52 @@ class Backend:
         """A handle on an existing session (e.g. one the app created)."""
         from .cloud import Cloud
         return Cloud(self, session_id)
+
+
+def _mesh_axes_rotation(up: str, forward: str):
+    """``meshAxesRotationMatrix``: rows (forward x up, forward, up); ``None``
+    for Phytograph's own +Z up / +Y forward."""
+    import numpy as np
+    axes = ("X", "Y", "Z", "-X", "-Y", "-Z")
+    if up not in axes or forward not in axes:
+        raise ValueError(f"up and forward must be one of {axes}")
+    if up[-1] == forward[-1]:
+        raise ValueError(f"forward ({forward}) must differ from up ({up})")
+    if (up, forward) == ("Z", "Y"):
+        return None
+
+    def vec(a: str):
+        v = np.zeros(3)
+        v["XYZ".index(a[-1])] = -1.0 if a.startswith("-") else 1.0
+        return v
+
+    u, f = vec(up), vec(forward)
+    m = np.eye(4)
+    m[0, :3], m[1, :3], m[2, :3] = np.cross(f, u), f, u
+    return m
+
+
+def _read_stl(path: Path) -> "Mesh":
+    """An STL (binary or ASCII) as a Mesh, vertices shared where they coincide."""
+    import struct
+    import numpy as np
+    from .results import Mesh
+    data = path.read_bytes()
+    tris = None
+    if len(data) >= 84:
+        n = struct.unpack_from("<I", data, 80)[0]
+        if 84 + 50 * n == len(data):
+            rec = np.frombuffer(data, dtype=np.dtype([("n", "<f4", 3), ("v", "<f4", (3, 3)),
+                                                      ("a", "<u2")]), count=n, offset=84)
+            tris = rec["v"].astype(np.float64)
+    if tris is None:
+        import re
+        nums = re.findall(rb"vertex\s+(\S+)\s+(\S+)\s+(\S+)", data)
+        if not nums or len(nums) % 3:
+            raise PhytographError(f"{path.name} is not a readable STL")
+        tris = np.asarray(nums, dtype=np.float64).reshape(-1, 3, 3)
+    verts, inv = np.unique(tris.reshape(-1, 3), axis=0, return_inverse=True)
+    return Mesh(vertices=verts, faces=inv.reshape(-1, 3).astype(np.int64), raw={"filename": path.name})
 
 
 def _is_auto(v: Any) -> bool:

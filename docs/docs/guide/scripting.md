@@ -205,6 +205,9 @@ The [recipes](#recipes) use the app's choices.
 | `dem.to_raster(path, layer="hillshade")` | One raster per DEM layer, as the app exports them. `cloud.detect_stems(details=True)` gives each stem's fitted radius and arc coverage. |
 | `cloud.register_to(target, method="icp"/"global")` | Moves this cloud onto `target` and returns a `Registration` holding the 4×4 `.matrix`, `.fitness` and `.rmse`. Pass `apply=False` to compute the alignment without moving the cloud. |
 | `be.register_scans([a, b, c, ...], reference=0)` | **Auto-Register** a set of scans together, validated by loop closure: a wrong but well-fitting pose (a row-shifted orchard) does not close around a loop of three or more scans. Moves every placed scan onto the reference; returns the matrices, `unresolved` scans, `validated` and the loop errors. Prefer it to chained `register_to` calls whenever three or more scans overlap. |
+| `be.open_mesh(path, up="Y", forward="-Z")` | Import a mesh (OBJ with its materials, PLY, STL); `up`/`forward` name the file's axes, as the import window's choice does. |
+| `cloud.distance_to(mesh)` | **Cloud-to-Mesh Distance**: mean, RMSE, percentiles and coverage bands of the points' distances to the surface. |
+| `be.register_mesh(mesh, cloud_or_mesh)` | **Align Mesh to Cloud / to Mesh** by ICP; `mesh.transformed(reg.matrix)` is the aligned mesh. |
 
 ### Leaf area density
 

@@ -661,6 +661,21 @@ class Cloud:
             raise PhytographError(f"backfill failed: {err}", detail=res)
         return res
 
+    def distance_to(self, mesh: "Mesh") -> Dict[str, Any]:
+        """Cloud-to-mesh distance, as the app's Cloud-to-Mesh Distance computes
+        it: per-point distances to the surface summarized as mean, RMSE,
+        median, percentiles, max, and the share of points within coverage
+        bands (fractions of the bounding-box diagonal). Sky/miss points are
+        left out."""
+        res = self._t.post_stream("/api/c2m/distance", {
+            "source": self._source(), "mesh_vertex_origin": [0.0, 0.0, 0.0]}, [
+            ("mesh_vertices", np.asarray(mesh.vertices, dtype=np.float64).ravel()),
+            ("mesh_indices", np.asarray(mesh.faces, dtype=np.uint32).ravel())])
+        if not isinstance(res, dict) or res.get("success") is False:
+            err = res.get("error") if isinstance(res, dict) else res
+            raise PhytographError(f"cloud-to-mesh distance failed: {err}", detail=res)
+        return res
+
     def normals_status(self) -> Dict[str, Any]:
         """Whether this cloud has normals (``has_normals``) and whether an edit
         since they were computed made them ``stale``, as the app's Compute
