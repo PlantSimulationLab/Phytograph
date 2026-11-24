@@ -88,7 +88,9 @@ TOOLS = [
 ]
 
 # Keywords that steer the client itself and are never request fields.
-CLIENT_ONLY = {"self", "method", "apply", "target", "scans", "grid", "shape", "clouds"}
+# `mesh` (Backend.lad) is a reused triangulation, sent as the PHB1 frame's
+# buffers rather than a request field.
+CLIENT_ONLY = {"self", "method", "apply", "target", "scans", "grid", "shape", "clouds", "mesh"}
 
 # register_to talks to two models; each keyword belongs to one of them.
 _SPLIT = {main.CloudToCloudICPRequest: "icp", main.GlobalRegisterRequest: "global"}

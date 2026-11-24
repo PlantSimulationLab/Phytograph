@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Callable, Dict, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 import httpx
 import numpy as np
@@ -80,6 +80,14 @@ class Transport:
         return self._with_cost_gate(path, body, lambda b: self._check(
             self._client.post(path, json=b, **self._post_kw), path).json())
 
+    def post_frame(self, path: str, meta: Dict[str, Any], buffers: List[Any]) -> Any:
+        """POST a PHB1 request frame (``meta`` + raw buffers, as the renderer
+        sends a large mesh) to a plain-JSON endpoint."""
+        resp = self._client.post(path, content=_frames.encode_frame(meta, buffers),
+                                 headers={"Content-Type": "application/octet-stream"},
+                                 **self._post_kw)
+        return self._check(resp, path).json()
+
     def post_bytes(self, path: str, content: bytes, *, params: Optional[Dict[str, Any]] = None) -> Any:
         """POST a raw binary body (e.g. an .npz archive); JSON response."""
         resp = self._client.post(path, content=content, params=params or None,
@@ -88,20 +96,28 @@ class Transport:
         return self._check(resp, path).json()
 
     # -- streaming runs ----------------------------------------------------
-    def post_stream(self, path: str, body: Dict[str, Any]) -> StreamResult:
+    def post_stream(self, path: str, body: Dict[str, Any],
+                    buffers: Optional[List[Any]] = None) -> StreamResult:
         """POST to a streaming endpoint and return its payload: a JSON value, or
         ``(meta, buffers)`` for a PHB1 frame.
 
         Progress markers go to ``self.progress``. A KeyboardInterrupt posts
         ``/api/cancel/{run_id}`` (when the run announced one) and closes the
-        connection, which the backend also treats as a cancel, then re-raises."""
-        return self._with_cost_gate(path, body, lambda b: self._stream_once(path, b))
+        connection, which the backend also treats as a cancel, then re-raises.
 
-    def _stream_once(self, path: str, body: Dict[str, Any]) -> StreamResult:
+        With ``buffers`` (``[(name, array), ...]``) the request is a PHB1 frame
+        with ``body`` as its meta, as the renderer sends a mesh it reuses."""
+        return self._with_cost_gate(path, body, lambda b: self._stream_once(path, b, buffers))
+
+    def _stream_once(self, path: str, body: Dict[str, Any],
+                     buffers: Optional[List[Any]] = None) -> StreamResult:
         parser = _frames.StreamParser()
         markers = []
         run_id: Optional[str] = None
-        with self._client.stream("POST", path, json=body, **self._post_kw) as resp:
+        send = ({"json": body} if buffers is None else
+                {"content": _frames.encode_frame(body, buffers),
+                 "headers": {"Content-Type": "application/octet-stream"}})
+        with self._client.stream("POST", path, **send, **self._post_kw) as resp:
             if resp.status_code >= 400:
                 resp.read()
                 self._check(resp, path)

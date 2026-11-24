@@ -12,7 +12,7 @@ import math
 import struct
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Sequence, Union
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -169,6 +169,27 @@ class Mesh:
                    uvs=uvs, colors=per_vertex("colors", 3),
                    materials=mats, face_materials=face_mat, textures=tex)
 
+    def leaf_angles(self, *, by_cell: bool = False, inclination_bins: int = 18,
+                    azimuth_bins: int = 36) -> Dict[str, Any]:
+        """The leaf angle distribution of this mesh, as the app's Leaf Angle
+        Distribution window computes it: area-weighted ``inclination`` density
+        over 0-90 deg (0 = horizontal leaf; g(theta), so a spherical canopy
+        reads sin theta) and ``azimuth`` density over 0-360 deg; ``gtheta``, the
+        measured projection coefficient (area-weighted mean |n . v| with v
+        toward the scanner that saw each triangle, or nadir with no scanner);
+        and the best ``de_wit`` archetype and a moment-matched ``beta`` (nu, mu)
+        fit. A plant's stems and fruit are left out when it carries organ codes.
+
+        With ``by_cell=True`` (a :meth:`Backend.leaf_triangulate` mesh), one
+        distribution per voxel cell: ``{cell_id: {...}}``."""
+        from . import _leaf_angles
+        return _leaf_angles.distributions(
+            self.vertices, self.faces, cell_ids=getattr(self, "triangle_cell_ids", None),
+            scan_ids=getattr(self, "triangle_scan_ids", None),
+            scan_origins=getattr(self, "scan_origins", None),
+            organ_codes=getattr(self, "organ_codes", None), by_cell=by_cell,
+            inclination_bins=inclination_bins, azimuth_bins=azimuth_bins)
+
     @property
     def area(self) -> float:
         a, b, c = (self.vertices[self.faces[:, i]] for i in range(3))
@@ -239,6 +260,89 @@ class Mesh:
             f.write(np.ascontiguousarray(self.vertices, dtype="<f8").tobytes())
             f.write(faces.tobytes())
         return p
+
+
+CELL_OUTSIDE = 0xFFFFFFFF   # a triangle outside every voxel of the grid
+
+
+@dataclass
+class LeafMesh(Mesh):
+    """The Helios leaf triangulation :meth:`Backend.leaf_triangulate` returns:
+    every CANDIDATE triangle (unfiltered), in world coordinates, with each
+    triangle's source scan (an index into the scans it was built from) and
+    voxel cell (``CELL_OUTSIDE`` beyond the grid).
+
+    The triangles measure leaf ORIENTATION: G(theta) averages their normals,
+    weighted by area. Long edges bridge gaps between separate leaves, so the
+    candidates are filtered by ``lmax`` (longest edge, m) and aspect ratio.
+    ``estimate`` is the backend's suggestion from the edge-length distribution
+    (``estimate["lmax"]``, with a confidence ``label`` High/Medium/Low);
+    :meth:`filtered` applies it, as the app seeds its filter."""
+    triangle_scan_ids: Optional[np.ndarray] = None
+    triangle_cell_ids: Optional[np.ndarray] = None
+    estimate: Dict[str, Any] = field(default_factory=dict)
+    cap_lmax: Optional[float] = None
+    cap_aspect: Optional[float] = None
+    source_sessions: List[str] = field(default_factory=list, repr=False)
+    world_shift: Optional[np.ndarray] = field(default=None, repr=False)
+    grid: Optional["Grid"] = None
+    scan_origins: Optional[np.ndarray] = field(default=None, repr=False)
+
+    def _metrics(self) -> Tuple[np.ndarray, np.ndarray]:
+        a, b, c = (self.vertices[self.faces[:, i]] for i in range(3))
+        e = np.stack([np.linalg.norm(b - a, axis=1), np.linalg.norm(c - b, axis=1),
+                      np.linalg.norm(c - a, axis=1)], axis=1)
+        mx, mn = e.max(axis=1), e.min(axis=1)
+        return mx, np.where(mn > 0, mx / np.where(mn > 0, mn, 1.0), 1e9)
+
+    def filter_lmax(self, lmax: Union[float, str, None] = "auto") -> float:
+        """The longest-edge cutoff ``filtered(lmax)`` uses: ``"auto"`` is the
+        backend's estimate (the candidates' cap when it could not estimate)."""
+        if lmax is None or (isinstance(lmax, str) and lmax == "auto"):
+            est = self.estimate.get("lmax")
+            return float(est if est is not None else (self.cap_lmax or np.inf))
+        return float(lmax) if self.cap_lmax is None else min(float(lmax), float(self.cap_lmax))
+
+    def filtered(self, lmax: Union[float, str, None] = "auto",
+                 max_aspect_ratio: float = 4.0) -> "LeafMesh":
+        """The triangles with longest edge <= ``lmax`` (m; ``"auto"`` = the
+        estimate) and aspect ratio <= ``max_aspect_ratio``, as the app's
+        Meshes panel filter keeps them."""
+        lm = self.filter_lmax(lmax)
+        asp = (float(max_aspect_ratio) if self.cap_aspect is None
+               else min(float(max_aspect_ratio), float(self.cap_aspect)))
+        mx, ar = self._metrics()
+        keep = (mx <= lm) & (ar <= asp)
+        pick = lambda a: None if a is None else a[keep]  # noqa: E731
+        return LeafMesh(vertices=self.vertices, faces=self.faces[keep], normals=self.normals,
+                        raw={**self.raw, "filter": {"lmax": lm, "max_aspect_ratio": asp}},
+                        triangle_scan_ids=pick(self.triangle_scan_ids),
+                        triangle_cell_ids=pick(self.triangle_cell_ids), estimate=self.estimate,
+                        cap_lmax=self.cap_lmax, cap_aspect=self.cap_aspect,
+                        source_sessions=self.source_sessions, world_shift=self.world_shift,
+                        grid=self.grid, scan_origins=self.scan_origins)
+
+    def _reuse_buffers(self, scans: Sequence["Scan"], shift: Sequence[float]):
+        """``extractReuseMeshPayload``: in-grid triangles only, their scan ids
+        remapped to ``scans``' order, vertices in the clouds' stored frame."""
+        n = len(self.faces)
+        tri_scan = (self.triangle_scan_ids if self.triangle_scan_ids is not None
+                    else np.zeros(n, dtype=np.int64)).astype(np.int64)
+        order = {s.cloud.session_id: i for i, s in enumerate(scans)}
+        try:
+            remap = np.array([order[sid] for sid in self.source_sessions], dtype=np.int64)
+        except KeyError:
+            raise ValueError("this LeafMesh was built from a cloud that is not among the "
+                             "LAD scans; the result would not match the mesh") from None
+        keep = np.ones(n, dtype=bool)
+        if self.triangle_cell_ids is not None:
+            keep &= self.triangle_cell_ids.astype(np.int64) != CELL_OUTSIDE
+        if not keep.any():
+            raise ValueError("no triangle of this LeafMesh lies inside the grid")
+        verts = (self.vertices - np.asarray(shift, dtype=np.float64)).astype(np.float32)
+        return [("mesh_vertices", verts.ravel()),
+                ("mesh_indices", self.faces[keep].astype(np.uint32).ravel()),
+                ("mesh_scan_ids", remap[tri_scan[keep]].astype(np.uint32))]
 
 
 # --------------------------------------------------------------------------
@@ -467,7 +571,54 @@ class QSM:
         else:
             body["builtin_texture_name"] = builtin_texture_name or "AlmondLeaf.png"
         res = self._post("/api/qsm/leaves", body, "adding leaves")
-        return Mesh._from_textured_json(res)
+        mesh = Mesh._from_textured_json(res)
+        # Kept so adjust_leaf_angles re-places exactly these leaves, as the app does.
+        mesh.raw["leaves_request"] = body
+        return mesh
+
+    def adjust_leaf_angles(self, leaves: "Mesh", triangulation: "LeafMesh", *, seed: int = 0,
+                           max_cell_leaves: Optional[int] = 4000) -> "Mesh":
+        """``leaves`` (from :meth:`add_leaves`) re-placed, then turned so each
+        voxel cell's leaf inclination and azimuth match the distribution the
+        scan measured in that cell: the app's Adjust Leaf Angles.
+        ``triangulation`` is a leaf-on :meth:`Backend.leaf_triangulate` over
+        the tree (filtered as you trust it, e.g. ``.filtered()``), built with a
+        grid. ``seed`` makes the random draw reproducible;
+        ``max_cell_leaves`` caps the leaves adjusted per cell."""
+        req = (leaves.raw or {}).get("leaves_request")
+        if req is None:
+            raise ValueError("adjust_leaf_angles needs leaves from QSM.add_leaves()")
+        if triangulation.grid is None or triangulation.triangle_cell_ids is None:
+            raise ValueError("adjust_leaf_angles needs a leaf_triangulate(...) mesh built "
+                             "with a grid")
+        if self._backend is None:
+            raise RuntimeError("adjust_leaf_angles needs the backend this QSM came from")
+        # Vertices and scan origins only meet each other (facet orientation,
+        # outward reference), so they travel in the mesh's stored frame where
+        # they are small; the grid meets the QSM, so it travels in world.
+        shift = (np.zeros(3) if triangulation.world_shift is None
+                 else np.asarray(triangulation.world_shift, dtype=np.float64))
+        g = triangulation.grid
+        meta = {**req, "cylinders": self.cylinders, "shoots": self.shoots, "seed": int(seed),
+                "max_cell_leaves": max_cell_leaves,
+                "grid_for_triangulation": {"center": [float(v) for v in g.center],
+                                           "size": [float(v) for v in g.size],
+                                           "nx": int(g.n[0]), "ny": int(g.n[1]), "nz": int(g.n[2])}}
+        buffers = [("tin_vertices", (triangulation.vertices - shift).astype(np.float64).ravel()),
+                   ("tin_indices", triangulation.faces.astype(np.uint32).ravel()),
+                   ("tin_cell_ids", triangulation.triangle_cell_ids.astype(np.uint32))]
+        if triangulation.triangle_scan_ids is not None:
+            buffers.append(("tin_scan_ids", triangulation.triangle_scan_ids.astype(np.uint32)))
+        if triangulation.scan_origins is not None:
+            buffers.append(("tin_scan_origins",
+                            (np.asarray(triangulation.scan_origins) - shift).astype(np.float64).ravel()))
+        res = self._backend.transport.post_frame("/api/qsm/adjust-leaf-angles", meta, buffers)
+        if not isinstance(res, dict) or not res.get("success"):
+            from .errors import PhytographError
+            raise PhytographError(f"adjusting leaf angles failed: {res.get('error')}", detail=res)
+        mesh = Mesh._from_textured_json(res)
+        mesh.raw["leaves_request"] = req
+        return mesh
 
     def summary(self, *, breast_height_m: float = 1.3, angle_bins: int = 18,
                 height_bins: int = 20) -> Dict[str, Any]:
@@ -658,6 +809,83 @@ class MultiRegistration:
     raw: Dict[str, Any] = field(default_factory=dict, repr=False)
 
 
+@dataclass
+class Trajectory:
+    """A moving platform's path (drone, vehicle, backpack), in world
+    coordinates: ``poses`` is (N, 8) ``t, x, y, z, qx, qy, qz, qw`` with
+    Hamilton body-to-world quaternions; ``lever_arm`` (m, body frame) and
+    ``boresight_rpy`` (rad) calibrate the scanner on the platform. The LAD
+    inversion and backfill join each return's timestamp to it to place the
+    beam that fired it. Read one with :meth:`Backend.read_trajectory`."""
+    poses: np.ndarray
+    lever_arm: Sequence[float] = (0.0, 0.0, 0.0)
+    boresight_rpy: Sequence[float] = (0.0, 0.0, 0.0)
+    frame: Dict[str, Any] = field(default_factory=dict)
+    source_format: str = "pose_csv"
+    raw: Dict[str, Any] = field(default_factory=dict, repr=False)
+
+    _KEYS = ("t", "x", "y", "z", "qx", "qy", "qz", "qw")
+
+    @classmethod
+    def _from_wire(cls, w: Dict[str, Any]) -> "Trajectory":
+        poses = np.array([[float(p[k]) for k in cls._KEYS] for p in w.get("poses") or []],
+                         dtype=np.float64).reshape(-1, 8)
+        meta = {k: v for k, v in w.items() if k != "poses"}
+        return cls(poses=poses, lever_arm=tuple(w.get("lever_arm") or (0.0, 0.0, 0.0)),
+                   boresight_rpy=tuple(w.get("boresight_rpy") or (0.0, 0.0, 0.0)),
+                   frame=dict(w.get("frame") or {}),
+                   source_format=str(w.get("source_format") or "pose_csv"), raw=meta)
+
+    def _wire(self, shift: Sequence[float] = (0.0, 0.0, 0.0)) -> Dict[str, Any]:
+        """The PoseStream request shape, positions moved into a cloud's stored
+        frame (world minus its shift), as the app sends it."""
+        p = np.array(self.poses, dtype=np.float64, copy=True)
+        p[:, 1:4] -= np.asarray(shift, dtype=np.float64)
+        return {"poses": [dict(zip(self._KEYS, map(float, row))) for row in p],
+                "frame": dict(self.frame), "lever_arm": [float(v) for v in self.lever_arm],
+                "boresight_rpy": [float(v) for v in self.boresight_rpy],
+                "source_format": self.source_format}
+
+    def __len__(self) -> int:
+        return len(self.poses)
+
+    def transformed(self, matrix: Union[np.ndarray, Sequence[float]]) -> "Trajectory":
+        """This path moved by a rigid 4x4 (as :meth:`Cloud.transform` or a
+        registration moves its cloud): positions by the matrix, attitudes
+        pre-multiplied by its rotation, as the app moves a moving scan's path.
+        A cloud carries no trajectory of its own, so move yours with it."""
+        m = np.asarray(matrix, dtype=np.float64).reshape(4, 4)
+        r = m[:3, :3] / np.cbrt(max(np.linalg.det(m[:3, :3]), 1e-300))
+        q = _quat_from_rotation(r)
+        out = np.array(self.poses, dtype=np.float64, copy=True)
+        out[:, 1:4] = out[:, 1:4] @ m[:3, :3].T + m[:3, 3]
+        qx, qy, qz, qw = (out[:, k].copy() for k in (4, 5, 6, 7))
+        ax, ay, az, aw = q
+        out[:, 4] = aw * qx + ax * qw + ay * qz - az * qy
+        out[:, 5] = aw * qy - ax * qz + ay * qw + az * qx
+        out[:, 6] = aw * qz + ax * qy - ay * qx + az * qw
+        out[:, 7] = aw * qw - ax * qx - ay * qy - az * qz
+        return Trajectory(poses=out, lever_arm=self.lever_arm, boresight_rpy=self.boresight_rpy,
+                          frame=dict(self.frame), source_format=self.source_format, raw=self.raw)
+
+
+def _quat_from_rotation(r: np.ndarray) -> Tuple[float, float, float, float]:
+    """(x, y, z, w) of a proper rotation matrix."""
+    t = np.trace(r)
+    if t > 0:
+        k = 0.5 / np.sqrt(t + 1.0)
+        return ((r[2, 1] - r[1, 2]) * k, (r[0, 2] - r[2, 0]) * k, (r[1, 0] - r[0, 1]) * k,
+                0.25 / k)
+    i = int(np.argmax(np.diag(r)))
+    j, kk = (i + 1) % 3, (i + 2) % 3
+    sq = np.sqrt(1.0 + r[i, i] - r[j, j] - r[kk, kk]) * 2
+    v = [0.0, 0.0, 0.0]
+    v[i] = 0.25 * sq
+    v[j] = (r[j, i] + r[i, j]) / sq
+    v[kk] = (r[kk, i] + r[i, kk]) / sq
+    return (v[0], v[1], v[2], (r[kk, j] - r[j, kk]) / sq)
+
+
 # --------------------------------------------------------------------------
 @dataclass
 class Scan:
@@ -667,7 +895,14 @@ class Scan:
 
     ``n_theta``/``n_phi`` are the zenith/azimuth sample counts over
     ``theta=(min, max)`` and ``phi=(min, max)`` degrees. ``origin`` is in world
-    coordinates, like every other position in this API."""
+    coordinates, like every other position in this API. ``beam_exit_diameter``
+    is in meters and ``beam_divergence`` in milliradians.
+
+    A moving-platform scan carries its ``trajectory`` (:class:`Trajectory`);
+    ``origin`` is then only a fallback (the first pose's position). The tilt
+    and heading (degrees) are the static head's residuals, used only by
+    :meth:`Cloud.backfill_misses` on a scan with neither timestamps nor
+    row/column indices."""
     cloud: Any
     origin: Sequence[float]
     n_theta: Optional[int] = None
@@ -677,6 +912,10 @@ class Scan:
     return_type: str = "single"
     beam_exit_diameter: Optional[float] = None
     beam_divergence: Optional[float] = None
+    trajectory: Optional[Trajectory] = None
+    tilt_roll_deg: float = 0.0
+    tilt_pitch_deg: float = 0.0
+    azimuth_offset_deg: float = 0.0
 
     @classmethod
     def from_cloud(cls, cloud: Any, **overrides: Any) -> "Scan":
@@ -700,6 +939,15 @@ class Scan:
             kw["theta"] = (float(sp["theta_min"]), float(sp["theta_max"]))
         if all(isinstance(sp.get(k), (int, float)) for k in ("phi_min", "phi_max")):
             kw["phi"] = (float(sp["phi_min"]), float(sp["phi_max"]))
+        for k in ("tilt_roll_deg", "tilt_pitch_deg", "azimuth_offset_deg"):
+            if isinstance(sp.get(k), (int, float)):
+                kw[k] = float(sp[k])
+        if isinstance(sp.get("trajectory"), dict) and sp["trajectory"].get("poses"):
+            # A file that describes a moving platform (per-pulse beam origins in a
+            # LAS): its reconstructed path, with the static tilt zeroed as the app
+            # does for a moving scan.
+            kw["trajectory"] = Trajectory._from_wire(sp["trajectory"])
+            kw.update(tilt_roll_deg=0.0, tilt_pitch_deg=0.0, azimuth_offset_deg=0.0)
         kw.update(overrides)
         return cls(**kw)
 
@@ -716,6 +964,8 @@ class Scan:
             v = getattr(self, k)
             if v is not None:
                 e[k] = v
+        if self.trajectory is not None:
+            e["trajectory"] = self.trajectory._wire(shift)
         return e
 
 
@@ -727,13 +977,60 @@ class Grid:
     size: Sequence[float]
     n: Sequence[int] = (1, 1, 1)
     rotation: float = 0.0
+    column_offsets: Optional[Sequence[float]] = None
+    kept_columns: Optional[Sequence[bool]] = None
 
     def _body(self, shift: Sequence[float] = (0.0, 0.0, 0.0)) -> Dict[str, Any]:
-        # World center -> the scans' stored frame (see Scan._entry).
+        # World center -> the scans' stored frame (see Scan._entry). Column
+        # offsets are relative z, so they need no shift.
         center = np.asarray(self.center, dtype=np.float64) - np.asarray(shift, dtype=np.float64)
-        return {"center": [float(v) for v in center], "size": [float(v) for v in self.size],
-                "nx": int(self.n[0]), "ny": int(self.n[1]), "nz": int(self.n[2]),
-                "rotation": float(self.rotation)}
+        b: Dict[str, Any] = {"center": [float(v) for v in center],
+                             "size": [float(v) for v in self.size],
+                             "nx": int(self.n[0]), "ny": int(self.n[1]), "nz": int(self.n[2]),
+                             "rotation": float(self.rotation)}
+        if self.column_offsets is not None:
+            b["column_offsets"] = [float(v) for v in self.column_offsets]
+        if self.kept_columns is not None:
+            b["kept_columns"] = [bool(v) for v in self.kept_columns]
+        return b
+
+    @property
+    def snapped(self) -> bool:
+        """Whether the columns follow the ground (:meth:`Backend.snap_grid`)."""
+        return bool(self.column_offsets)
+
+    def _envelope(self) -> "Grid":
+        """``triangulationGridEnvelope``: the flat box holding every displaced
+        column of a snapped grid, which the triangulation crops to."""
+        if not self.snapped:
+            return self
+        offs = [o for i, o in enumerate(self.column_offsets)
+                if not (self.kept_columns is not None and self.kept_columns[i] is False)]
+        if not offs:
+            return self
+        cz, sz = float(self.center[2]), float(self.size[2])
+        lo, hi = (cz - sz / 2) + min(offs), (cz + sz / 2) + max(offs)
+        return Grid(center=[float(self.center[0]), float(self.center[1]), (lo + hi) / 2],
+                    size=[float(self.size[0]), float(self.size[1]), hi - lo], n=self.n,
+                    rotation=self.rotation)
+
+    @classmethod
+    def fit(cls, clouds: Sequence[Any], n: Sequence[int] = (1, 1, 1)) -> "Grid":
+        """A grid around the clouds' real returns (sky/miss points excluded),
+        padded 2% of the largest span (at least 1 cm) on every side so edge
+        points are not clipped, as the app's Fit to scans does. ``n`` is the
+        voxel count per axis."""
+        lo = np.full(3, np.inf)
+        hi = np.full(3, -np.inf)
+        for c in clouds:
+            for k, axis in enumerate("xyz"):
+                st = c.stats(axis)
+                lo[k], hi[k] = min(lo[k], st["min"]), max(hi[k], st["max"])
+        if not np.all(np.isfinite(lo)):
+            raise ValueError("Grid.fit needs clouds with points")
+        eps = max(float((hi - lo).max()) * 0.02, 0.01)
+        return cls(center=((lo + hi) / 2).tolist(), size=(hi - lo + 2 * eps).tolist(),
+                   n=tuple(int(v) for v in n))
 
 
 @dataclass
@@ -747,6 +1044,116 @@ class LADResult:
     cells: List[Dict[str, Any]]
     warnings: List[str]
     raw: Dict[str, Any] = field(default_factory=dict, repr=False)
+    crs_epsg: Optional[int] = None
+    _backend: Optional["Backend"] = field(default=None, repr=False, compare=False)
+
+    def _cell_size(self) -> List[float]:
+        n = [int(self.raw["nx"]), int(self.raw["ny"]), int(self.raw["nz"])]
+        size = self.raw.get("grid_size")
+        if size:
+            return [float(size[k]) / n[k] for k in range(3)]
+        return list(self.cells[0]["size"]) if self.cells else [1.0, 1.0, 1.0]
+
+    @staticmethod
+    def _measured(c: Dict[str, Any]) -> bool:
+        return (c.get("lad_solved") is not False and c.get("under_sampled") is not True
+                and c.get("lad_filled") is not True)
+
+    def profile(self) -> Dict[str, Any]:
+        """The app's LAD Profile window: per height ``levels`` (mean and std LAD,
+        leaf area, LAI contribution, measured/occluded/filled counts) and the
+        bulk ``lai`` (leaf area / ground area). Occluded and filled voxels are
+        left out of LAI and of the means, as the app and the summary export
+        count them (src/shared/ladLai.contract.json); ``lai_with_filled``
+        adds the filled ones back. ``wai``/``pai`` appear when the result has
+        a leaf/wood split."""
+        nx, ny, nz = (max(1, int(self.raw[k])) for k in ("nx", "ny", "nz"))
+        per = nx * ny
+        dx, dy, dz = self._cell_size()
+        z = lambda: [0.0] * nz  # noqa: E731
+        s_lad, s_sq, s_area, s_h = z(), z(), z(), z()
+        n_meas, n_vox, n_occ, n_fill = z(), z(), z(), z()
+        filled_area = wood = 0.0
+        saw_wood = False
+        for c in self.cells:
+            k = min(max(0, int(c.get("index", 0)) // per), nz - 1)
+            n_vox[k] += 1
+            s_h[k] += float(c["center"][2])
+            if c.get("lad_filled") is True:
+                n_fill[k] += 1
+                filled_area += float(c.get("leaf_area") or 0.0)
+            if not self._measured(c):
+                n_occ[k] += 1
+                continue
+            lad = float(c.get("lad") or 0.0)
+            n_meas[k] += 1
+            s_lad[k] += lad
+            s_sq[k] += lad * lad
+            s_area[k] += float(c.get("leaf_area") or 0.0)
+            if c.get("wood_area") is not None:
+                wood += float(c["wood_area"])
+                saw_wood = True
+        ground = dx * nx * dy * ny
+        z0 = float((self.raw.get("bounds") or [[0, 0, 0]])[0][2])
+        levels = []
+        for k in range(nz):
+            m = n_meas[k]
+            mean = s_lad[k] / m if m else 0.0
+            levels.append({
+                "level": k,
+                "height": s_h[k] / n_vox[k] if n_vox[k] else z0 + (k + 0.5) * dz,
+                "thickness": dz, "mean_lad": mean,
+                "std_lad": math.sqrt(max(0.0, s_sq[k] / m - mean * mean)) if m else 0.0,
+                "leaf_area": s_area[k], "lai_contribution": s_area[k] / ground if ground else 0.0,
+                "voxel_count": int(n_vox[k]), "measured_count": int(m),
+                "occluded_count": int(n_occ[k]), "filled_count": int(n_fill[k])})
+        leaf = sum(s_area)
+        out = {"levels": levels, "lai": leaf / ground if ground else 0.0, "leaf_area": leaf,
+               "ground_area": ground, "filled_leaf_area": filled_area,
+               "lai_with_filled": (leaf + filled_area) / ground if ground else 0.0,
+               "occluded_count": int(sum(n_occ)), "total_count": len(self.cells),
+               "terrain_follow": bool(self.raw.get("terrain_follow"))}
+        if saw_wood:
+            out.update(wood_area=wood, wai=wood / ground if ground else 0.0,
+                       pai=(leaf + wood) / ground if ground else 0.0)
+        return out
+
+    _EXPORT_FORMATS = ("csv", "tif", "vox", "txt")
+
+    def export(self, folder: PathLike, *, format: str = "csv",
+               variables: Sequence[str] = ("lad",)) -> List[Path]:
+        """Write the voxel grid into ``folder`` as the app's LAD export does:
+        ``csv`` (one row per voxel, ``lad_voxels.csv``), ``tif`` (one GeoTIFF
+        per variable, ``lad_<variable>.tif``; refused for a rotated or
+        ground-snapped grid, which is not a raster), ``vox`` (AMAPVox) or
+        ``txt`` (the summary, the one file that reports LAI). ``variables``
+        picks the raster bands: ``lad``, ``leaf_area``, ``gtheta``,
+        ``hit_count``, ``beam_count``, ``lad_std``, ``lad_filled``, ... (and
+        ``wad``, ``pad``, ``wood_area`` with a leaf/wood split). Occluded voxels
+        are NoData. Returns the files written."""
+        fmt = format.lower()
+        if fmt not in self._EXPORT_FORMATS:
+            raise ValueError(f"format must be one of {self._EXPORT_FORMATS}, not {format!r}")
+        if self._backend is None:
+            raise RuntimeError("export needs the backend this result came from")
+        dest = Path(folder).expanduser().resolve()
+        dest.mkdir(parents=True, exist_ok=True)
+        keys = ("center", "size", "lad", "leaf_area", "gtheta", "hit_count", "beam_count",
+                "relative_density_index", "mean_path_length", "path_length_total",
+                "under_sampled", "lad_filled", "lad_variance", "lad_std", "ci_valid",
+                "leaf_area_ci_lower", "leaf_area_ci_upper", "wad", "wood_area", "pad",
+                "wood_fraction", "wood_hit_count", "leaf_hit_count", "wood_gtheta")
+        cells = [{**{k: c.get(k) for k in keys if c.get(k) is not None},
+                  "solved": c.get("lad_solved") is not False} for c in self.cells]
+        bounds = self.raw.get("bounds") or [[0.0, 0.0, 0.0]]
+        res = self._backend.transport.post_json("/api/lad/export", {
+            "format": fmt, "cells": cells, "nx": int(self.raw["nx"]), "ny": int(self.raw["ny"]),
+            "nz": int(self.raw["nz"]), "origin": [float(v) for v in bounds[0]],
+            "cell_size": self._cell_size(), "variables": list(variables),
+            "grid_rotation": float(self.raw.get("grid_rotation") or 0.0),
+            "terrain_follow": bool(self.raw.get("terrain_follow")),
+            "crs_epsg": self.crs_epsg, "dest_dir": str(dest)})
+        return [Path(f["path"]) for f in (res or {}).get("files") or []]
 
     @classmethod
     def _from(cls, res: Dict[str, Any],

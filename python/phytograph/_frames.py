@@ -107,6 +107,28 @@ def decode_frame(payload: bytes) -> Tuple[Dict[str, Any], Dict[str, np.ndarray]]
     return header["meta"], buffers
 
 
+_DTYPE_NAMES = {np.dtype(np.float32): "f32", np.dtype(np.uint32): "u32",
+                np.dtype(np.float64): "f64"}
+
+
+def encode_frame(meta: Dict[str, Any], buffers: List[Tuple[str, np.ndarray]]) -> bytes:
+    """One PHB1 frame, as the renderer's ``encodeBinaryFrame`` writes a request:
+    ``PHB1`` + u32 header length + the JSON header ``{meta, buffers}`` padded
+    with spaces to a 4-byte multiple, then each buffer's little-endian bytes.
+    Buffers must be float32, uint32 or float64."""
+    descs, parts = [], []
+    for name, arr in buffers:
+        a = np.ascontiguousarray(arr)
+        kind = _DTYPE_NAMES.get(a.dtype)
+        if kind is None:
+            raise TypeError(f"buffer {name!r} is {a.dtype}; PHB1 carries f32, u32 or f64")
+        descs.append({"name": name, "dtype": kind, "length": int(a.size)})
+        parts.append(a.astype(a.dtype.newbyteorder("<"), copy=False).tobytes())
+    header = json.dumps({"meta": meta, "buffers": descs}).encode("utf-8")
+    header += b" " * ((4 - len(header) % 4) % 4)
+    return FRAME_MAGIC + struct.pack("<I", len(header)) + header + b"".join(parts)
+
+
 def is_frame(payload: bytes) -> bool:
     return payload.lstrip(b" \t\r\n")[:4] == FRAME_MAGIC
 

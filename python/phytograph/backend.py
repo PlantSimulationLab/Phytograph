@@ -7,6 +7,7 @@ process, and talks to it over HTTP on loopback with a per-launch token.
 """
 from __future__ import annotations
 
+import math
 import os
 import secrets
 import shutil
@@ -27,7 +28,7 @@ from ._version import EXPECTED_BACKEND_VERSION
 from .errors import BackendNotFound, BackendStartError, PhytographError, VersionMismatch
 
 if TYPE_CHECKING:  # pragma: no cover
-    from .results import DEM, QSM, Grid, LADResult, MultiRegistration, Scan
+    from .results import DEM, QSM, Grid, LADResult, LeafMesh, MultiRegistration, Scan, Trajectory
 
 PathLike = Union[str, "os.PathLike[str]"]
 
@@ -141,6 +142,19 @@ def _resolve_command(source: str, executable: Optional[PathLike],
 # --------------------------------------------------------------------------
 # The Backend handle
 # --------------------------------------------------------------------------
+# Meters per unit, as the backend's `_UNIT_TO_METERS` (pinned equal by
+# backend-api/tests/test_scripting_client_routes.py). A preview suggests its shift
+# in the FILE's units; the shift is applied to coordinates already in meters.
+UNIT_TO_METERS = {"m": 1.0, "km": 1000.0, "cm": 0.01, "mm": 0.001, "ft": 0.3048,
+                  "ftUS": 1200.0 / 3937.0, "in": 0.0254}
+# Coordinates beyond this (m) get an automatic shift, as the backend's
+# `_SHIFT_SUGGEST_THRESHOLD` decides for the app's import preview.
+SHIFT_THRESHOLD_M = 1.0e4
+# A later cloud reuses the first cloud's shift when its own would land within this
+# distance (m): one site, one frame, as the app shares a batch's shift.
+SITE_RADIUS_M = 5000.0
+
+
 class Backend:
     """A running Phytograph backend and the entry point of the scripting API.
 
@@ -396,6 +410,24 @@ class Backend:
     def health(self) -> Dict[str, Any]:
         return self._transport.get_json("/health")
 
+    _site_shift: Optional[List[float]] = None
+
+    def _site(self, shift: Optional[Sequence[float]]) -> Optional[List[float]]:
+        """The shift to store a new cloud under. The first cloud that needs one
+        sets the site's; a later cloud whose own suggestion is within
+        ``SITE_RADIUS_M`` of it reuses it, so clouds of one site share a frame
+        (LAD needs that, and the app shares a batch's shift the same way)."""
+        if shift is None:
+            return None
+        s = [float(shift[0]), float(shift[1]), float(shift[2])]
+        site = self._site_shift
+        if site is not None and abs(s[0] - site[0]) <= SITE_RADIUS_M \
+                and abs(s[1] - site[1]) <= SITE_RADIUS_M:
+            return list(site)
+        if site is None:
+            self._site_shift = s
+        return s
+
     _IMPORT_OPTIONS = ("ascii_format", "column_plan", "drop_slugs", "role_overrides",
                        "scalar_labels", "miss_distance_threshold")
 
@@ -412,20 +444,31 @@ class Backend:
             body["origin"] = list(map(float, origin))
         return body
 
-    def _resolve_units(self, path: PathLike, source_units: Optional[str],
-                       ascii_format: Optional[str]) -> Optional[str]:
-        """``"auto"`` -> the unit the file declares, as the app's import does:
-        a LAS/LAZ CRS's linear unit, or meters for formats whose spec fixes
-        them (E57). ``None`` (read as meters) when the format cannot say."""
-        if source_units != "auto":
-            return source_units
+    def _resolve_frame(self, path: PathLike, source_units: Optional[str],
+                       world_shift: Any, ascii_format: Optional[str]):
+        """``(source_units, world_shift)`` with ``"auto"`` resolved as the app's
+        import resolves them: the unit the file declares (a LAS/LAZ CRS, or
+        meters by spec), else meters; and, for coordinates past
+        ``SHIFT_THRESHOLD_M``, the preview's suggested shift in meters, floored,
+        x/y only (z kept, as the app's default), shared across one site."""
+        if source_units != "auto" and not _is_auto(world_shift):
+            return source_units, world_shift
         try:
             res = self.preview(path, ascii_format=ascii_format, max_rows=1)
         except PhytographError:
-            # The import below reports an unreadable file properly; units are
-            # only ever declared by formats the preview reads.
-            return None
-        return res.get("detected_units") or None
+            # The import below reports an unreadable file properly; units and a
+            # shift come only from formats the preview reads.
+            res = {}
+        if source_units == "auto":
+            source_units = res.get("detected_units") or None
+        if _is_auto(world_shift):
+            sug = res.get("suggested_shift")
+            if sug:
+                f = UNIT_TO_METERS.get(source_units or "m", 1.0)
+                world_shift = self._site([math.floor(sug[0] * f), math.floor(sug[1] * f), 0.0])
+            else:
+                world_shift = None
+        return source_units, world_shift
 
     def preview(self, path: PathLike, *, ascii_format: Optional[str] = None,
                 max_rows: int = 20) -> Dict[str, Any]:
@@ -451,7 +494,7 @@ class Backend:
                    scalar_labels: Optional[Mapping[str, str]] = None,
                    miss_distance_threshold: Optional[float] = None,
                    origin: Optional[Sequence[float]] = None,
-                   world_shift: Optional[Sequence[float]] = None) -> List["Cloud"]:
+                   world_shift: Union[str, Sequence[float], None] = "auto") -> List["Cloud"]:
         """Import a file as ONE CLOUD PER SCAN POSITION, as the app does. An E57
         with several scans or a PTX with several blocks gives several clouds,
         each with its own scanner pose; any other file gives a list of one.
@@ -482,10 +525,14 @@ class Backend:
         origin : [x, y, z], optional
             The scanner position (world, meters) when the file does not carry
             it (an E57 pose wins).
-        world_shift : [x, y, z], optional
+        world_shift : [x, y, z], "auto" or None
             Subtracted from coordinates for storage; every API value stays in
-            world coordinates. ``None`` stores them as they are (positions are
-            float64, so nothing is lost).
+            world coordinates. ``"auto"`` (default) does what the app's import
+            does: coordinates beyond 10 km (UTM, State Plane) are shifted by the
+            floor of their minimum x and y, and clouds of one site share the
+            shift. This matters: Helios-based tools (LAD, leaf triangulation,
+            backfill) compute in float32, which resolves only ~0.5 m at a UTM
+            northing. ``None`` stores coordinates as they are.
         """
         from .cloud import Cloud
         options = dict(ascii_format=ascii_format,
@@ -494,7 +541,8 @@ class Backend:
                        role_overrides=None if role_overrides is None else dict(role_overrides),
                        scalar_labels=None if scalar_labels is None else dict(scalar_labels),
                        miss_distance_threshold=miss_distance_threshold)
-        source_units = self._resolve_units(path, source_units, ascii_format)
+        source_units, world_shift = self._resolve_frame(path, source_units, world_shift,
+                                                        ascii_format)
         body = self._create_body(path, world_shift, source_units, origin, options)
         res = self._transport.post_stream("/api/cloud/session/create-multi", body)
         if not isinstance(res, dict) or res.get("error") or "scans" not in res:
@@ -524,7 +572,7 @@ class Backend:
              scalar_labels: Optional[Mapping[str, str]] = None,
              miss_distance_threshold: Optional[float] = None,
              origin: Optional[Sequence[float]] = None,
-             world_shift: Optional[Sequence[float]] = None) -> "Cloud":
+             world_shift: Union[str, Sequence[float], None] = "auto") -> "Cloud":
         """Import a point cloud file (LAS/LAZ/E57/PLY/PCD/PTX/XYZ/…) into a cloud
         session and return its :class:`Cloud`. The file is read once; every later
         operation works on the session. A misspelled option raises.
@@ -559,10 +607,14 @@ class Backend:
         origin : [x, y, z], optional
             The scanner position (world, meters) when the file does not carry
             it (an E57 pose wins).
-        world_shift : [x, y, z], optional
+        world_shift : [x, y, z], "auto" or None
             Subtracted from coordinates for storage; every API value stays in
-            world coordinates. ``None`` stores them as they are (positions are
-            float64, so nothing is lost).
+            world coordinates. ``"auto"`` (default) does what the app's import
+            does: coordinates beyond 10 km (UTM, State Plane) are shifted by the
+            floor of their minimum x and y, and clouds of one site share the
+            shift. This matters: Helios-based tools (LAD, leaf triangulation,
+            backfill) compute in float32, which resolves only ~0.5 m at a UTM
+            northing. ``None`` stores coordinates as they are.
         """
         from .cloud import Cloud
         options = dict(ascii_format=ascii_format,
@@ -571,7 +623,8 @@ class Backend:
                        role_overrides=None if role_overrides is None else dict(role_overrides),
                        scalar_labels=None if scalar_labels is None else dict(scalar_labels),
                        miss_distance_threshold=miss_distance_threshold)
-        source_units = self._resolve_units(path, source_units, ascii_format)
+        source_units, world_shift = self._resolve_frame(path, source_units, world_shift,
+                                                        ascii_format)
         if scan_index is None:
             clouds = self.open_scans(path, world_shift=world_shift, source_units=source_units,
                                      origin=origin, **options)
@@ -596,7 +649,7 @@ class Backend:
     def from_numpy(self, positions: "np.ndarray", *, colors: Optional["np.ndarray"] = None,
                    intensity: Optional["np.ndarray"] = None, timestamp: Optional["np.ndarray"] = None,
                    columns: Optional[Dict[str, "np.ndarray"]] = None,
-                   world_shift: Optional[Sequence[float]] = None,
+                   world_shift: Union[str, Sequence[float], None] = "auto",
                    name: Optional[str] = None) -> "Cloud":
         """A cloud from arrays already in memory — a simulation, another
         library's output, or points you edited with NumPy.
@@ -606,11 +659,28 @@ class Backend:
         to (N,) per-point values — ``{"is_miss": ...}`` marks sky/miss rows as an
         imported scan's would. ``world_shift`` is subtracted for precision, as
         the import wizard's global shift; reads still return world coordinates.
+        ``"auto"`` (default) shifts coordinates beyond 10 km by the floor of
+        their minimum x and y, sharing one shift per site, as :meth:`open`
+        does; ``None`` keeps them as they are.
         """
         import io
         import numpy as np
         from .cloud import Cloud
         members: Dict[str, np.ndarray] = {"positions": np.asarray(positions, dtype=np.float64)}
+        if _is_auto(world_shift) and not (members["positions"].ndim == 2
+                                          and members["positions"].shape[1] == 3):
+            world_shift = None          # malformed: let the backend say why
+        if _is_auto(world_shift):
+            pos = members["positions"]
+            miss = (columns or {}).get("is_miss")
+            if miss is not None and len(np.asarray(miss)) == len(pos):
+                # Hits only, as the app's import probe: a sky/miss point is
+                # projected ~1 km out and would set the minimum.
+                pos = pos[np.asarray(miss) == 0]
+            world_shift = None
+            if len(pos) and float(np.abs(pos[:, :2]).max()) > SHIFT_THRESHOLD_M:
+                lo = pos[:, :2].min(axis=0)
+                world_shift = self._site([math.floor(lo[0]), math.floor(lo[1]), 0.0])
         if colors is not None:
             c = np.asarray(colors)
             if c.dtype.kind in "iu":
@@ -637,13 +707,14 @@ class Backend:
         return Cloud(self, info["session_id"], info=info, name=name or "arrays")
 
     @checked_tool()
-    def lad(self, scans: Sequence[Scan], grid: Grid, *, lmax: float = 0.1,
+    def lad(self, scans: Sequence[Scan], grid: Grid, *, lmax: Union[float, str] = 0.1,
             max_aspect_ratio: float = 4.0, min_voxel_hits: Optional[int] = None,
             element_width: float = 0.05, gtheta: Optional[float] = None,
             gtheta_override: bool = False, gtheta_spec: Optional[Mapping[str, Any]] = None,
             occlusion_threshold_m: Optional[float] = None, fill_occluded: bool = False,
             wood_split: Optional[Mapping[str, Any]] = None, terrain_follow: bool = False,
-            safety_fraction: float = 0.1, dem: Optional[DEM] = None) -> LADResult:
+            safety_fraction: float = 0.1, dem: Optional[DEM] = None,
+            mesh: Optional["LeafMesh"] = None) -> LADResult:
         """Leaf area density by Beer's-law inversion over a voxel ``grid``,
         from one or more :class:`~phytograph.results.Scan` positions.
 
@@ -659,10 +730,15 @@ class Backend:
 
         Parameters
         ----------
-        lmax : float
+        lmax : float or "auto"
             Longest triangle edge (m) in the triangulation that estimates
-            G(theta). The app estimates it from the scan; set it for the scene's
-            point spacing (a few times the spacing at the canopy's range).
+            G(theta). ``"auto"`` does what the app does: triangulate first
+            (:meth:`leaf_triangulate`), take the backend's estimate from the
+            edge lengths, and invert on that filtered mesh; ``raw["lmax_used"]``
+            says what it chose. When that Lmax is many times the point spacing
+            the result's ``warnings`` say so (bridged triangles bias G(theta),
+            usually upward in LAD): then set a number nearer the spacing
+            (:meth:`check_spacing`). A number is a fixed cutoff.
         max_aspect_ratio : float
             Thinnest triangle kept. Higher keeps more slivers.
         min_voxel_hits : int, optional
@@ -700,6 +776,11 @@ class Backend:
             one voxel's height.
         dem : DEM, optional
             A :meth:`Cloud.dem` result (``surface="dtm"``) for ``terrain_follow``.
+        mesh : LeafMesh, optional
+            Reuse this triangulation (from :meth:`leaf_triangulate`, built on
+            these scans) instead of triangulating again, filtered at ``lmax``
+            (``"auto"`` = its estimate) and ``max_aspect_ratio``: the app's
+            "reuse an existing triangulation". Static scans only.
         """
         from .results import LADResult
         if terrain_follow and dem is None:
@@ -708,6 +789,24 @@ class Backend:
             raise ValueError("lad(dem=...) is used only with terrain_follow=True")
         import numpy as np
         shift = self._lad_frame(scans)
+        if isinstance(lmax, str) and lmax != "auto":
+            raise ValueError(f"lmax must be a number of meters or 'auto', not {lmax!r}")
+        auto = isinstance(lmax, str)
+        if mesh is None and auto:
+            mesh = self.leaf_triangulate(scans, grid)
+        buffers = None
+        spacing: Dict[str, Any] = {}
+        if mesh is not None:
+            if any(s.trajectory is not None for s in scans):
+                raise ValueError("lad(mesh=...) reuses a static triangulation; a moving scan "
+                                 "uses gtheta instead")
+            mesh = mesh.filtered(lmax, max_aspect_ratio)
+            lmax = float(mesh.raw["filter"]["lmax"])
+            buffers = mesh._reuse_buffers(scans, shift)
+            if auto:
+                # The check the app shows beside its estimate: an Lmax many times
+                # the point spacing bridges separate leaves and biases G(theta).
+                spacing = self.check_spacing(scans, grid, lmax=lmax)
         body: Dict[str, Any] = {"scans": [s._entry(shift) for s in scans],
                                 "grid": grid._body(shift)}
         body.update({k: v for k, v in dict(
@@ -728,11 +827,17 @@ class Backend:
                            "nx": int(z.shape[1]), "ny": int(z.shape[0]),
                            "cell": float(dem.cell_size),
                            "origin": [float(v) for v in origin], "nodata": nodata}
-        res = self._transport.post_stream("/api/lad/compute", body)
+        res = self._transport.post_stream("/api/lad/compute", body, buffers)
         if not isinstance(res, dict) or not res.get("success"):
             err = res.get("error") if isinstance(res, dict) else res
             raise PhytographError(f"LAD failed: {err}", detail=res)
-        return LADResult._from(res, shift)
+        out = LADResult._from(res, shift)
+        out._backend = self
+        out.crs_epsg = scans[0].cloud.info(refresh=False).get("crs_epsg") if scans else None
+        if spacing.get("likely_bridging") and spacing.get("message"):
+            out.warnings.append(spacing["message"])
+        out.raw["lmax_used"] = lmax
+        return out
 
     @staticmethod
     def _lad_frame(scans: Sequence[Scan]) -> "np.ndarray":
@@ -860,6 +965,105 @@ class Backend:
         st = dict(res.get("stats") or {}) if isinstance(res, dict) else {}
         return rescale_stats(st, scale=1.0 / Cloud._INTENSITY_SCALE) if column == "intensity" else st
 
+    def _helios_request(self, scans: Sequence[Scan], grid: Optional[Grid]) -> Dict[str, Any]:
+        """``buildHeliosTriangulationRequest``: world origins and grid, wide
+        open (every candidate triangle comes back), vertices relative to the
+        clouds' stored frame (``frame_origin``)."""
+        shift = self._lad_frame(scans)
+        entries = []
+        for s in scans:
+            e = s._entry((0.0, 0.0, 0.0))
+            e.pop("trajectory", None)
+            entries.append(e)
+        body: Dict[str, Any] = {"scans": entries, "lmax": 1.0e9, "max_aspect_ratio": 1.0e9,
+                                "theta_min": 30.0, "theta_max": 130.0, "phi_min": 0.0,
+                                "phi_max": 360.0, "frame_origin": [float(v) for v in shift]}
+        if grid is not None:
+            # A ground-snapped grid crops to the flat envelope of its displaced
+            # columns, and the triangles are binned into the real voxels.
+            body["grid"] = grid._envelope()._body((0.0, 0.0, 0.0))
+            if grid.snapped:
+                body["bin_grid"] = grid._body((0.0, 0.0, 0.0))
+        return body
+
+    def snap_grid(self, grid: Grid, dem: DEM, *, safety_fraction: float = 0.1) -> Grid:
+        """``grid`` with each voxel column raised or lowered to ride the ground
+        of ``dem`` (a ``surface="dtm"`` result), as the app's Snap to ground
+        does; columns outside the DEM are dropped (``kept_columns``). LAD then
+        inverts the displaced voxels, and the profile reads heights above the
+        ground. ``safety_fraction`` keeps the lowest voxel that fraction of a
+        voxel above the ground."""
+        import numpy as np
+        from .results import Grid
+        nodata = -9999.0
+        z = np.asarray(dem.z, dtype=np.float64)
+        res = self._transport.post_json("/api/lad/snap-grid", {
+            "grid": grid._body((0.0, 0.0, 0.0)), "safety_fraction": float(safety_fraction),
+            "dem": {"grid_z": np.where(np.isfinite(z), z, nodata).ravel().tolist(),
+                    "nx": int(z.shape[1]), "ny": int(z.shape[0]), "cell": float(dem.cell_size),
+                    "origin": [float(v) for v in dem.origin[:2]], "nodata": nodata}})
+        return Grid(center=list(grid.center), size=list(grid.size), n=tuple(grid.n),
+                    rotation=grid.rotation, column_offsets=list(res["column_offsets"]),
+                    kept_columns=list(res["kept_columns"]))
+
+    def leaf_triangulate(self, scans: Sequence[Scan], grid: Optional[Grid] = None) -> "LeafMesh":
+        """The Helios leaf triangulation the app's Triangulate (Helios) tool and
+        LAD run: each scan triangulated in its own angular grid, cropped to
+        ``grid`` when given, EVERY candidate triangle returned with the
+        backend's Lmax estimate (``mesh.estimate``). Filter it with
+        :meth:`LeafMesh.filtered` and pass it to :meth:`lad` as ``mesh=``.
+        Static scans only."""
+        from .results import LeafMesh
+        import numpy as np
+        if any(s.trajectory is not None for s in scans):
+            raise ValueError("leaf_triangulate needs static scans; a moving scan has no "
+                             "angular grid to triangulate in")
+        shift = self._lad_frame(scans)
+        meta, bufs = self._transport.post_stream("/api/triangulate/helios",
+                                                 self._helios_request(scans, grid))
+        if not meta.get("success"):
+            raise PhytographError(f"leaf triangulation failed: {meta.get('error')}", detail=meta)
+        origin = np.asarray(meta.get("vertex_origin") or [0.0, 0.0, 0.0], dtype=np.float64)
+        v = bufs["vertices"].reshape(-1, 3).astype(np.float64) + origin
+        return LeafMesh(vertices=v, faces=bufs["triangles"].reshape(-1, 3).astype(np.int64),
+                        raw=meta, triangle_scan_ids=bufs["triangle_scan_ids"].astype(np.int64),
+                        triangle_cell_ids=bufs["triangle_cell_ids"].astype(np.int64),
+                        estimate=dict(meta.get("estimate") or {}),
+                        cap_lmax=meta.get("cap_lmax"), cap_aspect=meta.get("cap_aspect"),
+                        source_sessions=[s.cloud.session_id for s in scans],
+                        world_shift=shift, grid=None if grid is None else grid._envelope(),
+                        scan_origins=np.asarray([s.origin for s in scans], dtype=np.float64))
+
+    def check_spacing(self, scans: Sequence[Scan], grid: Optional[Grid] = None, *,
+                      lmax: float = 0.1) -> Dict[str, Any]:
+        """Is ``lmax`` likely to bridge separate leaves? Compares it with the
+        median nearest-neighbor spacing of the points inside ``grid`` (sky/miss
+        points excluded): ``ratio`` = lmax / spacing, ``likely_bridging`` when
+        it is large (around 3x or more). The check the app runs beside its
+        Lmax estimate."""
+        body = self._helios_request(scans, grid)
+        body["lmax"] = float(lmax)
+        res = self._transport.post_json("/api/triangulate/check-spacing", body)
+        return dict(res) if isinstance(res, dict) else {}
+
+    def read_trajectory(self, path: PathLike, *, smrmsg: Optional[PathLike] = None,
+                        max_poses: int = 3000) -> "Trajectory":
+        """A moving platform's trajectory from an SBET file (``.sbet`` /
+        ``.out``, Applanix/POSPac), projected to UTM meters, decimated to at
+        most ``max_poses`` poses: what the app's Import trajectory reads.
+        ``smrmsg`` is the accuracy companion file, for a quality warning
+        (``raw["warnings"]``). Attach the result to a :class:`Scan` as
+        ``trajectory=``."""
+        from .results import Trajectory
+        p = Path(path).expanduser().resolve()
+        body: Dict[str, Any] = {"path": str(p), "target_poses": int(max_poses)}
+        if smrmsg is not None:
+            body["smrmsg_path"] = str(Path(smrmsg).expanduser().resolve())
+        res = self._transport.post_json("/api/trajectory/parse", body)
+        if not isinstance(res, dict) or not res.get("poses"):
+            raise PhytographError(f"trajectory {p} has no poses: {res}", detail=res)
+        return Trajectory._from_wire(res)
+
     def open_qsm(self, path: PathLike) -> "QSM":
         """Read a QSM back from a cylinder CSV: the file the app's File → Export
         QSM (CSV) and :meth:`QSM.to_treeqsm_csv` write, or one from another
@@ -889,6 +1093,10 @@ class Backend:
         """A handle on an existing session (e.g. one the app created)."""
         from .cloud import Cloud
         return Cloud(self, session_id)
+
+
+def _is_auto(v: Any) -> bool:
+    return isinstance(v, str) and v == "auto"
 
 
 def _kill_tree(proc: subprocess.Popen) -> None:

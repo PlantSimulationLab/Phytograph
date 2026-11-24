@@ -222,6 +222,24 @@ When the file records the scan geometry (an E57 pose and grid, a PTX block),
 **Scan Parameters** at import. `cloud.scanner_origin` is where the scanner stands
 now: a registration or `transform` moves it with the cloud.
 
+The rest of the app's LAD workflow:
+
+| Call | What it does |
+|---|---|
+| `be.lad(scans, grid, lmax="auto")` | Triangulates first and inverts on that mesh at the backend's Lmax estimate, as the app does. `res.warnings` says when that Lmax is so long it bridges separate leaves; `res.raw["lmax_used"]` says what was used. |
+| `be.leaf_triangulate(scans, grid)` | The Helios leaf triangulation (**Triangulate → Helios**): every candidate triangle, its cell and scan, and the Lmax `estimate`. `mesh.filtered(lmax, max_aspect_ratio)` applies a filter; `be.lad(..., mesh=mesh)` inverts on it. |
+| `be.check_spacing(scans, grid, lmax=...)` | Compares an Lmax with the point spacing inside the grid and says whether it is likely to bridge leaves. |
+| `cloud.backfill_misses(scan)` | **Backfill Misses**: rebuilds the sky/miss points of a scan that dropped them, from its timestamps or row/column indices. |
+| `be.read_trajectory("flight.sbet")` | A moving platform's trajectory from an SBET file, for `pg.Scan(..., trajectory=...)`. |
+| `pg.Grid.fit(clouds, n=(nx, ny, nz))`, `be.snap_grid(grid, dtm)` | A grid around the clouds, and the same grid with each column following the ground of a `dem()` result. |
+| `res.profile()`, `res.export(folder, format=...)` | The **LAD Profile** window (per-height LAD and the LAI), and the LAD export: `csv`, `tif`, `vox` or the `txt` summary. |
+| `qsm.adjust_leaf_angles(leaves, mesh)` | **Adjust Leaf Angles**: turns leaves from `qsm.add_leaves()` to the leaf angles a leaf triangulation measured in each voxel. |
+
+Georeferenced coordinates are shifted automatically on import (the default
+`world_shift="auto"`, chosen as the app chooses it), and clouds of one site share
+the shift. Keep it: the Helios tools compute in float32, which resolves only about
+half a meter at a UTM northing.
+
 ## Recipes
 
 The tools above each do one thing. `phytograph.recipes` runs the usual sequences

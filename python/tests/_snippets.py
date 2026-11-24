@@ -22,8 +22,9 @@ import phytograph as pg
 from phytograph import recipes, results
 
 _RESULT_TYPES = (pg.Cloud, pg.Backend, results.QSM, results.Inventory, results.DEM,
-                 results.Mesh, results.Skeleton, results.Registration, results.LADResult,
-                 recipes.RecipeRecord)
+                 results.Mesh, results.LeafMesh, results.Skeleton, results.Registration,
+                 results.MultiRegistration, results.LADResult, results.Grid, results.Scan,
+                 results.Trajectory, recipes.RecipeRecord)
 # Names that are not phytograph's: Python builtins and the modules a snippet uses.
 _FOREIGN_BASES = {"np", "numpy", "warnings", "json", "Path", "pathlib", "os", "sys"}
 # Functions a snippet's reader writes themselves.

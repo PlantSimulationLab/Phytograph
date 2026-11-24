@@ -196,3 +196,35 @@ def test_scanner_origin_follows_the_cloud_and_feeds_a_scan(backend, tmp_path):
         assert bare.scanner_origin is None
         with pytest.raises(ValueError, match="origin="):
             pg.Scan.from_cloud(bare)
+
+
+def test_georeferenced_input_is_shifted_as_the_app_shifts_it(backend):
+    """Coordinates past 10 km get the app's automatic shift (floor of the
+    minimum x/y, z kept), one per site, and every value read back is still
+    world. Without it, the Helios tools (LAD here) run in float32 at ~0.5 m
+    and fail outright on a UTM leaf cube."""
+    be = pg.Backend(source="dev")      # a fresh backend: the site shift is per Backend
+    try:
+        with be.open(E2E_FIXTURES / "utm-tree.xyz") as t:
+            raw = np.loadtxt(E2E_FIXTURES / "utm-tree.xyz", comments="#", skiprows=1)[:, :3]
+            assert t.world_shift[0] == np.floor(raw[:, 0].min())
+            assert t.world_shift[1] == np.floor(raw[:, 1].min()) and t.world_shift[2] == 0
+            np.testing.assert_allclose(_sorted(t.positions), _sorted(raw), atol=1e-3)
+            site = t.world_shift.copy()
+
+        d = np.loadtxt(E2E_FIXTURES / "lad-leafcube" / "leafcube.xyz")
+        utm = site + np.array([120.0, -40.0, 85.0])     # the same site, a little away
+        with be.from_numpy(d[:, :3] + utm, columns={"is_miss": d[:, 3].astype(np.int32)}) as c:
+            np.testing.assert_array_equal(c.world_shift, site)    # shares the site's frame
+            scan = pg.Scan(c, origin=(np.array([-5, 0, 0.5]) + utm).tolist(),
+                           n_theta=2600, n_phi=5200)
+            grid = pg.Grid(center=(np.array([0, 0, 0.5]) + utm).tolist(), size=[1, 1, 1],
+                           n=[2, 2, 2])
+            res = be.lad([scan], grid, lmax=0.04, max_aspect_ratio=10, min_voxel_hits=1)
+            assert np.nanmean(res.lad) == pytest.approx(2.0, rel=0.2)
+        with be.from_numpy(d[:, :3] + 5.0) as near:
+            assert not near.world_shift.any()          # small coordinates stay unshifted
+        with be.from_numpy(d[:, :3] + utm, world_shift=None) as kept:
+            assert not kept.world_shift.any()          # None keeps them as they are
+    finally:
+        be.close()

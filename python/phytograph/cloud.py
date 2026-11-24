@@ -438,6 +438,40 @@ class Cloud:
         """Remove a column from this cloud."""
         return self._manage_field("delete", column)
 
+    def backfill_misses(self, scan: Optional["Scan"] = None) -> Dict[str, Any]:
+        """Recover the sky/miss points LAD needs (the beams that hit nothing)
+        for a scan that dropped them, as the app's Backfill Misses does. They
+        are reconstructed from the scan's raster (per-hit timestamps or
+        row/column indices) and kept beside the hits; nothing else changes.
+        Run it on the scan as captured, before cropping.
+
+        ``scan`` gives the geometry (:class:`~phytograph.Scan` for THIS cloud);
+        ``None`` uses :meth:`Scan.from_cloud`. A moving scan needs its
+        ``trajectory``. Returns ``miss_count`` and what was restored."""
+        from .results import Scan
+        scan = scan if scan is not None else Scan.from_cloud(self)
+        if scan.cloud is not self and getattr(scan.cloud, "session_id", None) != self.session_id:
+            raise ValueError("backfill_misses(scan=) must describe this cloud")
+        sh = self.world_shift
+        body: Dict[str, Any] = {
+            "origin": (np.asarray(scan.origin, dtype=np.float64) - sh).tolist(),
+            "origin_known": True,
+            "theta_min": float(scan.theta[0]), "theta_max": float(scan.theta[1]),
+            "phi_min": float(scan.phi[0]), "phi_max": float(scan.phi[1]),
+            "tilt_roll_deg": float(scan.tilt_roll_deg), "tilt_pitch_deg": float(scan.tilt_pitch_deg),
+            "azimuth_offset_deg": float(scan.azimuth_offset_deg)}
+        for k in ("n_theta", "n_phi", "beam_exit_diameter", "beam_divergence"):
+            if getattr(scan, k) is not None:
+                body[k] = getattr(scan, k)
+        if scan.trajectory is not None:
+            body["trajectory"] = scan.trajectory._wire(sh)
+        res = self._t.post_stream(f"/api/cloud/session/{self.session_id}/backfill-misses", body)
+        self._info = None
+        if not isinstance(res, dict) or res.get("error"):
+            err = res.get("error") if isinstance(res, dict) else res
+            raise PhytographError(f"backfill failed: {err}", detail=res)
+        return res
+
     def normals_status(self) -> Dict[str, Any]:
         """Whether this cloud has normals (``has_normals``) and whether an edit
         since they were computed made them ``stale``, as the app's Compute

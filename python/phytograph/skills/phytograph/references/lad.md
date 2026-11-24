@@ -2,15 +2,33 @@
 
 Part of the `phytograph` skill. `help(pg.Backend.lad)` gives every parameter.
 
-- It needs the misses (beams that hit nothing), and the API cannot backfill them (the app can).
-  Import formats that keep them: E57, structured PLY, ASCII with an `is_miss` column, or
-  `from_numpy(columns={"is_miss": ...})`.
+- It needs the misses (beams that hit nothing). Formats that keep them: E57, structured PLY,
+  ASCII with an `is_miss` column, `from_numpy(columns={"is_miss": ...})`. A scan that dropped
+  them but kept timestamps or row/column indices: `cloud.backfill_misses(scan)` first, on the
+  uncropped scan.
 - First-echo-only data biases LAD high.
 - GPS time must be float64.
-- Scan geometry (`pg.Scan` origin, sample counts, sweep) must be the scanner's own.
+- Scan geometry (`pg.Scan` origin, sample counts, sweep) must be the scanner's own:
+  `pg.Scan.from_cloud(cloud)` reads it from an E57/PTX and follows registration.
+- A moving platform (drone, vehicle): `pg.Scan(..., trajectory=be.read_trajectory("x.sbet"))`.
+  The trajectory is world coordinates; move it with `traj.transformed(m)` when you move its
+  cloud.
+- Georeferenced input is shifted automatically on import (the default `world_shift="auto"`);
+  keep it. The inversion runs in float32, which resolves only ~0.5 m at a UTM northing, and
+  an unshifted UTM leaf cube fails outright.
 - Crop only outside the grid.
-- `lmax` is fixed at 0.1 m in the API; the app estimates it. Set it for the scene's point
-  spacing.
+- `lmax="auto"` is what the app does: triangulate (`be.leaf_triangulate`), take the backend's
+  estimate, invert on that mesh. READ `res.warnings`: when the estimate is many times the
+  point spacing it bridges leaves and biases LAD (an auto run on the test leaf cube reads 4.5
+  against a true 2.0, and says so). Then pass a number nearer the spacing
+  (`be.check_spacing(scans, grid, lmax=...)`). The API's own default is a fixed 0.1 m.
+- To reuse one triangulation: `mesh = be.leaf_triangulate(scans, grid)`, then
+  `be.lad(scans, grid, lmax=..., mesh=mesh)`; `mesh.leaf_angles()` gives its leaf angle
+  distribution and G(theta).
+- Outputs: `res.profile()` (per-height LAD and the LAI the app shows; occluded voxels are
+  excluded, not zero), `res.export(folder, format="csv"|"tif"|"vox"|"txt")`.
+- `pg.Grid.fit(clouds, n=...)` sizes a grid to the real returns; `be.snap_grid(grid, dtm)`
+  makes its columns follow the ground.
 - The leaf/wood split uses `wood_class` by default when the cloud has it. Pass
   `wood_split={"slug": None}` to turn it off, or name another column with `wood_values` and
   `leaf_values`.

@@ -55,13 +55,6 @@ PLANNED = {
     # Phase 2: multi-scan foundation
     "/api/cloud/session/{}/bake": "phase 2: Cloud.compact, once bake can compact without a PotreeConverter run",
     # Phase 3: LAD end to end
-    "/api/trajectory/parse": "phase 3: be.read_trajectory",
-    "/api/cloud/session/{}/backfill-misses": "phase 3: Cloud.backfill_misses",
-    "/api/triangulate/helios": "phase 3: be.leaf_triangulate",
-    "/api/triangulate/check-spacing": "phase 3: be.check_spacing",
-    "/api/lad/snap-grid": "phase 3: Grid.snap",
-    "/api/lad/export": "phase 3: LADResult.export",
-    "/api/qsm/adjust-leaf-angles": "phase 3: QSM.adjust_leaf_angles",
     # Phase 4: plot products
     "/api/cloud/session/{}/label_region": "phase 4: Cloud.label, merge_trees, split_tree",
     "/api/cloud/session/{}/segment_pick": "phase 4: Cloud.pick_segment",
@@ -142,3 +135,14 @@ def test_the_lists_are_current_and_disjoint():
     assert not done, f"wrapped now, so delete from PLANNED: {sorted(done)}"
     wrong = called & set(EXCLUDED)
     assert not wrong, f"called by the client but EXCLUDED: {sorted(wrong)}"
+
+
+def test_the_clients_unit_table_and_shift_threshold_are_the_backends():
+    """The client resolves open(world_shift="auto") itself from the preview's
+    suggestion, which is in the file's units, so it carries a copy of the
+    unit table and of the threshold past which the app shifts."""
+    import sys
+    sys.path.insert(0, str(CLIENT.parent))
+    from phytograph import backend as client
+    assert client.UNIT_TO_METERS == main._UNIT_TO_METERS
+    assert client.SHIFT_THRESHOLD_M == main._SHIFT_SUGGEST_THRESHOLD
