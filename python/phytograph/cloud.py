@@ -619,11 +619,24 @@ class Cloud:
                 warnings.warn(f"QSM failed for tree {r.get('tree_id')}: {r.get('error')}",
                               QSMFailedWarning, stacklevel=3)  # past checked_tool
                 continue
-            out[int(r["tree_id"])] = QSM(cylinders=list(r.get("cylinders") or []),
-                                         shoots=list(r.get("shoots") or []),
-                                         metrics=dict(r.get("metrics") or {}),
-                                         tree_id=int(r["tree_id"]), raw=r)
+            out[int(r["tree_id"])] = QSM._from(r, tree_id=int(r["tree_id"]))
         return out
+
+    def _sources(self, also: Optional[Iterable["Cloud"]],
+                 max_points: Optional[int] = None) -> Dict[str, Any]:
+        """``{"source": ...}`` for this cloud alone, or ``{"sources": [...]}``
+        with ``also`` fused in (read in world coordinates and concatenated)."""
+        if also is None:
+            return {"source": self._source(max_points)}
+        others = list(also)
+        for c in others:
+            if not isinstance(c, Cloud):
+                raise TypeError(f"also= takes Cloud objects, not {type(c).__name__}")
+            if c._be is not self._be:
+                raise ValueError("also= clouds must live in the same Backend")
+        if any(c.session_id == self.session_id for c in others):
+            raise ValueError("also= repeats this cloud")
+        return {"sources": [c._source(max_points) for c in [self, *others]]}
 
     def _source(self, max_points: Optional[int] = None) -> Dict[str, Any]:
         src: Dict[str, Any] = {"session_id": self.session_id}
@@ -636,7 +649,8 @@ class Cloud:
         return src
 
     @checked_tool()
-    def qsm(self, *, max_points: Optional[int] = 60_000, thin_seed: int = 0,
+    def qsm(self, *, also: Optional[Iterable["Cloud"]] = None,
+            max_points: Optional[int] = 60_000, thin_seed: int = 0,
             twig_radius_mm: float = 4.23,
             w_growthlength: float = 1.0, w_area: float = 0.0, w_colinear: float = 0.0,
             axis_termination: bool = True, fork_symmetry: float = 0.75) -> "QSM":
@@ -648,6 +662,12 @@ class Cloud:
 
         Parameters
         ----------
+        also : iterable of Cloud, optional
+            Other scans of the SAME tree, fused with this one into one QSM (the
+            app's "One QSM from all scans"). Register them first: the points are
+            concatenated in world coordinates as they stand. Each scan fills in
+            wood the others could not see, which improves one-sided radii. The
+            fused cloud is thinned once, after merging.
         max_points : int, optional
             Thin the input on the backend to at most this many points by a seeded
             uniform subsample: the one rule the app, the batch QSM and this client
@@ -676,15 +696,14 @@ class Cloud:
         if max_points is not None and int(max_points) < 1:
             raise ValueError("max_points must be a positive number of points")
         res = self._t.post_stream("/api/qsm/build", {
-            "source": self._source(),
+            **self._sources(also),
             "max_points": None if max_points is None else int(max_points),
             "thin_seed": int(thin_seed), "twig_radius_mm": twig_radius_mm,
             "w_growthlength": w_growthlength, "w_area": w_area, "w_colinear": w_colinear,
             "axis_termination": axis_termination, "fork_symmetry": fork_symmetry})
         if not res.get("success"):
             raise PhytographError(f"qsm failed: {res.get('error')}", detail=res)
-        return QSM(cylinders=list(res.get("cylinders") or []), shoots=list(res.get("shoots") or []),
-                   metrics=dict(res.get("metrics") or {}), raw=res)
+        return QSM._from(res)
 
     @checked_tool()
     def skeleton(self, *, max_points: Optional[int] = None, search_radius: float = 0.05,
@@ -755,7 +774,8 @@ class Cloud:
     }
 
     @checked_tool(method_arg="method", by_method=_MESH_BY_METHOD)
-    def triangulate(self, *, method: str = "ball_pivoting", max_points: Optional[int] = None,
+    def triangulate(self, *, method: str = "ball_pivoting",
+                    also: Optional[Iterable["Cloud"]] = None, max_points: Optional[int] = None,
                     radii: Optional[Sequence[float]] = None, depth: int = 8,
                     alpha: Optional[float] = None, estimate_normals: bool = True,
                     normal_radius: float = 0.1, normal_max_nn: int = 30) -> "Mesh":
@@ -765,10 +785,14 @@ class Cloud:
         ----------
         method : {"ball_pivoting", "poisson", "alpha_shape", "delaunay"}
             ``delaunay`` is 2.5-D (a height field, for terrain).
+        also : iterable of Cloud, optional
+            Other clouds meshed together with this one (the app's multi-scan
+            triangulation), concatenated in world coordinates. Register them
+            first.
         max_points : int, optional
             Thin the input on the backend to at most this many points by keeping
             every n-th row, as the app's point-limit setting does. ``None`` uses
-            every point.
+            every point. With ``also``, the cap applies to the merged cloud.
         radii : sequence of float, optional
             ``ball_pivoting``: ball radii (m); ``None`` = from the point spacing.
             Larger closes bigger holes but bridges gaps that should stay open.
@@ -782,7 +806,7 @@ class Cloud:
             neighbor cap.
         """
         from .results import Mesh
-        body = {"source": self._source(max_points), "method": method, **body_for(
+        body = {**self._sources(also, max_points), "method": method, **body_for(
             self._MESH_BY_METHOD, method, dict(
                 radii=None if radii is None else [float(r) for r in radii], depth=depth,
                 alpha=alpha, estimate_normals=estimate_normals, normal_radius=normal_radius,

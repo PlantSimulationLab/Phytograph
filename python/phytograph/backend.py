@@ -27,7 +27,7 @@ from ._version import EXPECTED_BACKEND_VERSION
 from .errors import BackendNotFound, BackendStartError, PhytographError, VersionMismatch
 
 if TYPE_CHECKING:  # pragma: no cover
-    from .results import DEM, Grid, LADResult, Scan
+    from .results import DEM, QSM, Grid, LADResult, Scan
 
 PathLike = Union[str, "os.PathLike[str]"]
 
@@ -654,6 +654,21 @@ class Backend:
                     f"({shifts[0].tolist()} and {sh.tolist()} on {s.cloud.name!r}). "
                     f"Open them with the same world_shift (or none) to invert them together.")
         return shifts[0]
+
+    def open_qsm(self, path: PathLike) -> "QSM":
+        """Read a QSM back from a cylinder CSV: the file the app's File → Export
+        QSM (CSV) and :meth:`QSM.to_treeqsm_csv` write, or one from another
+        SimpleForest/TreeQSM-family tool (rTwig, aRchi). Gives the same
+        cylinders and shoots that were exported; the metrics are not stored in
+        the file and are recomputed, identically. Coordinates are as the file
+        has them (world, meters)."""
+        from .results import QSM
+        p = Path(path).expanduser().resolve()
+        res = self._transport.post_json("/api/qsm/import", {"path": str(p)})
+        if not isinstance(res, dict) or not res.get("success"):
+            err = res.get("error") if isinstance(res, dict) else res
+            raise PhytographError(f"QSM import of {p} failed: {err}", detail=res)
+        return QSM._from(res)
 
     def cloud(self, session_id: str) -> "Cloud":
         """A handle on an existing session (e.g. one the app created)."""

@@ -48,12 +48,14 @@ TOOLS = [
     (pg.Cloud.denoise, main.SessionDenoiseRequest, {}, {}),
     (pg.Cloud.tree_inventory, main.TreeInventoryRequest, {}, {}),
     (pg.Cloud.tree_qsms, main.TreeQSMRequest, {}, {}),
-    (pg.Cloud.qsm, main.QSMBuildRequest, {}, dict(_INPUT)),
+    (pg.Cloud.qsm, main.QSMBuildRequest, {"also": "sources"},
+     {k: v for k, v in _INPUT.items() if k != "sources"}),
     (pg.Cloud.skeleton, main.SkeletonRequest, {"max_points": "source.max_points"}, {
         **_INPUT, "dominant_axis": "legacy, unused by the algorithm",
     }),
-    (pg.Cloud.triangulate, main.TriangulationRequest, {"max_points": "source.max_points"}, {
-        **_INPUT,
+    (pg.Cloud.triangulate, main.TriangulationRequest,
+     {"max_points": "source.max_points", "also": "sources"}, {
+        **{k: v for k, v in _INPUT.items() if k != "sources"},
         "crop_box": "frame-sensitive app feature (crop to the LAD grid); use Cloud.extract(box=)",
         "crop_box_rotation_deg": "goes with crop_box",
         "grid": "pins the mesh to a LAD grid for reuse: app only",

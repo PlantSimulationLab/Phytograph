@@ -280,6 +280,13 @@ class QSM:
     def __len__(self) -> int:
         return len(self.cylinders)
 
+    @classmethod
+    def _from(cls, res: Dict[str, Any], tree_id: Optional[int] = None) -> "QSM":
+        """From a QSMBuildResponse (a build, an import, or one batch record)."""
+        return cls(cylinders=list(res.get("cylinders") or []),
+                   shoots=list(res.get("shoots") or []),
+                   metrics=dict(res.get("metrics") or {}), tree_id=tree_id, raw=res)
+
     def to_csv(self, path: PathLike) -> Path:
         """One row per cylinder: every field of the cylinder dicts, flattened
         (``start_x`` …). For TreeQSM/SimpleForest/rTwig tools use

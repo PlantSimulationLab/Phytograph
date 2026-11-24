@@ -178,6 +178,8 @@ The [recipes](#recipes) use the app's choices.
 | `cloud.tree_inventory()` | An `Inventory`: `.trees` (one dict per tree: `dbh_m`, `height_m`, `stem_base`, lean, crown, …), `.stem_curve`, `.stand`. Write it with `.to_csv()`. |
 | `cloud.tree_qsms()` | `{tree_id: QSM}`, one QSM per segmented tree. |
 | `cloud.qsm()` | A `QSM` of the whole cloud as one tree: `.cylinders`, `.metrics` (height, trunk diameter, woody volume, …), `.to_csv()`. Thins the input to 60 000 points by a seeded uniform subsample, exactly as the app does (`max_points=None` for every point). |
+| `cloud.qsm(also=[other, ...])` | One QSM from several registered scans of the same tree, as **One QSM from all scans** does in the app. The scans are fused in world coordinates and thinned once. |
+| `be.open_qsm(path)` | Read a QSM CSV back (one exported by the app or by `QSM.to_treeqsm_csv`, or a SimpleForest/TreeQSM-family file from another tool). The metrics are recomputed. |
 | `cloud.skeleton()` | A `Skeleton`: `.points` `(N, 3)`, `.edges` `(M, 2)`. The app thins to `max_points=20000`. |
 | `cloud.triangulate(method="ball_pivoting"/"poisson"/"alpha_shape"/"delaunay")` | A `Mesh`: `.vertices`, `.faces`, `.area`, `.to_ply()`, `.to_obj()`. |
 | `cloud.fit_crown("ellipsoid"/"prism"/"cone"/"alpha")` | Crown envelopes with their volume and area. |
