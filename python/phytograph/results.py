@@ -99,7 +99,8 @@ class Material:
 class Mesh:
     """A triangle mesh: ``vertices`` (N,3) in world coordinates, ``faces``
     (M,3) vertex indices, optional per-vertex ``normals`` (N,3), ``uvs``
-    (N,2) and ``colors`` (N,3, 0-1).
+    (N,2, in the convention OBJ files use: v = 0 at the image's bottom) and
+    ``colors`` (N,3, 0-1, linear).
 
     A textured mesh (QSM leaves, a plant) also has ``materials``,
     ``face_materials`` ((M,) index into ``materials`` per face) and
@@ -150,13 +151,22 @@ class Mesh:
             index = {m.name: i for i, m in enumerate(mats)}
             face_mat = np.full(len(f), -1, dtype=np.int64)
             for g in groups:
-                face_mat[np.asarray(g["triangle_indices"], dtype=np.int64)] = index[g["material_name"]]
+                # First claim wins, as the app's exporter resolves overlapping groups.
+                tris = np.asarray(g["triangle_indices"], dtype=np.int64)
+                tris = tris[(tris >= 0) & (tris < len(f))]
+                tris = tris[face_mat[tris] < 0]
+                face_mat[tris] = index[g["material_name"]]
         tex = {name: base64.b64decode(data) for name, data in (res.get("textures") or {}).items()}
         meta = {k: val for k, val in res.items()
                 if k not in ("vertices", "indices", "normals", "uv_coordinates", "colors",
                              "textures", "materials", "material_groups")}
+        uvs = per_vertex("uv_coordinates", 2)
+        if uvs is not None:
+            # The backend hands UVs in three.js's flipped-V space (qsm/obj_loader.py);
+            # keep them in the convention OBJ files use, as the app writes them.
+            uvs[:, 1] = 1.0 - uvs[:, 1]
         return cls(vertices=v, faces=f, normals=per_vertex("normals", 3), raw=meta,
-                   uvs=per_vertex("uv_coordinates", 2), colors=per_vertex("colors", 3),
+                   uvs=uvs, colors=per_vertex("colors", 3),
                    materials=mats, face_materials=face_mat, textures=tex)
 
     @property
@@ -458,6 +468,81 @@ class QSM:
             body["builtin_texture_name"] = builtin_texture_name or "AlmondLeaf.png"
         res = self._post("/api/qsm/leaves", body, "adding leaves")
         return Mesh._from_textured_json(res)
+
+    def to_obj(self, path: PathLike, *, color_mode: str = "rank", color: str = "#8b6f47",
+               bark: Optional[Union[str, PathLike, bytes]] = None, tile_size: float = 0.25,
+               leaves: Optional["Mesh"] = None) -> Path:
+        """The tube mesh the app draws and exports (File → Export QSM → OBJ):
+        one continuous, seamless tube per shoot, named ``shoot_<id>_rank_<n>``,
+        with smooth normals, world coordinates in meters. Writes a bundle beside
+        ``path``: the ``.obj``, its ``.mtl``, and in texture mode the bark image.
+        File names come from ``path``'s stem made filesystem-safe (as the app
+        does); the ``.obj`` written is returned.
+
+        The mesh carries a radius per NODE (continuous through joints); for the
+        fitted cylinders themselves use :meth:`to_treeqsm_csv`.
+
+        Parameters
+        ----------
+        color_mode : {"rank", "shoot", "color", "texture"}
+            The viewer's Color by: one material per shoot rank, one per shoot,
+            one flat ``color``, or a ``bark`` image.
+        color : str
+            Hex color for ``color_mode="color"``.
+        bark : str, path or bytes, optional
+            ``color_mode="texture"``: a built-in name (:meth:`Backend.bark_textures`),
+            your own JPEG/PNG file, or its bytes. ``None`` = ``"AlmondBark.jpg"``,
+            the app's default.
+        tile_size : float
+            Real-world size (m) of one bark tile.
+        leaves : Mesh, optional
+            Leaves from :meth:`add_leaves`, appended as an ``o leaves`` object
+            with their own cutout materials, as the app exports a leafy QSM.
+        """
+        from . import _qsm_mesh
+        modes = ("rank", "shoot", "color", "texture")
+        if color_mode not in modes:
+            raise ValueError(f"color_mode must be one of {modes}, not {color_mode!r}")
+        p = Path(path).expanduser()
+        bark_bytes = self._bark_bytes(bark) if color_mode == "texture" else None
+        files = _qsm_mesh.obj_bundle(self.cylinders, self.shoots, base_name=p.stem,
+                                     color_mode=color_mode, solid_color=color,
+                                     bark=bark_bytes, tile_size=tile_size, leaves=leaves)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        for name, content in files:
+            target = p.parent / name
+            if isinstance(content, bytes):
+                target.write_bytes(content)
+            else:
+                target.write_text(content, encoding="utf-8", newline="\n")
+        return p.parent / files[0][0]
+
+    def _bark_bytes(self, bark: Optional[Union[str, PathLike, bytes]]) -> bytes:
+        if isinstance(bark, (bytes, bytearray)):
+            return bytes(bark)
+        if bark is not None and Path(bark).expanduser().is_file():
+            return Path(bark).expanduser().read_bytes()
+        name = str(bark) if bark is not None else "AlmondBark.jpg"
+        if self._backend is None:
+            raise RuntimeError("a built-in bark needs the backend this QSM came from; "
+                               "pass bark= as a file path or bytes instead")
+        res = self._backend.transport.post_json("/api/qsm/bark-texture", {"builtin_name": name})
+        if not isinstance(res, dict) or not res.get("success"):
+            from .errors import PhytographError
+            err = res.get("error") if isinstance(res, dict) else res
+            raise PhytographError(f"bark texture {name!r}: {err}", detail=res)
+        return base64.b64decode(res["data_base64"])
+
+    def to_ply(self, path: PathLike) -> Path:
+        """The same tube mesh as :meth:`to_obj`, as ASCII PLY with vertex
+        normals; each face carries ``branch_order`` (its shoot's rank) and
+        ``radius`` (m, at the ring it starts on), for coloring by order in
+        CloudCompare or Blender. Leaves are not included."""
+        from . import _qsm_mesh
+        p = Path(path).expanduser()
+        p.write_text(_qsm_mesh.ply_text(self.cylinders, self.shoots), encoding="utf-8",
+                     newline="\n")
+        return p
 
     def to_csv(self, path: PathLike) -> Path:
         """One row per cylinder: every field of the cylinder dicts, flattened

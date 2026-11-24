@@ -120,3 +120,32 @@ def test_add_leaves_rejects_a_misspelled_keyword(backend):
         q = tree.qsm(max_points=None)
     with pytest.raises(TypeError, match="leaf_spacing"):
         q.add_leaves(leaf_spaceing=0.1)
+
+
+def test_a_leafy_textured_qsm_exports_as_the_app_bundles_it(backend, tmp_path):
+    """File → Export QSM → OBJ in Texture mode with leaves: the tube mesh, the
+    built-in bark the app defaults to, and the leaves with their own cutout
+    material, all referenced from one .mtl."""
+    with backend.open(TREE) as tree:
+        q = tree.qsm(max_points=None)
+    leaves = q.add_leaves(leaf_size_m=0.06)
+    obj = q.to_obj(tmp_path / "tree.obj", color_mode="texture", leaves=leaves)
+    names = sorted(p.name for p in tmp_path.iterdir())
+    assert names[:3] == ["tree.mtl", "tree.obj", "tree_bark.jpg"]
+    leaf_images = [n for n in names if n.endswith(".png")]
+    assert len(leaf_images) == 1 and leaf_images[0].startswith("tree_")
+    text = obj.read_text()
+    shoots = [ln for ln in text.splitlines() if ln.startswith("o shoot_")]
+    assert len(shoots) == len({c["shoot_id"] for c in q.cylinders})
+    assert text.count("\no leaves\n") == 1
+    mtl = (tmp_path / "tree.mtl").read_text()
+    assert "map_Kd tree_bark.jpg" in mtl and f"map_d {leaf_images[0]}" in mtl
+    assert (tmp_path / "tree_bark.jpg").read_bytes()[:3] == b"\xff\xd8\xff"
+    # Every vertex the tube mesh writes sits within a radius of its cylinders.
+    v = np.array([[float(t) for t in ln.split()[1:]] for ln in text.splitlines()
+                  if ln.startswith("v ")])
+    ends = np.array([c[k] for c in q.cylinders for k in ("start", "end")])
+    lo, hi = ends.min(0) - 0.1, ends.max(0) + 0.1
+    assert ((v >= lo) & (v <= hi)).all()
+    ply = q.to_ply(tmp_path / "tree.ply")
+    assert "property uchar branch_order" in ply.read_text()

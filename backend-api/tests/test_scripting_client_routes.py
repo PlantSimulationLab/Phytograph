@@ -52,7 +52,6 @@ EXCLUDED = {
 # Wanted, not yet wrapped. Phases refer to PYTHON_API_PLAN.md.
 PLANNED = {
     # Phase 1: QSM end to end
-    "/api/qsm/bark-texture": "phase 1: bark image for QSM.to_obj",
     # Phase 2: multi-scan foundation
     "/api/cloud/session/merge": "phase 2: be.merge",
     "/api/multi/register": "phase 2: be.register_scans",
