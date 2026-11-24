@@ -284,8 +284,11 @@ class Cloud:
             method: str = "tin", fill_voids: bool = False, add_height_column: bool = False,
             ground_percentile: Optional[float] = None,
             bbox: Optional[Sequence[float]] = None) -> "DEM":
-        """A terrain (``surface="dtm"``) or surface (``"dsm"``) model, using
-        ``ground_class`` when present (ground is segmented first otherwise).
+        """A terrain (``surface="dtm"``), surface (``"dsm"``) or canopy height
+        (``"chm"``, height above the terrain) model, using ``ground_class`` when
+        present (ground is segmented first otherwise). A CHM is built by the
+        backend as the app builds it; it is not the difference of a DSM and a
+        DTM grid.
         ``add_height_column=True`` also writes ``height_above_ground``.
         ``bbox`` ([minx, miny, maxx, maxy], world coordinates) sets the grid;
         points outside it are ignored."""
@@ -618,22 +621,32 @@ class Cloud:
                                          tree_id=int(r["tree_id"]), raw=r)
         return out
 
-    def _source(self) -> Dict[str, Any]:
-        return {"session_id": self.session_id}
+    def _source(self, max_points: Optional[int] = None) -> Dict[str, Any]:
+        src: Dict[str, Any] = {"session_id": self.session_id}
+        if max_points is not None:
+            if int(max_points) < 1:
+                raise ValueError("max_points must be a positive number of points")
+            # A row stride on the backend (`PointSource.max_points`), exactly
+            # how the app thins a QSM, skeleton or triangulation input.
+            src["max_points"] = int(max_points)
+        return src
 
     @checked_tool()
-    def qsm(self, *, twig_radius_mm: float = 4.23, w_growthlength: float = 1.0,
-            w_area: float = 0.0, w_colinear: float = 0.0, axis_termination: bool = True,
-            fork_symmetry: float = 0.75) -> "QSM":
+    def qsm(self, *, max_points: Optional[int] = None, twig_radius_mm: float = 4.23,
+            w_growthlength: float = 1.0, w_area: float = 0.0, w_colinear: float = 0.0,
+            axis_termination: bool = True, fork_symmetry: float = 0.75) -> "QSM":
         """A QSM of this whole cloud as ONE tree (cylinders + metrics).
 
-        Not thinned: the backend refuses above 3 000 000 points, and the app
-        thins to ~60 000 first (``recipes.tree_qsm`` does all of this). Separate
-        wood first; leaves are fitted as spurious branches.
+        Separate wood first; leaves are fitted as spurious branches.
         ``metrics["trunk_diameter_mm"]`` is in mm, cylinder ``radius`` in m.
+        ``recipes.tree_qsm`` does the whole sequence (ground off, wood, thin).
 
         Parameters
         ----------
+        max_points : int, optional
+            Thin the input on the backend to at most this many points by keeping
+            every n-th row, as the app does: it passes 60 000. ``None`` uses every
+            point, and the backend refuses above 3 000 000.
         twig_radius_mm : float
             Measured twig radius (mm) the radius taper is anchored to at the
             tips. 4.23 is rTwig's published example; set the species' own.
@@ -651,7 +664,7 @@ class Cloud:
         """
         from .results import QSM
         res = self._t.post_stream("/api/qsm/build", {
-            "source": self._source(), "twig_radius_mm": twig_radius_mm,
+            "source": self._source(max_points), "twig_radius_mm": twig_radius_mm,
             "w_growthlength": w_growthlength, "w_area": w_area, "w_colinear": w_colinear,
             "axis_termination": axis_termination, "fork_symmetry": fork_symmetry})
         if not res.get("success"):
@@ -660,7 +673,8 @@ class Cloud:
                    metrics=dict(res.get("metrics") or {}), raw=res)
 
     @checked_tool()
-    def skeleton(self, *, search_radius: float = 0.05, threshold_filter: int = 30,
+    def skeleton(self, *, max_points: Optional[int] = None, search_radius: float = 0.05,
+                 threshold_filter: int = 30,
                  max_neighbors: int = 20, root_threshold: float = 0.02,
                  quantization_levels: int = 60, use_nonlinear_quantization: bool = True,
                  use_proportion_filter: bool = True, proportion_threshold: float = 0.1,
@@ -673,6 +687,10 @@ class Cloud:
 
         Parameters
         ----------
+        max_points : int, optional
+            Thin the input on the backend to at most this many points by keeping
+            every n-th row, as the app does: it passes 20 000. ``None`` uses every
+            point.
         search_radius : float
             Neighbor radius (m) of the graph. 0 = automatic from the point
             spacing (the app's default). Raise it when branches are missing.
@@ -695,7 +713,7 @@ class Cloud:
             Laplacian smoothing passes of the result.
         """
         from .results import Skeleton
-        res = self._t.post_json("/api/skeleton/extract", {"source": self._source(), **dict(
+        res = self._t.post_json("/api/skeleton/extract", {"source": self._source(max_points), **dict(
             search_radius=search_radius, threshold_filter=threshold_filter,
             max_neighbors=max_neighbors, root_threshold=root_threshold,
             quantization_levels=quantization_levels,
@@ -723,7 +741,7 @@ class Cloud:
     }
 
     @checked_tool(method_arg="method", by_method=_MESH_BY_METHOD)
-    def triangulate(self, *, method: str = "ball_pivoting",
+    def triangulate(self, *, method: str = "ball_pivoting", max_points: Optional[int] = None,
                     radii: Optional[Sequence[float]] = None, depth: int = 8,
                     alpha: Optional[float] = None, estimate_normals: bool = True,
                     normal_radius: float = 0.1, normal_max_nn: int = 30) -> "Mesh":
@@ -733,6 +751,10 @@ class Cloud:
         ----------
         method : {"ball_pivoting", "poisson", "alpha_shape", "delaunay"}
             ``delaunay`` is 2.5-D (a height field, for terrain).
+        max_points : int, optional
+            Thin the input on the backend to at most this many points by keeping
+            every n-th row, as the app's point-limit setting does. ``None`` uses
+            every point.
         radii : sequence of float, optional
             ``ball_pivoting``: ball radii (m); ``None`` = from the point spacing.
             Larger closes bigger holes but bridges gaps that should stay open.
@@ -746,7 +768,7 @@ class Cloud:
             neighbor cap.
         """
         from .results import Mesh
-        body = {"source": self._source(), "method": method, **body_for(
+        body = {"source": self._source(max_points), "method": method, **body_for(
             self._MESH_BY_METHOD, method, dict(
                 radii=None if radii is None else [float(r) for r in radii], depth=depth,
                 alpha=alpha, estimate_normals=estimate_normals, normal_radius=normal_radius,
@@ -927,6 +949,28 @@ class Cloud:
         if isinstance(res, dict) and res.get("success") is False:
             raise PhytographError(f"export failed: {res.get('error')}", detail=res)
         return res  # type: ignore[return-value]
+
+    def to_npz(self, path: PathLike) -> Path:
+        """Write the live points as an ``.npz`` a harness reads with numpy
+        alone, never parsing a point-cloud format:
+
+        * ``xyz``: (N, 3) float64 world coordinates, meters;
+        * ``colors`` (N, 3, 0-1) and ``intensity`` (N, 0-1) when present;
+        * one (N,) array per scalar column, under the name :attr:`columns`
+          lists (``ground_class``, ``tree_instance``, a file's own
+          ``Scalar_field_3`` ...), in the type :meth:`to_numpy` gives (an
+          ASCII file's extra columns are float32, labels included).
+
+        Row i of every array is the same point. Sky/miss points are left out,
+        as from every tool. The same points always give the same bytes."""
+        from .results import write_npz
+        arrays = self.to_numpy()
+        pts = arrays.pop("positions")
+        if "xyz" in arrays:
+            raise ValueError("this cloud has a column named 'xyz', which the .npz "
+                             "reserves for the coordinates")
+        return write_npz(path, {"xyz": np.asarray(pts, dtype=np.float64),
+                                **{k: arrays[k] for k in sorted(arrays)}})
 
     # -- lifetime ----------------------------------------------------------
     def close(self) -> None:

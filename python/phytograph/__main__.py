@@ -5,8 +5,9 @@
     python -m phytograph download --dest DIR   # install under DIR (use with PHYTOGRAPH_BACKEND_CACHE=DIR)
     python -m phytograph where                 # which backend `Backend()` would launch
     python -m phytograph identity [--json]     # that backend's exact build, without starting it
-    python -m phytograph run RECIPE --in F --out D --work W [--param k=v ...]
+    python -m phytograph run RECIPE --in F --out D --work W [--steps S.json] [--param k=v ...]
                                                # one recipe, in-process: no server, no network
+                                               # (`run --help`: recipes, step ops, outputs)
     python -m phytograph agent-files [DIR]     # AGENTS.md + CLAUDE.md for coding agents
     python -m phytograph skills install        # copy the agent skill into .claude/skills
 """

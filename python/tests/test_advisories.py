@@ -130,3 +130,53 @@ def test_deprecations_are_shown_but_not_recorded():
         _, rec = recipe()
     assert rec.advisories == []
     assert [w.category for w in shown] == [DeprecationWarning]
+
+
+class StarletteDeprecationWarning(UserWarning):
+    """Shaped like the one some starlette releases raise: a deprecation that
+    does not derive from DeprecationWarning."""
+
+
+def test_a_deprecation_by_name_is_not_recorded_either():
+    @recipes._records_warnings
+    def recipe():
+        warnings.warn("You should not use the 'timeout' argument", StarletteDeprecationWarning)
+        warnings.warn("a real result warning", UserWarning)
+        return None, _record()
+
+    with warnings.catch_warnings(record=True):
+        warnings.simplefilter("always")
+        _, rec = recipe()
+    assert [a["code"] for a in rec.advisories] == ["python.warning"]
+    assert "real result" in rec.advisories[0]["message"]
+
+
+def test_an_injected_client_is_never_handed_a_per_request_timeout():
+    """starlette's TestClient warns on every request given `timeout`, and the
+    one-shot mode sends every request through one."""
+    import httpx
+
+    seen = []
+
+    def handler(request):
+        seen.append(request.extensions.get("timeout"))
+        return httpx.Response(200, json={"ok": True})
+
+    client = httpx.Client(base_url="http://in-process", transport=httpx.MockTransport(handler),
+                          timeout=httpx.Timeout(7.0))
+    sent = []
+
+    class Spy:
+        def __getattr__(self, name):
+            fn = getattr(client, name)
+
+            def call(*a, **kw):
+                sent.append((name, kw.get("timeout", "absent")))
+                return fn(*a, **kw)
+            return call
+
+    t = Transport("http://in-process", None, client=Spy())
+    t.post_json("/api/x", {})
+    t.post_bytes("/api/y", b"")
+    assert sent == [("post", "absent"), ("post", "absent")]
+    assert all(s["read"] == 7.0 for s in seen)

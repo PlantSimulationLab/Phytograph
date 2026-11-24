@@ -259,6 +259,57 @@ def test_lad_recovers_the_leaf_cube(backend):
             assert res.lad[ix, iy, iz] == pytest.approx(cell["lad"])
 
 
+def test_lad_gives_the_same_answer_under_a_world_shift(backend):
+    """The inversion runs on the session's STORED positions, so the client must
+    move the world origin, grid and DEM into that frame and the cell centers
+    back out. It sent them unchanged once, and any shifted cloud then failed
+    ("No triangles generated") or put its beams in the wrong voxels."""
+    path = E2E_FIXTURES / "lad-leafcube" / "leafcube.xyz"
+    origin, grid = [-5, 0, 0.5], pg.Grid(center=[0, 0, 0.5], size=[1, 1, 1], n=[2, 2, 2])
+
+    def run(shift):
+        with backend.open(path, ascii_format="x y z is_miss", origin=origin,
+                          world_shift=shift) as c:
+            scan = pg.Scan(c, origin=origin, n_theta=2600, n_phi=5200)
+            return backend.lad([scan], grid, lmax=0.04, max_aspect_ratio=10, min_voxel_hits=1)
+
+    plain, shifted = run(None), run([3.0, -2.0, 1.0])
+    # Coordinates are quantized in a different frame, so agreement is to rounding.
+    np.testing.assert_allclose(shifted.lad, plain.lad, rtol=1e-3)
+    assert shifted.total_leaf_area == pytest.approx(plain.total_leaf_area, rel=1e-3)
+    centers = lambda r: np.sort(np.array([c["center"] for c in r.cells]), axis=0)  # noqa: E731
+    np.testing.assert_allclose(centers(shifted), centers(plain), atol=1e-9)
+    np.testing.assert_allclose(shifted.raw["grid_center"], [0, 0, 0.5], atol=1e-9)
+
+
+def test_lad_refuses_scans_stored_under_different_shifts(backend):
+    path = E2E_FIXTURES / "lad-leafcube" / "leafcube.xyz"
+    with backend.open(path, ascii_format="x y z is_miss", world_shift=[1, 0, 0]) as a, \
+            backend.open(path, ascii_format="x y z is_miss", world_shift=[2, 0, 0]) as b:
+        scans = [pg.Scan(a, origin=[-5, 0, 0.5]), pg.Scan(b, origin=[-5, 0, 0.5])]
+        with pytest.raises(ValueError, match="different world_shift"):
+            backend.lad(scans, pg.Grid(center=[0, 0, 0.5], size=[1, 1, 1]))
+
+
+def test_open_converts_the_unit_a_las_declares_as_the_app_does(backend):
+    """feet-mast.las declares US survey feet in its CRS. The app's import reads
+    that and converts to meters; the package read every file as meters."""
+    path = E2E_FIXTURES / "feet-mast.las"
+    with backend.open(path) as auto, backend.open(path, source_units="m") as raw:
+        extent = lambda c: np.ptp(c.positions, axis=0)  # noqa: E731
+        np.testing.assert_allclose(extent(auto), extent(raw) * 1200 / 3937, rtol=1e-6)
+
+
+def test_max_points_thins_on_the_backend_like_the_app(backend, forest_plot):
+    """The app thins a QSM input with a row stride (`source.max_points`)."""
+    with backend.open(forest_plot) as c:
+        n = len(c)
+        cap = n // 3
+        q = c.qsm(max_points=cap)
+        stride = -(-n // cap)
+        assert q.raw["points_used"] <= len(range(0, n, stride)) <= cap
+
+
 def test_cost_gate_confirms_by_default_and_can_refuse(forest_plot):
     """With the cost guideline at 0 s every gated run warns. A script confirms
     by default; confirm_costly=False surfaces the backend's estimate instead."""

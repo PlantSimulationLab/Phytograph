@@ -43,8 +43,7 @@ def checked_tool(*, method_arg: Optional[str] = None,
                         raise AssertionError(f"{name}: by_method names unknown keyword {k!r}")
                     owners[k] = owners.get(k, ()) + (m,)
 
-        @functools.wraps(fn)
-        def wrapper(*args: Any, **kwargs: Any) -> Any:
+        def check(args: Tuple[Any, ...], kwargs: Dict[str, Any]) -> None:
             unknown = [k for k in kwargs if k not in keywords]
             if unknown:
                 hints = []
@@ -71,9 +70,16 @@ def checked_tool(*, method_arg: Optional[str] = None,
                     raise ValueError(f"{name}({method_arg}={method!r}) does not use: "
                                      + "; ".join(parts) + ". Remove it or change "
                                      f"{method_arg}; it would be ignored.")
+
+        @functools.wraps(fn)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            check(args, kwargs)
             return fn(*args, **kwargs)
 
         wrapper.__signature__ = sig  # type: ignore[attr-defined]
+        # The same checks without the call, for callers that validate a whole
+        # plan before running any of it (the one-shot `--steps` file).
+        wrapper._tool_check = check  # type: ignore[attr-defined]
         wrapper._tool_by_method = dict(by_method or {})  # type: ignore[attr-defined]
         wrapper._tool_method_arg = method_arg  # type: ignore[attr-defined]
         return wrapper  # type: ignore[return-value]

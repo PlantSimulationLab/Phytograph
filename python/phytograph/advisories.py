@@ -27,8 +27,23 @@ ADVISORIES: Dict[str, str] = {
     "inventory.no_stem":
         "Some trees have no stem fitted: merged with a neighbour or occluded.",
     "qsm.inferred_radius":
-        "Most cylinder radii come from the taper model, not from the points "
-        "(surface coverage below the threshold).",
+        "Most of the wood's volume has radii from the taper model, not from the "
+        "points (the message gives the share by volume, by cylinder and per rank; "
+        "from a backend that does not say which radii it measured: most cylinders "
+        "under the surface-coverage threshold).",
+    "qsm.basal_stems_joined":
+        "The tree divides at its base (stems separating within the first level set "
+        "above its lowest points), each stem with a ring of points of its own; the "
+        "extra stems are order-1 shoots off a short trunk, which is the QSM's one "
+        "root. Ground or a neighbor left in the cloud looks the same.",
+    "qsm.codominant_fork":
+        "The trunk meets near-equal stems (no stem clearly thicker or longer) and "
+        "either ends there or continues along the stem that carries its axis "
+        "farthest; the message says where (height above the base and x, y, z).",
+    "qsm.fragments_dropped":
+        "Pieces of the cloud at least 0.10 m across could not be connected to the "
+        "tree's base and are not in the QSM (the message gives how many, their "
+        "points and the largest's size).",
     "qsm.tree_failed":
         "The QSM failed for one tree; that tree is missing from the result.",
     "registration.zero_rmse":

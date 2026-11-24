@@ -13722,10 +13722,10 @@ export default function PointCloudViewer({
   );
 
   // Whether a mesh is a valid synthetic-scan TARGET: plant models and
-  // imported-from-file meshes — but NOT triangulation results, the voxel grid,
-  // or generated primitive shapes (those are derived geometry, not real scenes
-  // a user would scan). isTriangulatedMesh already excludes plants and matches
-  // triangulation/helios meshes; we additionally drop voxel grids and shapes.
+  // imported-from-file meshes and generated primitive shapes — but NOT
+  // triangulation results or the voxel grid (derived geometry, not a scene a
+  // user would scan). isTriangulatedMesh already excludes plants and matches
+  // triangulation/helios meshes; we additionally drop voxel grids.
   const isScannableMesh = useCallback((mesh: MeshEntry): boolean => {
     if (mesh.gridSubdivisions) return false;            // voxel grid overlay (incl. shape-voxel)
     if (isTriangulatedMesh(mesh)) return false;         // triangulation / helios

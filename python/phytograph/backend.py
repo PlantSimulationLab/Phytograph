@@ -408,13 +408,37 @@ class Backend:
             body["origin"] = list(map(float, origin))
         return body
 
+    def _resolve_units(self, path: PathLike, source_units: Optional[str],
+                       options: Mapping[str, Any]) -> Optional[str]:
+        """``"auto"`` -> the unit the file declares, as the app's import does:
+        a LAS/LAZ CRS's linear unit, or meters for formats whose spec fixes
+        them (E57). ``None`` (read as meters) when the format cannot say."""
+        if source_units != "auto":
+            return source_units
+        p = Path(path).expanduser().resolve()
+        try:
+            res = self._transport.post_json("/api/pointcloud/preview", {
+                "file_path": str(p), "ascii_format": options.get("ascii_format"), "max_rows": 1})
+        except PhytographError:
+            # The import below reports an unreadable file properly; units are
+            # only ever declared by formats the preview reads.
+            return None
+        units = res.get("detected_units") if isinstance(res, dict) else None
+        return units or None
+
     def open_scans(self, path: PathLike, *, world_shift: Optional[Sequence[float]] = None,
-                   source_units: Optional[str] = None, origin: Optional[Sequence[float]] = None,
+                   source_units: Optional[str] = "auto", origin: Optional[Sequence[float]] = None,
                    **options: Any) -> List["Cloud"]:
         """Import a file as ONE CLOUD PER SCAN POSITION, as the app does. An E57
         with several scans or a PTX with several blocks gives several clouds,
-        each with its own scanner pose; any other file gives a list of one."""
+        each with its own scanner pose; any other file gives a list of one.
+
+        ``source_units``: ``"auto"`` (default) uses the unit the file declares
+        (a LAS/LAZ coordinate system in feet is converted to meters, as in the
+        app); a file that declares none is read as meters. Pass ``"mm"``,
+        ``"ft"``, ``"m"``, ... to override, e.g. for a millimeter PLY or XYZ."""
         from .cloud import Cloud
+        source_units = self._resolve_units(path, source_units, options)
         body = self._create_body(path, world_shift, source_units, origin, options)
         res = self._transport.post_stream("/api/cloud/session/create-multi", body)
         if not isinstance(res, dict) or res.get("error") or "scans" not in res:
@@ -436,7 +460,7 @@ class Backend:
         return clouds
 
     def open(self, path: PathLike, *, world_shift: Optional[Sequence[float]] = None,
-             source_units: Optional[str] = None, scan_index: Optional[int] = None,
+             source_units: Optional[str] = "auto", scan_index: Optional[int] = None,
              origin: Optional[Sequence[float]] = None, **options: Any) -> "Cloud":
         """Import a point cloud file (LAS/LAZ/E57/PLY/PCD/PTX/XYZ/…) into a cloud
         session and return its :class:`Cloud`. The file is read once; every later
@@ -445,8 +469,12 @@ class Backend:
         A file holding several scan positions (multi-scan E57, multi-block PTX)
         is not merged: pass ``scan_index=i`` for one of them, or use
         :meth:`open_scans` for all. Extra keyword options are passed through to
-        ``CloudSessionCreateRequest`` (e.g. ``ascii_format``, ``drop_slugs``)."""
+        ``CloudSessionCreateRequest`` (e.g. ``ascii_format``, ``drop_slugs``).
+
+        ``source_units`` is as in :meth:`open_scans`: ``"auto"`` uses the unit
+        the file declares, else meters."""
         from .cloud import Cloud
+        source_units = self._resolve_units(path, source_units, options)
         body = self._create_body(path, world_shift, source_units, origin, options)
         if scan_index is None:
             clouds = self.open_scans(path, world_shift=world_shift, source_units=source_units,
@@ -522,6 +550,10 @@ class Backend:
         """Leaf area density by Beer's-law inversion over a voxel ``grid``,
         from one or more :class:`~phytograph.results.Scan` positions.
 
+        ``Scan.origin``, ``grid`` and ``dem`` are world coordinates, as
+        everywhere in this API, and so are the cell centers returned. Every scan
+        must have been imported with the same ``world_shift`` (or none).
+
         Unlike every other tool this one NEEDS the sky/miss points (they are the
         transmitted beams), so import scans with their misses; the API cannot
         backfill them. First-echo-only data biases LAD high. Never invert a
@@ -537,7 +569,8 @@ class Backend:
         max_aspect_ratio : float
             Thinnest triangle kept. Higher keeps more slivers.
         min_voxel_hits : int, optional
-            Hits a voxel needs to be solved; ``None`` = the engine's default.
+            Hits a voxel needs to be solved; ``None`` = 5, the app's default (the
+            result then carries a warning saying so).
         element_width : float
             Vegetation element width (m) for the sampling uncertainty:
             ~0.05 broadleaf, ~0.002 conifer; <= 0 drops that term.
@@ -576,7 +609,10 @@ class Backend:
             raise ValueError("lad(terrain_follow=True) needs dem=cloud.dem(surface='dtm')")
         if dem is not None and not terrain_follow:
             raise ValueError("lad(dem=...) is used only with terrain_follow=True")
-        body: Dict[str, Any] = {"scans": [s._entry() for s in scans], "grid": grid._body()}
+        import numpy as np
+        shift = self._lad_frame(scans)
+        body: Dict[str, Any] = {"scans": [s._entry(shift) for s in scans],
+                                "grid": grid._body(shift)}
         body.update({k: v for k, v in dict(
             lmax=lmax, max_aspect_ratio=max_aspect_ratio, min_voxel_hits=min_voxel_hits,
             element_width=element_width, gtheta=gtheta, gtheta_override=gtheta_override,
@@ -586,18 +622,38 @@ class Backend:
             terrain_follow=terrain_follow, safety_fraction=safety_fraction).items()
             if v is not None})
         if dem is not None:
-            import numpy as np
             nodata = -9999.0   # JSON carries no NaN; DemRaster's void sentinel
-            z = np.asarray(dem.z, dtype=np.float64)
+            # A DEM result is in world coordinates; the terrain follow compares it
+            # with the scans' stored positions.
+            z = np.asarray(dem.z, dtype=np.float64) - shift[2]
+            origin = np.asarray(dem.origin[:2], dtype=np.float64) - shift[:2]
             body["dem"] = {"grid_z": np.where(np.isfinite(z), z, nodata).ravel().tolist(),
                            "nx": int(z.shape[1]), "ny": int(z.shape[0]),
                            "cell": float(dem.cell_size),
-                           "origin": [float(v) for v in dem.origin[:2]], "nodata": nodata}
+                           "origin": [float(v) for v in origin], "nodata": nodata}
         res = self._transport.post_stream("/api/lad/compute", body)
         if not isinstance(res, dict) or not res.get("success"):
             err = res.get("error") if isinstance(res, dict) else res
             raise PhytographError(f"LAD failed: {err}", detail=res)
-        return LADResult._from(res)
+        return LADResult._from(res, shift)
+
+    @staticmethod
+    def _lad_frame(scans: Sequence[Scan]) -> "np.ndarray":
+        """The one ``world_shift`` every scan shares. The backend inverts each
+        scan's STORED positions (world_shift subtracted) against one origin
+        frame and one grid, so scans stored under different shifts would put
+        their beams in different places."""
+        import numpy as np
+        if not scans:
+            raise ValueError("lad() needs at least one Scan")
+        shifts = [np.asarray(s.cloud.world_shift, dtype=np.float64) for s in scans]
+        for s, sh in zip(scans[1:], shifts[1:]):
+            if not np.array_equal(sh, shifts[0]):
+                raise ValueError(
+                    f"lad(): the scans were imported with different world_shift values "
+                    f"({shifts[0].tolist()} and {sh.tolist()} on {s.cloud.name!r}). "
+                    f"Open them with the same world_shift (or none) to invert them together.")
+        return shifts[0]
 
     def cloud(self, session_id: str) -> "Cloud":
         """A handle on an existing session (e.g. one the app created)."""

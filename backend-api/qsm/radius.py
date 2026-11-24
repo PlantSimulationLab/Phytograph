@@ -7,7 +7,8 @@ planar so least-squares prefers too-large OR, after the SurfCov gate, the fit is
 distrusted and something else must fill in. Stage E turns the per-cylinder fits
 into a coherent, botanically-sensible radius field.
 
-The model has three principled ingredients (no GPL, no ML, deterministic):
+The model has five ingredients, applied in the order listed in `correct_radii`
+(no GPL, no ML, deterministic):
 
   1. PER-SHOOT MONOTONE TAPER vs DISTANCE-FROM-BASE. A shoot is one continuous
      axis; its radius should shrink monotonically from base to tip. For each shoot
@@ -23,8 +24,9 @@ The model has three principled ingredients (no GPL, no ML, deterministic):
 
   2. PIPE-MODEL (da Vinci) LOWER BOUND -- the occlusion backbone. A parent must be
      at least as fat as the wood it carries: r_parent >= (sum_children r_child^k)^(1/k)
-     with k ~ 2.3 (area-ish, da Vinci/Leonardo's rule; k=2 is exact area
-     conservation, slightly higher matches measured trees). Propagated tip->base,
+     with k = 2.5 by default (`pipe_exponent`; da Vinci/Leonardo's rule has k=2
+     for exact area conservation, and a slightly higher k suppresses the long
+     tail of small branches -- see the option's comment). Propagated tip->base,
      this makes the trunk thick BY CONSTRUCTION from the branches it supports, even
      when the trunk's own points are sparse/one-sided. This is what stops a heavily
      occluded trunk (typical of real single-side scans) from collapsing to the
@@ -34,6 +36,15 @@ The model has three principled ingredients (no GPL, no ML, deterministic):
   3. TWIG ANCHOR (tip boundary condition). Leaf cylinders are floored at a
      measured / per-species twig radius so tips don't taper to zero; this is a
      boundary condition on the taper, not a force applied along the whole branch.
+
+  4. BRANCH OCCLUSION SHRINK. A poorly-covered BRANCH (rank>=1) cylinder is shrunk
+     toward the taper by up to `branch_shrink_max` * (1 - trust) (default 0.45),
+     undoing the one-sided-arc over-estimate of branch radius. Trunks are exempt.
+     Applied right after the taper, before the pipe-model.
+
+  5. CROSS-FORK CAP. Last, a child-shoot base is capped at `cross_fork_ratio` x its
+     parent's radius (default 1.0) and the cap is flowed down the child shoot. It
+     only ever LOWERS a child, so a thin parent fit cannot cascade.
 
 Topology / shoot / rank / axes are never modified -- only radius. Deterministic:
 PAVA is exact; all traversals are post-order / id-ordered; no RNG.
@@ -103,6 +114,23 @@ class RadiusCorrectionOptions:
     # fit noise so we don't shave physically-plausible bases.
     cross_fork_cap: bool = True
     cross_fork_ratio: float = 1.0
+    # TAPER EXPONENT b of the model unmeasured cylinders take between and beyond
+    # the measured ones: r = r_twig + s * GL^b (GL = GrowthLength). 0.5 is
+    # area-preserving branching (da Vinci's rule: cross-sectional area
+    # proportional to the length carried), which Treegraph found across 18,657
+    # nodes of real harvested trees (Yang et al. 2024). It replaces the old
+    # implicit 1/pipe_exponent = 0.4, whose shallower taper left fine branches too
+    # thick. None fits b per tree to its own measured cylinders (robust log-log
+    # slope, clamped to [taper_exponent_min, taper_exponent_max], falling back to
+    # 1/pipe_exponent below taper_fit_min_anchors cylinders or
+    # taper_fit_min_decades decades of GrowthLength). It is not the default: on
+    # small trees the measured cylinders are little more than the trunk, too
+    # narrow a range to fit, and a few inflated tip fits can drag the slope down.
+    taper_exponent: float | None = 0.5
+    taper_exponent_min: float = 0.15
+    taper_exponent_max: float = 0.75
+    taper_fit_min_anchors: int = 15
+    taper_fit_min_decades: float = 1.0
 
 
 # ---------------------------------------------------------------------------
@@ -259,6 +287,144 @@ def _per_shoot_taper(
     return r_taper
 
 
+def _is_anchor(c: Cylinder) -> bool:
+    """Does this cylinder's fitted radius anchor the taper? ``radius_anchor`` when
+    the fitting stage set it, else ``radius_measured`` (an older QSM)."""
+    return bool(c.radius_anchor if c.radius_anchor is not None else c.radius_measured)
+
+
+def fit_taper_exponent(
+    radii: np.ndarray, gl: np.ndarray, r_tip: float, opts: RadiusCorrectionOptions
+) -> tuple[float, bool]:
+    """The tree's taper exponent b in r - r_twig = s * GL^b, from its measured
+    cylinders: the Theil-Sen (median pairwise) slope of log(r - r_twig) on log GL,
+    over cylinders thicker than 1.5 x the twig radius. Returns (b, fitted); fitted
+    is False when the fixed or fallback value was used. Deterministic: at most
+    1500 cylinders, taken evenly in GL order."""
+    default = (opts.taper_exponent if opts.taper_exponent is not None
+               else 1.0 / opts.pipe_exponent)
+    if opts.taper_exponent is not None:
+        return float(default), False
+    m = (radii > 1.5 * r_tip) & (gl > 0)
+    if int(m.sum()) < opts.taper_fit_min_anchors:
+        return float(default), False
+    x = np.log(gl[m])
+    y = np.log(radii[m] - r_tip)
+    if (x.max() - x.min()) / np.log(10.0) < opts.taper_fit_min_decades:
+        return float(default), False
+    order = np.argsort(x, kind="stable")
+    if len(order) > 1500:
+        order = order[np.linspace(0, len(order) - 1, 1500).astype(int)]
+    from scipy.stats import theilslopes
+    b = float(theilslopes(y[order], x[order])[0])
+    if not np.isfinite(b):
+        return float(default), False
+    return float(np.clip(b, opts.taper_exponent_min, opts.taper_exponent_max)), True
+
+
+def _anchored_taper(
+    qsm: QSM,
+    dist: dict[int, float],
+    surfcov: dict[int, float],
+    by_id: dict,
+    kids: dict,
+    opts: RadiusCorrectionOptions,
+) -> tuple[dict[int, float], dict]:
+    """The per-shoot taper when Stage D says which radii it MEASURED
+    (``Cylinder.radius_measured``). Returns ({cyl_id: r_taper}, info) with info
+    holding the taper exponent used and whether it was fitted.
+
+    Only measured radii are data. A cylinder Stage D could not fit keeps the
+    radius it was born with, the skeleton's point-count proxy 0.0015 x
+    sqrt(points), and the old taper fed those to the isotonic fit as if they
+    were measurements. Held to circles fitted to the full-density scans, that
+    proxy reads 0.12-0.45 of the bark's radius (median) on the L1 trees and the
+    redbuds, while accepted fits read 1.00-1.03. PAVA honors any DROP, so a
+    shoot came out stepped wherever a fitted cylinder was followed by a proxy
+    one: on a 26 m L1 tree all 25 consecutive >2x steps inside a shoot were that.
+
+    So, per shoot, base to tip:
+
+      - the MEASURED cylinders (the anchors) get the SurfCov-weighted isotonic
+        fit of their radii, as before; a branch's anchors are first shrunk for
+        the one-sided-arc bias exactly as ``_apply_branch_occlusion_shrink``
+        does, since that bias is a property of a fit;
+      - every other cylinder takes the PIPE-MODEL taper through the anchors,
+        r = r_twig + s * GL^b, with GL its GrowthLength, b the tree's taper
+        exponent (``fit_taper_exponent``: fitted to this tree's measured
+        cylinders unless fixed) and r_twig the twig radius it tends to at a tip
+        (GL -> 0). s is
+        interpolated in distance from the base between the anchors on either
+        side and held at the nearest anchor's beyond them. (r - r_twig)^k is
+        then proportional to the distal length a cylinder carries, the rule
+        ``_apply_pipe_model`` enforces as a bound: across a fork the
+        continuation keeps its share of the parent, a stretch between two
+        anchors runs from one to the other, and a tip ends at the twig radius
+        rather than at zero;
+      - a shoot with NO measured cylinder takes s from the cylinder it grows
+        from, so it starts at the pipe model's share of the parent's wood.
+
+    The root shoot with no measured cylinder at all (nothing to anchor to) falls
+    back to the isotonic fit of whatever radii it has.
+    """
+    r_tip = max(opts.twig_radius, 0.0)
+    gl = growth_length(qsm, by_id, kids)
+    r_out: dict[int, float] = {}
+    measured = [c.cyl_id for c in qsm.cylinders if _is_anchor(c)]
+    b, b_fitted = fit_taper_exponent(
+        np.array([by_id[c].radius for c in measured], dtype=np.float64),
+        np.array([gl[c] for c in measured], dtype=np.float64), r_tip, opts)
+    taper_info = {"taper_exponent": b, "taper_exponent_fitted": b_fitted}
+
+    def gl_root(cid: int) -> float:
+        return max(gl[cid], 1e-12) ** b
+
+    def s_of(cid: int, r: float) -> float:
+        return max(r - r_tip, 0.0) / gl_root(cid)
+
+    for shoot in sorted(qsm.shoots, key=lambda s: (s.rank, s.shoot_id)):
+        cids = sorted((c for c in shoot.cylinder_ids if c in by_id), key=lambda c: dist[c])
+        if not cids:
+            continue
+        anchors = [c for c in cids if _is_anchor(by_id[c])]
+        if anchors:
+            rs = np.array([by_id[c].radius for c in anchors], dtype=np.float64)
+            scs = np.array([surfcov.get(c, opts.missing_surfcov) or 0.0 for c in anchors])
+            trust = np.clip(scs / opts.sc_full, 0.0, 1.0)
+            if opts.branch_shrink_max > 0:
+                ranks = np.array([by_id[c].rank for c in anchors])
+                rs = np.where(ranks >= 1, rs * (1.0 - opts.branch_shrink_max * (1.0 - trust)), rs)
+            w = np.clip(scs / opts.sc_full, opts.sc_floor_weight, 1.0)
+            r_iso = np.maximum(_pava(rs[::-1], w[::-1])[::-1], opts.radius_min)
+            for c, r in zip(anchors, r_iso):
+                r_out[c] = float(r)
+            xa = np.array([dist[c] for c in anchors])
+            sa = np.array([s_of(c, r) for c, r in zip(anchors, r_iso)])
+
+            def s_at(cid: int) -> float:
+                return float(np.interp(dist[cid], xa, sa))
+        else:
+            p = by_id[cids[0]].parent_id
+            if p not in r_out:
+                # No anchor and nothing to inherit from: the legacy fit.
+                rs = np.array([by_id[c].radius for c in cids], dtype=np.float64)
+                scs = np.array([surfcov.get(c, opts.missing_surfcov) or 0.0 for c in cids])
+                w = np.clip(scs / opts.sc_full, opts.sc_floor_weight, 1.0)
+                for c, r in zip(cids, _pava(rs[::-1], w[::-1])[::-1]):
+                    r_out[c] = float(max(opts.radius_min, r))
+                continue
+            s_parent = s_of(p, r_out[p])
+
+            def s_at(cid: int, s_parent=s_parent) -> float:
+                return s_parent
+        for c in cids:
+            if c not in r_out:
+                r_out[c] = float(max(opts.radius_min, r_tip + s_at(c) * gl_root(c)))
+    for c in qsm.cylinders:  # a cylinder in no shoot (should not happen) keeps its radius
+        r_out.setdefault(c.cyl_id, c.radius)
+    return r_out, taper_info
+
+
 def _apply_branch_occlusion_shrink(
     radius: dict[int, float],
     qsm: QSM,
@@ -329,6 +495,7 @@ def _enforce_shoot_monotonicity(
     surfcov: dict[int, float],
     by_id: dict,
     opts: RadiusCorrectionOptions,
+    measured_only: bool = False,
 ) -> None:
     """In place: make each shoot's radius NON-INCREASING base->tip again. The taper
     guarantees this, but the coverage-gated pipe-model can leave small bumps. We
@@ -337,7 +504,11 @@ def _enforce_shoot_monotonicity(
     cumulative max. PAVA distributes the adjustment (pooling violators to their
     weighted mean) so a single over-fat distal cylinder does NOT lift the whole
     proximal trunk; well-covered cylinders (high weight) anchor the result. Only the
-    monotonicity is imposed; magnitudes stay close to the measured/structural input."""
+    monotonicity is imposed; magnitudes stay close to the measured/structural input.
+
+    ``measured_only``: a cylinder whose radius Stage D did not measure weighs the
+    floor weight, whatever its SurfCov (which was taken around a radius nobody
+    measured), so modeled radii give way to measured ones."""
     for shoot in qsm.shoots:
         cids = [c for c in shoot.cylinder_ids if c in by_id]
         if len(cids) < 2:
@@ -349,6 +520,8 @@ def _enforce_shoot_monotonicity(
             dtype=np.float64,
         )
         w = np.clip(scs / opts.sc_full, opts.sc_floor_weight, 1.0)
+        if measured_only:
+            w = np.where([bool(by_id[c].radius_measured) for c in cids], w, opts.sc_floor_weight)
         # Non-increasing base->tip == non-decreasing tip->base: fit reversed, flip.
         r_mono = _pava(rs[::-1], w[::-1])[::-1]
         for i, c in enumerate(cids):
@@ -435,10 +608,13 @@ def correct_radii(qsm: QSM, opts: RadiusCorrectionOptions | None = None) -> QSM:
     topology / shoot / rank / axes unchanged.
 
     Pipeline: (1) per-shoot monotone taper vs distance-from-base, anchored by the
-    well-covered fits; (2) twig-radius floor at the leaves; (3) pipe-model lower
-    bound propagated tip->base so trunks are thick from what they carry even under
-    occlusion. Steps 2-3 only ever RAISE toward a structural minimum; the taper
-    sets the measured shape."""
+    well-covered fits; (1b) occlusion shrink of poorly-covered branch (rank>=1)
+    cylinders by up to `branch_shrink_max`; (2) twig-radius floor at the leaves;
+    (3) coverage-gated pipe-model lower bound propagated tip->base so trunks are
+    thick from what they carry even under occlusion; (4) per-shoot monotonicity
+    restored; (5) cross-fork cap. Steps 2-3 only ever RAISE toward a structural
+    minimum and step 5 only ever LOWERS a child base; the taper sets the measured
+    shape."""
     opts = opts or RadiusCorrectionOptions()
     if not qsm.cylinders:
         return _rebuild(qsm, {}, opts)
@@ -448,22 +624,38 @@ def correct_radii(qsm: QSM, opts: RadiusCorrectionOptions | None = None) -> QSM:
     surfcov = {c.cyl_id: c.surf_cov for c in qsm.cylinders}
     dist = _distance_from_base(qsm, by_id)
 
-    # 1) Per-shoot monotone taper (the measured shape).
-    corrected = _per_shoot_taper(qsm, dist, surfcov, by_id, opts)
+    # Did Stage D say which radii it measured? (A QSM built here always does; an
+    # imported or hand-built one does not, and keeps the original taper.)
+    flagged = any(c.radius_measured is not None for c in qsm.cylinders)
+    if flagged:
+        # 1) + 1b) The taper through the MEASURED radii, the pipe model between
+        #     them; the branch shrink is applied to the measured fits inside.
+        corrected, taper_info = _anchored_taper(qsm, dist, surfcov, by_id, kids, opts)
+    else:
+        taper_info = {}
+        # 1) Per-shoot monotone taper (the measured shape).
+        corrected = _per_shoot_taper(qsm, dist, surfcov, by_id, opts)
 
-    # 1b) Shrink poorly-covered branches to undo the one-sided-arc over-estimation
-    #     (before the pipe-model, so trunk rescue uses the corrected branch radii).
-    _apply_branch_occlusion_shrink(corrected, qsm, surfcov, opts)
+        # 1b) Shrink poorly-covered branches to undo the one-sided-arc over-estimation
+        #     (before the pipe-model, so trunk rescue uses the corrected branch radii).
+        _apply_branch_occlusion_shrink(corrected, qsm, surfcov, opts)
 
     # 2) Twig anchor at the leaves (tip boundary condition).
     _apply_twig_anchor(corrected, qsm, kids, opts)
+
+    if flagged:
+        # 2b) Cap each child-shoot base at its parent BEFORE the pipe model reads
+        #     it: a branch fitted fatter than its parent (a one-sided arc) would
+        #     otherwise raise the parent, and the parent's continuation would
+        #     then step down from the raised value.
+        _apply_cross_fork_cap(corrected, qsm, by_id, dist, opts)
 
     # 3) Pipe-model lower bound (the occlusion backbone -- keeps trunks thick),
     #    gated by coverage so well-scanned cylinders keep their measured taper.
     _apply_pipe_model(corrected, qsm, by_id, kids, surfcov, opts)
 
     # 4) Restore per-shoot monotonicity (the gated pipe-model can leave bumps).
-    _enforce_shoot_monotonicity(corrected, qsm, dist, surfcov, by_id, opts)
+    _enforce_shoot_monotonicity(corrected, qsm, dist, surfcov, by_id, opts, flagged)
 
     # 5) Cross-fork cap (FINAL): a child branch cannot be fatter than the parent it
     #    grows from. Local + one-directional, so it cannot cascade a thin parent fit
@@ -477,6 +669,7 @@ def correct_radii(qsm: QSM, opts: RadiusCorrectionOptions | None = None) -> QSM:
 
     qsm_out = _rebuild(qsm, corrected, opts)
     qsm_out.meta["cross_fork_capped"] = n_capped
+    qsm_out.meta.update(taper_info)
     return qsm_out
 
 
@@ -488,7 +681,8 @@ def _rebuild(qsm: QSM, corrected: dict[int, float], opts: RadiusCorrectionOption
                 cyl_id=c.cyl_id, start=c.start.copy(), end=c.end.copy(),
                 radius=corrected.get(c.cyl_id, c.radius),
                 parent_id=c.parent_id, shoot_id=c.shoot_id, rank=c.rank,
-                surf_cov=c.surf_cov, mad=c.mad,
+                surf_cov=c.surf_cov, mad=c.mad, radius_measured=c.radius_measured,
+                radius_anchor=c.radius_anchor,
             )
         )
     meta = dict(qsm.meta)

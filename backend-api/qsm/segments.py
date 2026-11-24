@@ -311,7 +311,11 @@ def _assign_shoots_and_ranks(
         # TERMINATES (a determinate whorl) and ALL children become rank+1 laterals.
         # When disabled (<=0, the default) every child is eligible -- pure
         # score-based continuation, so there is always a continuation.
-        if opts.continuation_min_colinear > 0.0:
+        # A zero-length segment (the root node alone, when the root is itself a
+        # fork) has no direction to be colinear with, so the gate would end an
+        # axis that never started and leave the trunk with no cylinder: the
+        # root always continues.
+        if opts.continuation_min_colinear > 0.0 and seg.length > 0.0:
             eligible = [
                 i for i in range(len(kids))
                 if colin[i] >= opts.continuation_min_colinear
@@ -378,18 +382,51 @@ def segments_to_qsm(
     node_pair_to_cyl: dict[tuple[int, int], int] = {}
     next_cid = 0
 
+    # ONE ROOT. The skeleton has one root node, but when that node is itself a
+    # fork -- stems that divide within the first level set above the lowest
+    # points (a trunk cut right at its division, a multi-stemmed shrub) -- the
+    # root segment is that single node and has no edge, so no cylinder. Its
+    # children's first cylinders then had no parent cylinder, and each became a
+    # parentless chain: one rank-0 "trunk" per stem. Instead the CONTINUATION
+    # child (the largest GrowthLength, chosen above exactly as at any fork) is
+    # emitted first, its first cylinder (root node -> its first node) is the
+    # trunk's base, and every other child of the root hangs from that cylinder as
+    # an order-1 shoot -- the way the QSM already represents a fork higher up.
+    #
+    # "Near the base" is therefore not a new threshold: a basal stem is a child
+    # of the root node, i.e. a stem that separates within one level-set bin
+    # (SkeletonOptions.bin_width, 6x the point spacing by default) of geodesic
+    # distance from the root set (the points within root_height of the lowest
+    # point of the main component), or a base-level component the skeleton
+    # reconnected to the root. A stem that separates higher already hangs from a
+    # trunk cylinder. Pieces the neighbor graph could not reach from the root set
+    # have no skeleton nodes at all (see SkeletonGraph.meta "unreached_*").
+    root_segs = [s.seg_id for s in segments if s.parent_seg == NO_PARENT]
+    if len(root_segs) != 1:
+        raise ValueError(f"segment tree has {len(root_segs)} roots; expected 1")
+    root_seg = segments[root_segs[0]]
+    edgeless_root = len(root_seg.node_ids) == 1
+    basal_stems_joined = len(root_seg.children) - 1 if edgeless_root and root_seg.children else 0
+
     # Order segments base->tip so parent cylinders exist before children.
     seg_order: list[int] = []
     from collections import deque
 
-    q = deque(s.seg_id for s in segments if s.parent_seg == NO_PARENT)
+    q = deque(root_segs)
     while q:
         sid = q.popleft()
         seg_order.append(sid)
-        q.extend(segments[sid].children)
+        kids = segments[sid].children
+        if sid == root_seg.seg_id and edgeless_root:
+            # The root continuation first, so it owns the trunk-base cylinder.
+            # Only here: reordering anywhere else would renumber the cylinders
+            # of QSMs that were already single-rooted.
+            kids = sorted(kids, key=lambda c: segments[c].shoot_id != root_seg.shoot_id)
+        q.extend(kids)
 
-    # Map: last cylinder id emitted for each segment (so a child segment's first
-    # cylinder can find its parent).
+    # Map: the cylinder a child segment's first cylinder hangs from -- the
+    # segment's last cylinder (its tip), or, for a root segment with no edge of
+    # its own, the first cylinder emitted after it (the continuation's base).
     seg_last_cyl: dict[int, int] = {}
 
     for sid in seg_order:
@@ -412,6 +449,7 @@ def segments_to_qsm(
             edge_nodes = chain
 
         prev_cyl = parent_cyl
+        first_cyl = NO_PARENT
         for a, b in zip(edge_nodes[:-1], edge_nodes[1:]):
             start = graph.nodes[a]
             end = graph.nodes[b]
@@ -424,9 +462,25 @@ def segments_to_qsm(
             )
             cylinders.append(cyl)
             node_pair_to_cyl[(a, b)] = next_cid
+            if first_cyl == NO_PARENT:
+                first_cyl = next_cid
             prev_cyl = next_cid
             next_cid += 1
         seg_last_cyl[sid] = prev_cyl
+        # The first cylinder emitted under an edgeless root is the trunk base:
+        # the root's other children (the basal stems) hang from it.
+        if (seg.parent_seg != NO_PARENT and first_cyl != NO_PARENT
+                and seg_last_cyl.get(seg.parent_seg) == NO_PARENT):
+            seg_last_cyl[seg.parent_seg] = first_cyl
+
+    roots = [c.cyl_id for c in cylinders if c.parent_id == NO_PARENT]
+    if cylinders and len(roots) != 1:
+        raise ValueError(f"Stage C emitted {len(roots)} root cylinders; expected 1")
+
+    # The skeleton lists only its largest unreached fragments, so the count is
+    # exact whenever fewer than that many reach the floor (always, in practice).
+    floor = opts.min_branch_growth_length
+    dropped = [f for f in graph.meta.get("unreached_fragments", []) if f["extent_m"] >= floor]
 
     # Build Shoot records.
     shoot_ids = sorted({s.shoot_id for s in segments if s.shoot_id != NO_PARENT})
@@ -477,5 +531,17 @@ def segments_to_qsm(
             "n_shoots": len(shoots),
             "max_rank": max((s.rank for s in shoots), default=0),
             "provisional_radius": True,
+            # Stems the root node forked into, beyond the trunk, now order-1
+            # shoots off the trunk-base cylinder (see ONE ROOT above).
+            "basal_stems_joined": basal_stems_joined,
+            # What the skeleton could not reach from the root set and so left
+            # out of the model. A FRAGMENT counts as dropped wood when it is at
+            # least min_branch_growth_length across -- the length below which
+            # this stage prunes a branch as skeleton noise -- so stray points
+            # and specks are not reported as missing branches.
+            "unreached_points": int(graph.meta.get("unreachable_points", 0)),
+            "fragments_dropped": len(dropped),
+            "fragment_points_dropped": int(sum(f["points"] for f in dropped)),
+            "largest_fragment_m": float(max((f["extent_m"] for f in dropped), default=0.0)),
         },
     )

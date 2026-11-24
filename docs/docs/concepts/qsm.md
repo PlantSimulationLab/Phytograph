@@ -62,7 +62,12 @@ breakdown:
 
 - **Trunk diameter** and **TCSA** (trunk cross-sectional area) — vigor.
 - **Tree height** and **canopy** extent.
-- **Scaffold count** — the number of rank-1 shoots.
+- **Scaffold count** — the number of **structural** rank-1 shoots: those
+  whose branches carry at least 1% of the tree's total branch length (the
+  same floor that decides whether a fork's arm is structural). Small shoots
+  on the trunk are not scaffolds; counting them made the number depend on
+  scan density (it doubled from a sparse to a dense scan of the same trees).
+  The raw count of rank-1 shoots is in the per-rank table.
 - **Woody volume**, split into **stem** (rank 0) and **branch** (rank ≥ 1).
 - **Fractal dimension** — the box-counting dimension of the woody surface
   (1 = a single stick, 2 = fills a plane), with the R² of its log-log fit and

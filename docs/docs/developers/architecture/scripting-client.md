@@ -122,6 +122,26 @@ Run them with `npm run test:python`. They use a real backend launched from
   converts in both directions. `test_every_tool_reports_world_coordinates_under_a_large_shift`
   runs the whole pipeline with and without a 4,000 km shift and compares the
   results.
+    - **LAD is all stored frame.** `/api/lad/compute` inverts each session's
+      stored positions and takes the scan origins, grid and DEM as given, then
+      reports cell centers, `grid_center` and `bounds` in that frame (the
+      renderer subtracts `worldShift` before sending). `Backend.lad` therefore
+      subtracts the scans' shift going out and adds it back coming in, and
+      refuses scans stored under different shifts, since one origin frame and
+      one grid cannot serve both. It once sent world values unchanged: a
+      shifted cloud failed with "No triangles generated".
+      `test_lad_gives_the_same_answer_under_a_world_shift` pins it.
+- **Units are the app's.** `open()`/`open_scans()` default to
+  `source_units="auto"`, which reads `detected_units` from
+  `/api/pointcloud/preview` (the declared unit of a LAS/LAZ CRS, or meters by
+  spec) and passes it to create, exactly what the import wizard seeds. Create
+  itself never detects, so before this a feet LAS came in 3.28x too large. The
+  client resolves `"auto"` itself rather than adding it to the create request so
+  that it works against an engine already released.
+- **Thinning is the app's.** `qsm`, `skeleton` and `triangulate` take
+  `max_points`, sent as `source.max_points` (a backend row stride, what the app
+  sends). `test_every_point_source_field_is_exposed_or_excluded` pins every
+  nested `PointSource` field, which excluding `source` wholesale had hidden.
 - **No display work.** `segment_ground`, `compute_normals` and `segment_wood`
   send `defer_octree: true`.
 - **Ctrl-C.** The killable tools (ground, normals, trees, wood, organs,

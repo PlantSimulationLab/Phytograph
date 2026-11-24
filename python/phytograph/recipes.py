@@ -24,8 +24,9 @@ from __future__ import annotations
 
 import functools
 import warnings
-from dataclasses import asdict, dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
+from dataclasses import asdict, dataclass, field, replace
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
 
 import numpy as np
 
@@ -39,16 +40,25 @@ if TYPE_CHECKING:  # pragma: no cover
     from .results import DEM, QSM, Inventory, Registration
 
 __all__ = ["RecipeError", "RecipeRecord", "Step", "clean", "ground_and_heights", "plot_trees",
-           "plot_inventory", "tree_qsm", "register_pair", "herbaceous_organs"]
+           "plot_inventory", "tree_qsm", "tree_qsms", "register_pair", "herbaceous_organs"]
+
+PathLike = Union[str, Path]
 
 # Real scanner noise is 0.1-3% of points (docs: clean-point-cloud). The app asks
 # before deleting more than 20%; a script has nobody to ask, so it refuses.
 NOISE_ADVISORY_FRACTION = 0.03
 NOISE_REFUSE_FRACTION = 0.20
-# The app thins a tree to 60 000 points before a QSM; /api/qsm/build does not.
+# The app thins a tree to 60 000 points before a QSM, with a row stride on the
+# backend (`Cloud.qsm(max_points=)`). The recipe thins to the same count with a
+# seeded uniform subsample of its own (`_thin`), so it knows exactly which points
+# were fitted and can export them; the two pick different points.
 QSM_POINTS = 60_000
-# A QSM radius whose surface coverage is below this leans on the taper model.
+# A QSM radius whose surface coverage is below this leans on the taper model:
+# the test for a backend that does not say which radii it measured.
 QSM_INFERRED_RADIUS_COVERAGE = 0.7
+# qsm.inferred_radius fires when more than this share of the wood's VOLUME has
+# a radius from the taper model (the backend's `radius_inferred_volume_fraction`).
+QSM_INFERRED_RADIUS_VOLUME = 0.5
 # ICP is good when its RMSE is well under 1% of the cloud's size (docs: register-compare).
 REGISTRATION_RMSE_FRACTION = 0.01
 # segment_organs' plausible plant size, in meters (docs: segment-organs).
@@ -176,7 +186,7 @@ def _warning_advisories(caught) -> List[Dict[str, Any]]:
     for w in caught:
         # Deprecations describe code, not results (and, in one-shot mode, the
         # engine's own run in this process); they are shown but not recorded.
-        if issubclass(w.category, (DeprecationWarning, PendingDeprecationWarning)):
+        if _is_deprecation(w.category):
             continue
         if issubclass(w.category, PhytographWarning):
             a = Advisory(w.category.code, str(w.message))
@@ -185,6 +195,15 @@ def _warning_advisories(caught) -> List[Dict[str, Any]]:
         if a.to_dict() not in out:
             out.append(a.to_dict())
     return out
+
+
+def _is_deprecation(category: type) -> bool:
+    """A deprecation by type or by name: some libraries derive theirs from
+    ``UserWarning`` (``StarletteDeprecationWarning`` in some starlette
+    releases), so the builtin classes alone miss them."""
+    if issubclass(category, (DeprecationWarning, PendingDeprecationWarning)):
+        return True
+    return any(c.__name__.endswith("DeprecationWarning") for c in category.__mro__)
 
 
 def _reemit(caught) -> None:
@@ -329,7 +348,8 @@ def tree_qsm(cloud: "Cloud", *, remove_ground: bool = True, wood_method: Optiona
              max_points: int = QSM_POINTS, seed: int = 0,
              twig_radius_mm: float = 4.23, w_growthlength: float = 1.0, w_area: float = 0.0,
              w_colinear: float = 0.0, axis_termination: bool = True,
-             fork_symmetry: float = 0.75) -> Tuple["QSM", RecipeRecord]:
+             fork_symmetry: float = 0.75,
+             points_path: Optional[PathLike] = None) -> Tuple["QSM", RecipeRecord]:
     """A QSM of ONE tree. Leaf-off trees are what QSMs are for: leaves are
     fitted as spurious branches, which is why the wood is kept first.
 
@@ -344,12 +364,29 @@ def tree_qsm(cloud: "Cloud", *, remove_ground: bool = True, wood_method: Optiona
     radius taper. The returned QSM's ``metrics['trunk_diameter_mm']`` is in mm
     while cylinder ``radius`` is in m. The QSM keywords (``twig_radius_mm``,
     ``w_growthlength``, ``w_area``, ``w_colinear``, ``axis_termination``,
-    ``fork_symmetry``) are :meth:`Cloud.qsm`'s, with its defaults."""
+    ``fork_symmetry``) are :meth:`Cloud.qsm`'s, with its defaults.
+
+    ``points_path``: also write the exact points the QSM was fitted to (after
+    ground removal, wood extraction and thinning) as an ``.npz``, in the
+    layout of :meth:`Cloud.to_npz`, written just before the fit."""
     qsm_params = {"twig_radius_mm": twig_radius_mm, "w_growthlength": w_growthlength,
                   "w_area": w_area, "w_colinear": w_colinear,
                   "axis_termination": axis_termination, "fork_symmetry": fork_symmetry}
-    rec = _start("tree_qsm", cloud, {"remove_ground": remove_ground, "wood_method": wood_method,
-                                     "max_points": max_points, "seed": seed, **qsm_params})
+    params: Dict[str, Any] = {"remove_ground": remove_ground, "wood_method": wood_method,
+                              "max_points": max_points, "seed": seed, **qsm_params}
+    if points_path is not None:
+        params["points_path"] = str(points_path)
+    rec = _start("tree_qsm", cloud, params)
+    q = _fit_one_tree(rec, cloud, remove_ground=remove_ground, wood_method=wood_method,
+                      max_points=max_points, seed=seed, qsm_params=qsm_params,
+                      points_path=points_path)
+    return q, rec
+
+
+def _fit_one_tree(rec: RecipeRecord, cloud: "Cloud", *, remove_ground: bool,
+                  wood_method: Optional[str], max_points: int, seed: int,
+                  qsm_params: Dict[str, Any], points_path: Optional[PathLike]) -> "QSM":
+    """`tree_qsm`'s steps on one tree, recorded in ``rec``; ``cloud`` untouched."""
     owned: List["Cloud"] = []
     try:
         work = cloud
@@ -366,6 +403,9 @@ def tree_qsm(cloud: "Cloud", *, remove_ground: bool = True, wood_method: Optiona
             work = _extract(rec, work, {"wood_class": [WOOD]}, "wood", owned)
         if len(work) > max_points:
             work = _thin(rec, work, max_points, seed, owned)
+        if points_path is not None:
+            written = work.to_npz(points_path)
+            rec._step("export_points", {"path": str(written)}, {"points": len(work)})
         try:
             q = work.qsm(**qsm_params)
         except PhytographError as e:
@@ -374,23 +414,193 @@ def tree_qsm(cloud: "Cloud", *, remove_ground: bool = True, wood_method: Optiona
             if isinstance(e.detail, dict) and e.detail.get("success") is False:
                 raise rec._fail(f"the QSM could not be built: {e.detail.get('error')}") from None
             raise
-        cov = np.array([c.get("surf_cov", np.nan) for c in q.cylinders], dtype=float)
-        inferred = float(np.mean(cov < QSM_INFERRED_RADIUS_COVERAGE)) if len(cov) else 0.0
+        inferred, inferred_vol, inferred_by_rank = _inferred_radius(q)
+        # .get: a backend from before the topology report leaves them out.
+        joined = int(q.raw.get("basal_stems_joined") or 0)
+        dropped = int(q.raw.get("fragments_dropped") or 0)
+        codominant = list(q.raw.get("codominant_forks") or [])
         rec._step("qsm", qsm_params, {"cylinders": len(q), "inferred_radius_fraction": inferred,
+                                      "inferred_radius_volume_fraction": inferred_vol,
+                                      **{f"inferred_radius_volume_fraction_{_RANK_KEYS[r]}": f
+                                         for r, f in inferred_by_rank.items()},
+                                      "points_used": q.raw.get("points_used"),
                                       "tree_height_m": q.metrics.get("tree_height_m"),
-                                      "trunk_diameter_mm": q.metrics.get("trunk_diameter_mm")})
+                                      "trunk_diameter_mm": q.metrics.get("trunk_diameter_mm"),
+                                      "basal_stems_joined": joined,
+                                      "fragments_dropped": dropped,
+                                      "codominant_forks": len(codominant)})
         if len(q) == 0:
             raise rec._fail("no cylinder was fitted: the crown is disconnected from the base "
                             "(over-cropped trunk, over-thinned, or a single view).")
-        if inferred > 0.5:
-            rec._advise("qsm.inferred_radius",
-                        f"{inferred:.0%} of cylinder radii have surface coverage under "
-                        f"{QSM_INFERRED_RADIUS_COVERAGE} and come from the taper model, not "
-                        "the points", "qsm")
-        return q, rec
+        if joined:
+            rec._advise("qsm.basal_stems_joined",
+                        f"the tree divides at its base: {joined} stem(s) besides the trunk "
+                        "separate within the first level set above the lowest points and "
+                        "are order-1 shoots attached to the trunk's base cylinder (the "
+                        "QSM's one root); check the base for ground or a neighbor", "qsm")
+        if codominant:
+            rec._advise("qsm.codominant_fork", _codominant_message(codominant), "qsm")
+        if dropped:
+            pts_dropped = int(q.raw.get("fragment_points_dropped") or 0)
+            largest = float(q.raw.get("largest_fragment_m") or 0.0)
+            rec._advise("qsm.fragments_dropped",
+                        f"{dropped} piece(s) of the cloud ({pts_dropped} points, the largest "
+                        f"{largest:.2f} m across) could not be connected to the tree's base "
+                        "and are not in the QSM: a gap wider than the bridge distance "
+                        "(occlusion or over-thinning), or not part of this tree", "qsm")
+        message = _inferred_radius_advisory(inferred, inferred_vol, inferred_by_rank)
+        if message:
+            rec._advise("qsm.inferred_radius", message, "qsm")
+        return q
     finally:
         for c in owned:
             c.close()
+
+
+# Step-summary suffixes for the per-rank inferred shares (ranks past 2 pooled).
+_RANK_KEYS = ("trunk", "rank1", "rank2plus")
+
+
+def _inferred_radius(q: "QSM") -> Tuple[float, Optional[float], Dict[int, float]]:
+    """(share of cylinders, share of volume, {rank: share of that rank's volume})
+    whose radius comes from the taper model. Volume and ranks need a backend
+    that says which radii it measured; without one the share of cylinders is
+    the surface-coverage test and the rest is (None, {}). Ranks past 2 are
+    pooled as rank 2."""
+    cnt = q.raw.get("radius_inferred_fraction")
+    vol = q.raw.get("radius_inferred_volume_fraction")
+    if cnt is None or vol is None:
+        cov = np.array([c.get("surf_cov", np.nan) for c in q.cylinders], dtype=float)
+        return (float(np.mean(cov < QSM_INFERRED_RADIUS_COVERAGE)) if len(cov) else 0.0), None, {}
+    pooled: Dict[int, List[float]] = {}
+    for r in q.raw.get("radius_inferred_by_rank") or []:
+        acc = pooled.setdefault(min(int(r["rank"]), 2), [0.0, 0.0])
+        acc[0] += r["volume_fraction"] * r["inferred_volume_fraction"]
+        acc[1] += r["volume_fraction"]
+    by_rank = {k: (a / b if b > 0 else 0.0) for k, (a, b) in sorted(pooled.items())}
+    return float(cnt), float(vol), by_rank
+
+
+def _inferred_radius_advisory(count: float, volume: Optional[float],
+                              by_rank: Dict[int, float]) -> Optional[str]:
+    """The qsm.inferred_radius message, or None when it does not apply: more
+    than QSM_INFERRED_RADIUS_VOLUME of the wood's VOLUME inferred, or, from a
+    backend that does not say which radii it measured, more than half the
+    cylinders under the coverage test. By count alone a large tree reads as a
+    guess whatever its trunk: most of its cylinders are crown twigs nobody could
+    measure at 60 000 points."""
+    if volume is None:
+        if count <= 0.5:
+            return None
+        return (f"{count:.0%} of cylinder radii have surface coverage under "
+                f"{QSM_INFERRED_RADIUS_COVERAGE} and come from the taper model, not the points")
+    if volume <= QSM_INFERRED_RADIUS_VOLUME:
+        return None
+    ranks = ", ".join(f"{('trunk', 'rank 1', 'rank 2+')[r]} {f:.0%}" for r, f in by_rank.items())
+    return (f"{volume:.0%} of the wood's volume ({count:.0%} of cylinders) has radii from "
+            f"the taper model, not the points (share of each rank's volume inferred: {ranks}); "
+            "a radius is measured where its cylinder's own fit stands on at least 8 points "
+            "in the radial band")
+
+
+def _codominant_message(forks: List[Dict[str, Any]]) -> str:
+    """One sentence per codominant fork on the trunk, base first."""
+    parts = []
+    for f in sorted(forks, key=lambda f: f.get("height_m", 0.0)):
+        where = (f"{f['height_m']:.2f} m above the base, at "
+                 f"({f['x']:.2f}, {f['y']:.2f}, {f['z']:.2f})")
+        if f.get("trunk") == "ends":
+            parts.append(f"the trunk ends {where}, where it divides into {f['arms']} "
+                         "near-equal stems, each an order-1 shoot")
+        else:
+            parts.append(f"{where} the trunk meets {f['arms']} near-equal stems and "
+                         "continues along the one that carries its axis farthest")
+    return ("; ".join(parts) + " (no stem clearly thicker or longer: check the picture "
+            "if which stem is the trunk matters; fork_symmetry moves where it ends)")
+
+
+# The file `tree_qsms` writes per tree into `points_dir`.
+TREE_POINTS_NAME = "tree_{tree_id}_fitted.npz"
+
+
+@_records_warnings
+def tree_qsms(cloud: "Cloud", *, tree_ids: Optional[Iterable[int]] = None,
+              wood_method: Optional[str] = "ml", max_points: int = QSM_POINTS, seed: int = 0,
+              twig_radius_mm: float = 4.23, w_growthlength: float = 1.0, w_area: float = 0.0,
+              w_colinear: float = 0.0, axis_termination: bool = True,
+              fork_symmetry: float = 0.75,
+              points_dir: Optional[PathLike] = None) -> Tuple[Dict[int, "QSM"], RecipeRecord]:
+    """One QSM per tree of a plot, ``{tree_id: QSM}``: :func:`tree_qsm`'s
+    steps on each ``tree_instance`` in turn (wood kept with ``wood_method``,
+    thinned to ``max_points`` from ``seed``, then :meth:`Cloud.qsm`). The
+    trees are segmented first (:func:`plot_trees`, which adds its columns to
+    ``cloud``) unless ``tree_instance`` exists; ground is not in any tree.
+
+    Unlike :meth:`Cloud.tree_qsms`, which thins inside the engine, every
+    tree's fitted points are known: ``points_dir`` writes them, one
+    ``tree_<id>_fitted.npz`` per tree in the layout of :meth:`Cloud.to_npz`.
+
+    A tree whose QSM fails its check is left out with a ``qsm.tree_failed``
+    advisory and its reason in the last step's ``failed``; the recipe fails
+    only when every tree does. ``tree_ids`` limits the trees (each must
+    exist). The QSM keywords are :meth:`Cloud.qsm`'s."""
+    tree_ids = None if tree_ids is None else [int(t) for t in tree_ids]   # read once
+    qsm_params = {"twig_radius_mm": twig_radius_mm, "w_growthlength": w_growthlength,
+                  "w_area": w_area, "w_colinear": w_colinear,
+                  "axis_termination": axis_termination, "fork_symmetry": fork_symmetry}
+    params: Dict[str, Any] = {"tree_ids": tree_ids,
+                              "wood_method": wood_method, "max_points": max_points,
+                              "seed": seed, **qsm_params}
+    if points_dir is not None:
+        params["points_dir"] = str(points_dir)
+    rec = _start("tree_qsms", cloud, params)
+    if "tree_instance" not in cloud.columns:
+        _, sub = plot_trees(cloud)
+        _merge(rec, sub)
+    present = sorted(int(t) for t in np.unique(cloud.column("tree_instance")) if t > 0)
+    if tree_ids is None:
+        ids = present
+    else:
+        ids = sorted({int(t) for t in tree_ids})
+        missing = sorted(set(ids) - set(present))
+        if missing:
+            raise rec._fail(f"tree id(s) {missing} are not in tree_instance; it holds "
+                            f"{present[:20]}{' ...' if len(present) > 20 else ''}")
+    if not ids:
+        raise rec._fail("tree_instance holds no tree (every point is 0)")
+    out: Dict[int, "QSM"] = {}
+    failed: Dict[str, str] = {}
+    for tid in ids:
+        sub = RecipeRecord(recipe=f"tree_{tid}", params={}, phytograph_version=__version__,
+                           backend_version=rec.backend_version, input={})
+        # One tree's session at a time: the engine caps live sessions.
+        tree = cloud.extract(where={"tree_instance": [tid]}, name=f"{cloud.name}-tree-{tid}")
+        try:
+            if tree is None or len(tree) == 0:
+                raise sub._fail("no points")
+            sub._step("extract", {"where": {"tree_instance": [tid]}}, {"points": len(tree)})
+            path = (None if points_dir is None
+                    else Path(points_dir) / TREE_POINTS_NAME.format(tree_id=tid))
+            q = _fit_one_tree(sub, tree, remove_ground=False, wood_method=wood_method,
+                              max_points=max_points, seed=seed, qsm_params=qsm_params,
+                              points_path=path)
+            out[tid] = replace(q, tree_id=tid)
+        except RecipeError as e:
+            failed[str(tid)] = str(e).split(": ", 1)[-1]
+            rec._advise("qsm.tree_failed", f"tree {tid}: {failed[str(tid)]}", f"tree_{tid}")
+        finally:
+            if tree is not None:
+                tree.close()
+            # Name the tree in each of its advisories' step ("tree_3.qsm"): two
+            # trees with the same advisory and message would otherwise merge
+            # into one entry that says neither which tree nor how many.
+            sub.advisories = [{**a, "step": f"tree_{tid}.{a['step']}" if a.get("step")
+                               else f"tree_{tid}"} for a in sub.advisories]
+            _merge(rec, sub)
+    rec.steps.append(Step("tree_qsms", qsm_params, {"trees": len(out), "failed": failed}))
+    if not out:
+        raise rec._fail(f"no tree's QSM could be built: {failed}")
+    return out, rec
 
 
 @_records_warnings
@@ -486,11 +696,16 @@ def _copy(rec: RecipeRecord, cloud: "Cloud", owned: List["Cloud"]) -> "Cloud":
 
 
 def _thin(rec: RecipeRecord, cloud: "Cloud", n: int, seed: int, owned: List["Cloud"]) -> "Cloud":
-    """A seeded uniform subsample, as a new cloud. Uniform rather than voxel:
-    the QSM's own skeleton handles density, and this is reproducible exactly."""
-    pts = cloud.positions
+    """A seeded uniform subsample, as a new cloud carrying every column of the
+    old one. Uniform rather than voxel: the QSM's own skeleton handles density,
+    and this is reproducible exactly."""
+    arrays = cloud.to_numpy()
+    pts = arrays.pop("positions")
     keep = np.sort(np.random.default_rng(seed).choice(len(pts), size=n, replace=False))
-    child = cloud._be.from_numpy(pts[keep], name=f"{cloud.name}-thin")
+    builtin = {k: arrays.pop(k)[keep] for k in ("colors", "intensity", "timestamp") if k in arrays}
+    child = cloud._be.from_numpy(pts[keep], **builtin,
+                                 columns={k: v[keep] for k, v in arrays.items()} or None,
+                                 name=f"{cloud.name}-thin")
     owned.append(child)
     rec._step("thin", {"to": n, "seed": seed, "from": len(pts)}, {"points": len(child)})
     return child
@@ -502,7 +717,6 @@ def _diagonal(cloud: "Cloud") -> float:
 
 
 def _with_matrix(reg: "Registration", m: np.ndarray) -> "Registration":
-    from dataclasses import replace
     return replace(reg, matrix=m)
 
 

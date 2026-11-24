@@ -130,6 +130,25 @@ def test_fork_symmetry_knob_changes_the_result(client, headed_cloud):
     )
 
 
+def test_build_qsm_reports_the_inferred_radius_by_volume(client, cloud_points):
+    """Which radii the points measured is on every cylinder, and the share the
+    taper model supplied comes back by cylinder count, by volume and per rank,
+    consistent with those flags; on this well-scanned tree the trunk's radius
+    is measured, not a guess."""
+    body = build_qsm(client, {"points": cloud_points})
+    cyls = body["cylinders"]
+    assert all(isinstance(c["radius_measured"], bool) for c in cyls)
+    vol = np.array([np.pi * c["radius"] ** 2 * np.linalg.norm(np.subtract(c["end"], c["start"]))
+                    for c in cyls])
+    inferred = np.array([not c["radius_measured"] for c in cyls])
+    assert body["radius_inferred_fraction"] == pytest.approx(inferred.mean())
+    assert body["radius_inferred_volume_fraction"] == pytest.approx(vol[inferred].sum() / vol.sum())
+    ranks = {r["rank"]: r for r in body["radius_inferred_by_rank"]}
+    assert sum(r["cylinders"] for r in ranks.values()) == len(cyls)
+    assert sum(r["volume_fraction"] for r in ranks.values()) == pytest.approx(1.0)
+    assert ranks[0]["inferred_volume_fraction"] < 0.5
+
+
 def test_build_qsm_topology_consistent(client, cloud_points):
     """Parent links are valid: exactly one root cylinder (parent -1), and every
     other parent_id references an existing cylinder."""
@@ -140,6 +159,10 @@ def test_build_qsm_topology_consistent(client, cloud_points):
     for c in body["cylinders"]:
         if c["parent_id"] != -1:
             assert c["parent_id"] in ids
+    assert sum(s["parent_shoot_id"] == -1 for s in body["shoots"]) == 1
+    # One clean trunk: nothing joined at the base, nothing left out.
+    assert body["basal_stems_joined"] == 0
+    assert body["fragments_dropped"] == 0 and body["fragment_points_dropped"] == 0
 
 
 def test_build_qsm_metrics_plausible(client, cloud_points):
@@ -248,6 +271,10 @@ def test_build_qsm_ignores_debris_below_the_tree(client, cloud_points):
     # stride, so appending the patch shifts the sample (measured 204 vs 205).
     assert clean["n_cylinders"] > 10
     assert abs(body["n_cylinders"] - clean["n_cylinders"]) <= 0.05 * clean["n_cylinders"]
+    # The patch is left out (it is not connected to the base), but a 2 cm speck
+    # is not a missing branch, so it is not reported as dropped wood.
+    assert body["fragments_dropped"] == 0
+    assert sum(c["parent_id"] == -1 for c in body["cylinders"]) == 1
 
 
 def test_build_qsm_with_no_cylinders_is_a_failure(client):

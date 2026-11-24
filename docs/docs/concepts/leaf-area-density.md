@@ -449,6 +449,15 @@ data is the very bias the screening exists to remove.
 
 ## References
 
+- Bailey, B. N. & Mahaffee, W. F. (2017). Rapid, high-resolution measurement
+  of leaf area and leaf orientation using terrestrial LiDAR scanning data.
+  *Measurement Science and Technology* **28**, 064006. The voxel inversion and
+  per-voxel G(θ) from triangulation.
+- Bailey, B. N. & Mahaffee, W. F. (2017). Rapid measurement of the
+  three-dimensional distribution of leaf orientation and the leaf angle
+  probability density function using terrestrial LiDAR scanning. *Remote
+  Sensing of Environment* **194**, 63–76. The leaf-angle distribution from
+  triangulation.
 - Pimont, F. et al. (2018). Estimators and confidence intervals for plant area
   density at voxel scale with T-LiDAR. *Remote Sensing of Environment*
   **215**, 343–370.

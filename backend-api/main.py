@@ -6283,7 +6283,8 @@ def _do_tree_qsm(sess: "CloudSession", request: TreeQSMRequest, progress=None) -
                         pts, qsm_req, lambda f, msg: _report(base + step * f, f"{label}: {msg}"))
                     resp = _qsm_to_response(qsm, m, points_used=len(pts)).dict()
                     rec.update(success=True, n_cylinders=resp["n_cylinders"],
-                               n_shoots=resp["n_shoots"], metrics=resp["metrics"])
+                               n_shoots=resp["n_shoots"], metrics=resp["metrics"],
+                               **{k: resp[k] for k in _QSM_TOPOLOGY_FIELDS})
                     if request.include_models:
                         rec["cylinders"] = resp["cylinders"]
                         rec["shoots"] = resp["shoots"]
@@ -21718,6 +21719,10 @@ class QSMCylinder(BaseModel):
     rank: int  # topological shoot rank with axis continuation (trunk = 0)
     surf_cov: Optional[float] = None  # surface coverage in [0,1]; low => one-sided
     mad: Optional[float] = None  # mean abs point-to-surface distance, meters
+    # True: the radius rests on this cylinder's own fit (accepted, >= 8 points
+    # in the radial band); False: it comes from the taper model. None on an
+    # imported QSM.
+    radius_measured: Optional[bool] = None
 
 
 class QSMShoot(BaseModel):
@@ -21767,6 +21772,27 @@ class QSMMetricsResponse(BaseModel):
     fractal: Optional[QSMFractalMetrics] = None
 
 
+class QSMRadiusInferenceByRank(BaseModel):
+    rank: int
+    cylinders: int
+    volume_fraction: float  # this rank's share of the model's volume
+    inferred_fraction: float  # share of this rank's cylinders with an inferred radius
+    inferred_volume_fraction: float  # share of this rank's volume that is inferred
+
+
+class QSMCodominantFork(BaseModel):
+    """A fork on the trunk where no stem was clearly larger than the others
+    (radius and subtree within the codominance bars): the trunk either ENDS
+    there (axis termination) or CONTINUES along the stem that carries its axis
+    farthest. x/y/z in the cloud's frame, height_m above the lowest cylinder."""
+    x: float
+    y: float
+    z: float
+    height_m: float
+    arms: int
+    trunk: str  # "ends" | "continues"
+
+
 class QSMBuildResponse(BaseModel):
     success: bool
     cylinders: List[QSMCylinder] = []
@@ -21776,6 +21802,33 @@ class QSMBuildResponse(BaseModel):
     n_shoots: int = 0
     points_used: int = 0
     error: Optional[str] = None
+    # TOPOLOGY REPORT (built QSMs only; 0 on an import). A QSM has exactly one
+    # root cylinder and one root shoot. `basal_stems_joined`: stems the tree
+    # divided into within the first level set above its lowest points, beyond
+    # the trunk, attached as order-1 shoots to the trunk's base cylinder.
+    # `fragments_dropped`: pieces at least `min_branch_growth_length` (0.10 m)
+    # across that the skeleton could not connect to the base (beyond the bridge
+    # distance, 15x the point spacing) and so are not in the model, with their
+    # points and the largest one's extent (m).
+    basal_stems_joined: int = 0
+    fragments_dropped: int = 0
+    fragment_points_dropped: int = 0
+    largest_fragment_m: float = 0.0
+    # Forks on the trunk where no stem was clearly larger (see QSMCodominantFork).
+    codominant_forks: List[QSMCodominantFork] = []
+    # How much of the radius is the taper model's rather than measured
+    # (QSMCylinder.radius_measured), by cylinder count, by volume and per rank.
+    # None on an imported QSM, which carries no such flag.
+    radius_inferred_fraction: Optional[float] = None
+    radius_inferred_volume_fraction: Optional[float] = None
+    radius_inferred_by_rank: List[QSMRadiusInferenceByRank] = []
+
+
+# The topology report every built QSM carries, single and batch alike.
+_QSM_TOPOLOGY_FIELDS = ("basal_stems_joined", "fragments_dropped",
+                        "fragment_points_dropped", "largest_fragment_m",
+                        "codominant_forks", "radius_inferred_fraction",
+                        "radius_inferred_volume_fraction", "radius_inferred_by_rank")
 
 
 def _qsm_to_response(qsm, m, points_used: int = 0) -> QSMBuildResponse:
@@ -21785,16 +21838,36 @@ def _qsm_to_response(qsm, m, points_used: int = 0) -> QSMBuildResponse:
     one are serialized identically -- the round trip is only lossless if both ends
     agree on this mapping, so there is exactly one copy of it.
     """
+    from qsm.metrics import radius_inference
+
+    inference = radius_inference(qsm) or {}
     return QSMBuildResponse(
         success=True,
         points_used=points_used,
         n_cylinders=len(qsm.cylinders),
         n_shoots=len(qsm.shoots),
+        basal_stems_joined=int(qsm.meta.get("basal_stems_joined", 0)),
+        fragments_dropped=int(qsm.meta.get("fragments_dropped", 0)),
+        fragment_points_dropped=int(qsm.meta.get("fragment_points_dropped", 0)),
+        largest_fragment_m=float(qsm.meta.get("largest_fragment_m", 0.0)),
+        codominant_forks=[
+            QSMCodominantFork(**{k: f[k] for k in ("x", "y", "z", "height_m", "arms", "trunk")})
+            for f in qsm.meta.get("codominant_forks", [])
+        ],
+        radius_inferred_fraction=inference.get("inferred_fraction"),
+        radius_inferred_volume_fraction=inference.get("inferred_volume_fraction"),
+        radius_inferred_by_rank=[QSMRadiusInferenceByRank(**r) for r in inference.get("by_rank", [])],
         cylinders=[
             QSMCylinder(
                 cyl_id=c.cyl_id, start=c.start.tolist(), end=c.end.tolist(),
                 radius=c.radius, parent_id=c.parent_id, shoot_id=c.shoot_id,
                 rank=c.rank, surf_cov=c.surf_cov, mad=c.mad,
+                # On the wire "measured" means the final radius is the cylinder's
+                # own fit: since 2026-11-23 that is radius_anchor (the stricter,
+                # density-free test the taper is anchored to), not the point-count
+                # radius_measured that only the fork decisions use.
+                radius_measured=(c.radius_anchor if c.radius_anchor is not None
+                                 else c.radius_measured),
             )
             for c in qsm.cylinders
         ],
@@ -21846,7 +21919,7 @@ def _qsm_pipeline(points: np.ndarray, request: "QSMBuildRequest", report):
     from qsm.segments import segments_to_qsm, SegmentOptions
     from qsm.cylinders import fit_qsm_cylinders
     from qsm.radius import correct_radii, RadiusCorrectionOptions
-    from qsm.continuation import retag_ranks, ContinuationOptions
+    from qsm.continuation import retag_ranks, choose_continuations, ContinuationOptions
     from qsm.metrics import compute_metrics
 
     # B: skeleton.
@@ -21878,6 +21951,15 @@ def _qsm_pipeline(points: np.ndarray, request: "QSMBuildRequest", report):
     report(0.65, "Fitting cylinders")
     qsm = fit_qsm_cylinders(qsm, points)
 
+    # D2: re-choose each fork's continuation from what the points carry
+    # (measured child radii, then subtree size, then the stem that carries the
+    # axis on), so the taper below runs along the axes that will be the shoots.
+    cont_opts = ContinuationOptions(
+        enabled=request.axis_termination,
+        fork_symmetry=request.fork_symmetry,
+    )
+    qsm = choose_continuations(qsm, cont_opts)
+
     # E: radius correction (monotone taper + parent cap + twig anchor).
     report(0.85, "Correcting radii")
     qsm = correct_radii(qsm, RadiusCorrectionOptions(
@@ -21892,10 +21974,7 @@ def _qsm_pipeline(points: np.ndarray, request: "QSMBuildRequest", report):
     # still ran along the full physical axis (which is correct -- a
     # trunk-plus-scaffold is one smooth taper even when it is two shoots).
     report(0.92, "Resolving shoot ranks")
-    qsm = retag_ranks(qsm, ContinuationOptions(
-        enabled=request.axis_termination,
-        fork_symmetry=request.fork_symmetry,
-    ))
+    qsm = retag_ranks(qsm, cont_opts)
 
     report(0.95, "Computing metrics")
     return qsm, compute_metrics(qsm)
@@ -22096,7 +22175,7 @@ def _qsm_from_request(cylinders: List[QSMCylinder], shoots: List[QSMShoot]):
         _Cyl(
             cyl_id=c.cyl_id, start=c.start, end=c.end, radius=c.radius,
             parent_id=c.parent_id, shoot_id=c.shoot_id, rank=c.rank,
-            surf_cov=c.surf_cov, mad=c.mad,
+            surf_cov=c.surf_cov, mad=c.mad, radius_measured=c.radius_measured,
         )
         for c in cylinders
     ]
@@ -47327,9 +47406,9 @@ class C2MDistanceResponse(BaseModel):
     percentile_95: Optional[float] = None
     percentile_99: Optional[float] = None
     # Coverage metrics
-    points_within_1mm: Optional[float] = None  # Percentage of points within 1mm
-    points_within_5mm: Optional[float] = None  # Percentage of points within 5mm
-    points_within_10mm: Optional[float] = None  # Percentage of points within 10mm
+    points_within_1mm: Optional[float] = None  # % within 0.1% of bbox diagonal (name is historical)
+    points_within_5mm: Optional[float] = None  # % within 0.5% of bbox diagonal (name is historical)
+    points_within_10mm: Optional[float] = None  # % within 1% of bbox diagonal (name is historical)
     # Raw data for visualization (optional, can be large)
     point_count: Optional[int] = None
 

@@ -48,11 +48,11 @@ TOOLS = [
     (pg.Cloud.denoise, main.SessionDenoiseRequest, {}, {}),
     (pg.Cloud.tree_inventory, main.TreeInventoryRequest, {}, {}),
     (pg.Cloud.tree_qsms, main.TreeQSMRequest, {}, {}),
-    (pg.Cloud.qsm, main.QSMBuildRequest, {}, dict(_INPUT)),
-    (pg.Cloud.skeleton, main.SkeletonRequest, {}, {
+    (pg.Cloud.qsm, main.QSMBuildRequest, {"max_points": "source.max_points"}, dict(_INPUT)),
+    (pg.Cloud.skeleton, main.SkeletonRequest, {"max_points": "source.max_points"}, {
         **_INPUT, "dominant_axis": "legacy, unused by the algorithm",
     }),
-    (pg.Cloud.triangulate, main.TriangulationRequest, {}, {
+    (pg.Cloud.triangulate, main.TriangulationRequest, {"max_points": "source.max_points"}, {
         **_INPUT,
         "crop_box": "frame-sensitive app feature (crop to the LAD grid); use Cloud.extract(box=)",
         "crop_box_rotation_deg": "goes with crop_box",
@@ -89,6 +89,20 @@ def _ids(t):
     return f"{t[0].__qualname__}->{t[1].__name__}"
 
 
+def _field(model, name):
+    """The pydantic field a (possibly dotted) request key names: ``source.x``
+    is field ``x`` of the model's ``source`` (a PointSource)."""
+    if "." not in name:
+        return model.model_fields.get(name)
+    head, rest = name.split(".", 1)
+    if head not in model.model_fields:
+        return None
+    from typing import get_args
+    ann = model.model_fields[head].annotation
+    sub = next((a for a in (ann, *get_args(ann)) if hasattr(a, "model_fields")), None)
+    return None if sub is None else _field(sub, rest)
+
+
 def _keywords(fn, model):
     sig = inspect.signature(fn)
     names = [n for n in sig.parameters if n not in CLIENT_ONLY]
@@ -102,28 +116,55 @@ def _keywords(fn, model):
 def test_every_client_keyword_is_a_model_field_with_the_same_default(tool):
     fn, model, renamed, _ = tool
     sig, names = _keywords(fn, model)
-    fields = model.model_fields
     for n in names:
         field = renamed.get(n, n)
-        assert field in fields, f"{fn.__qualname__}({n}=) is not a field of {model.__name__}"
+        f = _field(model, field)
+        assert f is not None, f"{fn.__qualname__}({n}=) is not a field of {model.__name__}"
         client_default = sig.parameters[n].default
         if client_default is None:
             continue    # the backend (or the cloud's extent) decides; docstring says what
-        assert client_default == fields[field].default, (
+        assert client_default == f.default, (
             f"{fn.__qualname__}({n}={client_default!r}) but {model.__name__}.{field} "
-            f"defaults to {fields[field].default!r}")
+            f"defaults to {f.default!r}")
 
 
 @pytest.mark.parametrize("tool", TOOLS, ids=_ids)
 def test_every_model_field_is_exposed_or_excluded_with_a_reason(tool):
     fn, model, renamed, excluded = tool
     _, names = _keywords(fn, model)
-    exposed = {renamed.get(n, n) for n in names}
+    exposed = {renamed.get(n, n) for n in names if "." not in renamed.get(n, n)}
     missing = set(model.model_fields) - exposed - set(excluded) - {"method", "shape"}
     assert not missing, (f"{model.__name__} fields {sorted(missing)} are neither "
                          f"keywords of {fn.__qualname__} nor EXCLUDED with a reason")
     stale = set(excluded) - set(model.model_fields) - set(_INPUT)
     assert not stale, f"EXCLUDED names {sorted(stale)}, which {model.__name__} no longer has"
+
+
+# The `source` a session tool sends is a PointSource, whose fields excluding
+# `source` above would otherwise hide (that is how the app's `max_points`
+# thinning went missing from the client).
+_POINT_SOURCE_EXCLUDED = {
+    "session_id": "the client's own session",
+    "source_path": "file input; the client always sends its session",
+    "ascii_format": "file input",
+    "allow_file_source": "file input",
+    "translation": "inline/flat-cloud offset; a session is already placed",
+    "want_colors": "geometry-only tools",
+    "want_extras": "geometry-only tools",
+    "include_misses": "misses are never fed to these tools",
+}
+_POINT_SOURCE_TOOLS = [pg.Cloud.qsm, pg.Cloud.skeleton, pg.Cloud.triangulate]
+
+
+@pytest.mark.parametrize("fn", _POINT_SOURCE_TOOLS, ids=lambda f: f.__qualname__)
+def test_every_point_source_field_is_exposed_or_excluded(fn):
+    renamed = next(t[2] for t in TOOLS if t[0] is fn)
+    exposed = {v.split(".", 1)[1] for v in renamed.values() if v.startswith("source.")}
+    missing = set(main.PointSource.model_fields) - exposed - set(_POINT_SOURCE_EXCLUDED)
+    assert not missing, (f"PointSource fields {sorted(missing)} are neither keywords of "
+                         f"{fn.__qualname__} nor in _POINT_SOURCE_EXCLUDED with a reason")
+    stale = set(_POINT_SOURCE_EXCLUDED) - set(main.PointSource.model_fields)
+    assert not stale, f"_POINT_SOURCE_EXCLUDED names {sorted(stale)}, which PointSource lacks"
 
 
 @pytest.mark.parametrize("fn", sorted({t[0] for t in TOOLS}, key=lambda f: f.__qualname__),
