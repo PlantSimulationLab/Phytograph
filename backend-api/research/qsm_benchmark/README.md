@@ -333,3 +333,29 @@ truth under the same definition, median 4 vs 4, mean absolute error 0.8–1.5
 (the all-rank-1 count gave 1.2–1.9). The Helios trees have few tiny rank-1
 shoots, so they do not show the density effect themselves; the redbuds read
 5 vs 8 because Helios never ends an axis at a codominant fork (convention).
+
+## Thinning method: stride vs seeded random (2026-11-24)
+
+The app thins with a row stride (`app`, `n120`); `phytograph.recipes` with a
+seeded uniform subsample (`r60`, `r60s1`, `r60s2`, `r120`; same draw as
+`recipes._thin`). Code v3.
+
+| Config | Demol bias / MAPE / CCC | larch | pine A | median time per tree |
+|---|---|---|---|---|
+| stride 60k (`app`) | −6.7% / 7.1% / 0.97 | −4.0% | −13.4% | 3.9 s |
+| random 60k, seeds 0/1/2 | −6.5 / −6.9 / −6.6%, MAPE 7.0–7.7% | −2.0 to −5.4% | −13.2 to −14.0% | 4.5 s |
+| stride 120k (`n120`) | −5.1% / 7.0% / 0.98 | −1.8% | −12.6% | 6.4 s |
+| random 120k (`r120`) | −5.3% / 7.2% / 0.98 | +1.2% | −12.5% | 7.9 s |
+
+- Per tree, stride vs random at 60k differ by 1.5% median (4.4% at the 90th
+  percentile), about the same as the random subsample's own seed-to-seed
+  spread (CV 1.2% median, 2.8% 90th percentile, 8.0% max on LXDC3).
+- DBH: −3.4 to −3.7% median, MAPE 4.0–4.4% in all four.
+- Synthetic (13 trees, hi / lo): stride 60k +0.5 / −3.2%, random 60k −3.0 /
+  +2.6%, stride 120k +6.7 / +3.0%, random 120k +8.9 / +8.2%.
+
+Conclusion: the method does not matter for accuracy (differences are within
+the sampling noise), and 120k buys ~1.5 points of Demol bias at ~1.7x the time
+while doing slightly worse on the synthetic trees, so 60k stays a sound
+default. A seeded random subsample is order-independent (no aliasing with a
+scanner raster or concatenated scans) at no accuracy cost.

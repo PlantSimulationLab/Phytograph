@@ -72,7 +72,7 @@ def load_rtwig() -> dict[str, dict]:
         return {r["tree"]: r for r in csv.DictReader(f)}
 
 
-CONFIG_ORDER = ["n30", "app", "n120", "n250", "full", "vox10", "vox20", "vox40"]
+CONFIG_ORDER = ["n30", "app", "r60", "r60s1", "r60s2", "n120", "r120", "n250", "full", "vox10", "vox20", "vox40"]
 
 
 def main(variant: str = "baseline") -> None:

@@ -16,6 +16,8 @@ Configurations:
                  QSM does (PointCloudViewer.tsx MAX_QSM_POINTS).
   ``full``    -- every point (the clouds are 80 k - 930 k points).
   ``n<K>``    -- stride-thinned to K thousand points, e.g. ``n120``.
+  ``r<K>[s<S>]`` -- seeded uniform random subsample to K thousand points
+                 (seed S, default 0), as phytograph.recipes does, e.g. ``r60s1``.
   ``vox<MM>`` -- voxel-thinned (one point per occupied voxel, the point nearest
                  the voxel centroid) at MM millimetres, e.g. ``vox20``.
 
@@ -55,6 +57,15 @@ def stride_thin(points: np.ndarray, cap: int) -> np.ndarray:
     return points[::step]
 
 
+def random_thin(points: np.ndarray, cap: int, seed: int = 0) -> np.ndarray:
+    """Seeded uniform subsample to at most `cap` points, in original order --
+    the same draw as phytograph.recipes._thin."""
+    if len(points) <= cap:
+        return points
+    keep = np.sort(np.random.default_rng(seed).choice(len(points), size=cap, replace=False))
+    return points[keep]
+
+
 def voxel_thin(points: np.ndarray, voxel: float) -> np.ndarray:
     """One representative point per occupied voxel: the point nearest its
     voxel's centroid (keeps real measured coordinates)."""
@@ -91,6 +102,9 @@ def run_one(cloud_path: str, config: str, out_dir: str, fit_variant: str = "base
         pts = stride_thin(pts, APP_MAX_POINTS)
     elif config.startswith("n"):
         pts = stride_thin(pts, int(config[1:]) * 1000)
+    elif config.startswith("r"):
+        k, _, sd = config[1:].partition("s")
+        pts = random_thin(pts, int(k) * 1000, int(sd or 0))
     elif config.startswith("vox"):
         pts = voxel_thin(pts, int(config[3:]) / 1000.0)
 

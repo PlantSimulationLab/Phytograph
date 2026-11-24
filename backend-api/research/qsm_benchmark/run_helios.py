@@ -41,9 +41,12 @@ DIAM_EDGES_CM = (0, 1, 2, 5, 10, 20, 1000)
 
 def _thin(points: np.ndarray, config: str) -> np.ndarray:
     sys.path.insert(0, str(HERE))
-    from run_demol import APP_MAX_POINTS, stride_thin, voxel_thin
+    from run_demol import APP_MAX_POINTS, random_thin, stride_thin, voxel_thin
     if config == "app":
         return stride_thin(points, APP_MAX_POINTS)
+    if config.startswith("r"):
+        k, _, sd = config[1:].partition("s")
+        return random_thin(points, int(k) * 1000, int(sd or 0))
     if config.startswith("n"):
         return stride_thin(points, int(config[1:]) * 1000)
     if config.startswith("vox"):
