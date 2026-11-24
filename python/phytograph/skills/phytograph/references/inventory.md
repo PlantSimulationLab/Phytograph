@@ -18,3 +18,20 @@ Part of the `phytograph` skill. `Cloud.tree_inventory` and `recipes.plot_invento
   slopes.
 
 `recipes.plot_inventory` counts each flag into its record and turns `no_stem` into an advisory.
+
+## Stand figures and the app's files
+
+- `inv.stand_summary(...)` gives what the app's Stand tab shows: stems/ha, basal area, QMD,
+  Lorey's height, cover and class tables. `inv.stand` is geometry only (plot area, crown
+  union); the per-hectare figures need the summary.
+- Trees below `min_dbh_cm=5` are left out by default, and dead ones when `edits` marks them
+  (`{tree_id: {"status": "dead"}}`). The area is the measured plot boundary unless you pass
+  `plot_area_m2`; a boundary fitted around few trees overstates density.
+- Biomass is opt-in: `biomass="chave2014"` (needs height and `wood_density`, g/cm3),
+  `"jenkins2003"` with a `jenkins_group` (trees past the group's data are counted in
+  `biomass_trees_beyond_equation_range`), or `"qsm"` with `qsms=cloud.tree_qsms()`.
+  `biomass_trees_missing` counts trees the method could not estimate; do not report a total
+  without it.
+- `inv.to_tree_list_csv`, `to_stem_curve_csv`, `to_stand_csv` and
+  `Inventory.to_tree_qsm_csv(path, qsms)` write the app's exports byte for byte. `inv.to_csv`
+  is a generic dump with other columns.

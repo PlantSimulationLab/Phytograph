@@ -80,8 +80,9 @@ def test_every_call_in_the_skill_binds_against_the_real_signature():
 
 def test_every_keyword_the_skill_names_belongs_to_some_tool():
     # `name=value` spans outside calls (tables, prose) must still be real keywords.
+    from _snippets import _RESULT_TYPES
     keywords = set()
-    for owner in (pg.Cloud, pg.Backend):
+    for owner in _RESULT_TYPES:
         for _, fn in inspect.getmembers(owner, callable):
             try:
                 keywords |= set(inspect.signature(fn).parameters)

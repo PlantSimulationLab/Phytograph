@@ -186,6 +186,8 @@ The [recipes](#recipes) use the app's choices.
 | `cloud.segment_wood()` | Column `wood_class`: `pg.WOOD` (1) or `pg.LEAF` (2). |
 | `cloud.segment_organs()` | Columns `plant_organ` and `leaflet_id` (uses an ML model). |
 | `cloud.tree_inventory()` | An `Inventory`: `.trees` (one dict per tree: `dbh_m`, `height_m`, `stem_base`, lean, crown, …), `.stem_curve`, `.stand`. Write it with `.to_csv()`. |
+| `inv.stand_summary(biomass="chave2014", ...)` | The **Stand** tab: stems/ha, basal area, QMD, Lorey's height, cover, class tables and above-ground biomass (Chave 2014, Jenkins 2003 by species group, or each tree's QSM volume). |
+| `inv.to_tree_list_csv(path)`, `to_stem_curve_csv`, `to_stand_csv`, `pg.Inventory.to_tree_qsm_csv(path, qsms)` | The Tree Inventory window's CSV exports, byte for byte. `cloud.tree_qsms()` keeps every tree's record, failed ones included (`qsms.failed`). |
 | `cloud.tree_qsms()` | `{tree_id: QSM}`, one QSM per segmented tree. |
 | `cloud.qsm()` | A `QSM` of the whole cloud as one tree: `.cylinders`, `.metrics` (height, trunk diameter, woody volume, …), `.to_csv()`. Thins the input to 60 000 points by a seeded uniform subsample, exactly as the app does (`max_points=None` for every point). |
 | `cloud.qsm(also=[other, ...])` | One QSM from several registered scans of the same tree, as **One QSM from all scans** does in the app. The scans are fused in world coordinates and thinned once. |

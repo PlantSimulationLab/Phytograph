@@ -1046,8 +1046,10 @@ class Cloud:
             w_growthlength=w_growthlength, w_area=w_area, w_colinear=w_colinear,
             axis_termination=axis_termination, fork_symmetry=fork_symmetry,
             tree_ids=None if tree_ids is None else [int(t) for t in tree_ids])
+        from .results import TreeQSMs
         res = self._post_tool("tree_qsm", body, stream=True)
-        out: Dict[int, QSM] = {}
+        out = TreeQSMs()
+        out.records = list(res.get("results") or [])
         for r in res.get("results") or []:
             if not r.get("success"):
                 import warnings

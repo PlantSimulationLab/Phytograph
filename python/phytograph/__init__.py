@@ -22,7 +22,7 @@ from .cloud import Cloud
 from .errors import (BackendNotFound, BackendStartError, Canceled, CostWarning,
                      PhytographError, VersionMismatch)
 from .results import (DEM, GROUND, LEAF, NOISE, NOISE_CLEAN, NON_GROUND, QSM, WOOD, Grid,
-                      Inventory, LADResult, LeafMesh, Material, Mesh, MultiRegistration, Registration, Scan, Skeleton, Trajectory)
+                      Inventory, LADResult, LeafMesh, Material, Mesh, MultiRegistration, Registration, Scan, Skeleton, Trajectory, TreeQSMs)
 from . import recipes  # noqa: E402  (after the classes it names in its type hints)
 
 
@@ -35,5 +35,5 @@ def skills_dir() -> _Path:
 
 __all__ = ["recipes", "skills_dir", "engine_identity", "Backend", "Cloud", "PhytographError", "BackendNotFound", "BackendStartError",
            "VersionMismatch", "Canceled", "CostWarning", "EXPECTED_BACKEND_VERSION", "__version__",
-           "DEM", "Material", "Mesh", "QSM", "Skeleton", "Inventory", "Registration", "MultiRegistration", "LADResult", "LeafMesh", "Scan", "Grid", "Trajectory",
+           "DEM", "Material", "Mesh", "QSM", "Skeleton", "Inventory", "Registration", "MultiRegistration", "LADResult", "LeafMesh", "Scan", "Grid", "Trajectory", "TreeQSMs",
            "GROUND", "NON_GROUND", "WOOD", "LEAF", "NOISE", "NOISE_CLEAN"]

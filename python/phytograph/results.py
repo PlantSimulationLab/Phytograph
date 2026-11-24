@@ -414,6 +414,127 @@ class Inventory:
     def stem_curve_to_csv(self, path: PathLike) -> Path:
         return _write_rows(path, self.stem_curve)
 
+    # The Tree Inventory window's Stand tab and its CSV exports (ports of
+    # standSummary.ts / treeInventory.ts, pinned by
+    # src/shared/treeInventory.contract.json). `edits` is the window's per-tree
+    # table: {tree_id: {"species": ..., "status": "live"|"dead"|"damaged"|
+    # "uncertain", "label": ...}}.
+
+    @staticmethod
+    def _stand_settings(min_dbh_cm, plot_area_m2, exclude_dead, dbh_class_cm, height_class_m,
+                        biomass, wood_density, jenkins_group) -> Dict[str, Any]:
+        from . import _inventory
+        if biomass not in _inventory.BIOMASS_METHODS:
+            raise ValueError(f"biomass must be one of {_inventory.BIOMASS_METHODS}, not {biomass!r}")
+        if jenkins_group not in _inventory.JENKINS_GROUPS:
+            raise ValueError(f"jenkins_group must be one of {sorted(_inventory.JENKINS_GROUPS)}")
+        return dict(min_dbh_cm=float(min_dbh_cm), plot_area_m2=plot_area_m2,
+                    exclude_dead=bool(exclude_dead), dbh_class_cm=float(dbh_class_cm),
+                    height_class_m=float(height_class_m), biomass=biomass,
+                    wood_density=float(wood_density), jenkins_group=jenkins_group)
+
+    @staticmethod
+    def _qsm_volumes(qsms: Optional[Mapping[int, "QSM"]]) -> Dict[int, float]:
+        return {int(k): float(q.metrics["total_woody_volume_m3"])
+                for k, q in (qsms or {}).items() if q.metrics.get("total_woody_volume_m3")}
+
+    def stand_summary(self, *, min_dbh_cm: float = 5.0, plot_area_m2: Optional[float] = None,
+                      exclude_dead: bool = True, dbh_class_cm: float = 5.0,
+                      height_class_m: float = 2.0, biomass: str = "none",
+                      wood_density: float = 0.5, jenkins_group: str = "mixed_hardwood",
+                      qsms: Optional[Mapping[int, "QSM"]] = None,
+                      edits: Optional[Mapping[int, Mapping[str, str]]] = None) -> Dict[str, Any]:
+        """The stand figures the app's Tree Inventory window shows: stems/ha,
+        basal area (m²/ha), QMD (cm), Lorey's height, mean and max height,
+        canopy cover, DBH and height class tables, and above-ground biomass.
+
+        Trees below ``min_dbh_cm`` are left out, and dead ones (``edits``)
+        with ``exclude_dead``. The area is ``plot_area_m2`` when given, else
+        the plot boundary the inventory measured. ``biomass``: ``"chave2014"``
+        (pantropical, needs DBH and height and ``wood_density`` in g/cm³),
+        ``"jenkins2003"`` (a US species group, ``jenkins_group``; trees past the
+        group's data are counted as extrapolated), ``"qsm"`` (woody volume of
+        each tree's QSM in ``qsms`` x ``wood_density``), or ``"none"``."""
+        from . import _inventory
+        s = self._stand_settings(min_dbh_cm, plot_area_m2, exclude_dead, dbh_class_cm,
+                                 height_class_m, biomass, wood_density, jenkins_group)
+        return _inventory.summarize_stand(self.trees, dict(edits or {}), s,
+                                          self.stand.get("plot_area_m2"),
+                                          self.stand.get("crown_union_area_m2"),
+                                          self._qsm_volumes(qsms))
+
+    def to_stand_csv(self, path: PathLike, *, scan_name: str = "", **settings: Any) -> Path:
+        """The app's stand CSV (``<scan>_stand.csv``): a ``metric,value,unit``
+        block and the class tables, for the settings of :meth:`stand_summary`
+        (pass the same keywords)."""
+        from . import _inventory
+        qsms, edits = settings.pop("qsms", None), settings.pop("edits", None)
+        sm = self.stand_summary(qsms=qsms, edits=edits, **settings)
+        s = self._stand_settings(**{**dict(min_dbh_cm=5.0, plot_area_m2=None, exclude_dead=True,
+                                           dbh_class_cm=5.0, height_class_m=2.0, biomass="none",
+                                           wood_density=0.5, jenkins_group="mixed_hardwood"),
+                                    **settings})
+        p = Path(path).expanduser()
+        p.write_text(_inventory.stand_csv(scan_name, sm, s), encoding="utf-8", newline="\n")
+        return p
+
+    def to_tree_list_csv(self, path: PathLike, *, scan_name: str = "",
+                         edits: Optional[Mapping[int, Mapping[str, str]]] = None,
+                         qsms: Optional[Mapping[int, "QSM"]] = None, biomass: str = "none",
+                         wood_density: float = 0.5, jenkins_group: str = "mixed_hardwood",
+                         min_dbh_cm: float = 5.0, exclude_dead: bool = True) -> Path:
+        """The app's tree list CSV (``<scan>_trees.csv``), byte for byte: one
+        row per tree, its edits, the DBH fit, crown and competition columns,
+        and each tree's QSM volume and biomass (for the trees the stand
+        filter keeps) when ``qsms`` / ``biomass`` are given. :meth:`to_csv` is
+        a different, generic file."""
+        from . import _inventory
+        edits = dict(edits or {})
+        vols = self._qsm_volumes(qsms)
+        bio = None
+        if biomass != "none":
+            s = self._stand_settings(min_dbh_cm, None, exclude_dead, 5.0, 2.0, biomass,
+                                     wood_density, jenkins_group)
+            keep = {t["tree_id"] for t in _inventory.stand_trees(self.trees, edits, s)}
+            bio = {t["tree_id"]: (_inventory.tree_biomass_kg(t, biomass, wood_density,
+                                                            vols.get(t["tree_id"]), jenkins_group)
+                                  if t["tree_id"] in keep else None) for t in self.trees}
+        p = Path(path).expanduser()
+        p.write_text(_inventory.tree_list_csv(scan_name, self.trees, edits, vols, bio,
+                                              biomass if biomass != "none" else None),
+                     encoding="utf-8", newline="\n")
+        return p
+
+    def to_stem_curve_csv(self, path: PathLike, *, scan_name: str = "") -> Path:
+        """The app's stem curve CSV (``<scan>_stem_curve.csv``)."""
+        from . import _inventory
+        p = Path(path).expanduser()
+        p.write_text(_inventory.stem_curve_csv(scan_name, self.stem_curve), encoding="utf-8",
+                     newline="\n")
+        return p
+
+    @staticmethod
+    def to_tree_qsm_csv(path: PathLike, qsms: Mapping[int, "QSM"], *, scan_name: str = "") -> Path:
+        """The app's per-tree QSM metrics CSV (``<scan>_qsm_metrics.csv``) from
+        :meth:`Cloud.tree_qsms`' result, failed trees included with their error."""
+        from . import _inventory
+        records = getattr(qsms, "records", None) or [q.raw for q in qsms.values()]
+        p = Path(path).expanduser()
+        p.write_text(_inventory.tree_qsm_csv(scan_name, records), encoding="utf-8", newline="\n")
+        return p
+
+
+class TreeQSMs(dict):
+    """:meth:`Cloud.tree_qsms`' result: ``{tree_id: QSM}`` for the trees that
+    succeeded, plus ``records``, every tree's backend record (failures with
+    their ``error``), which :meth:`Inventory.to_tree_qsm_csv` writes."""
+    records: List[Dict[str, Any]]
+
+    @property
+    def failed(self) -> Dict[int, str]:
+        return {int(r["tree_id"]): str(r.get("error")) for r in self.records
+                if not r.get("success")}
+
 
 # --------------------------------------------------------------------------
 # TreeQSM-layout CSV. Mirrors qsmToCylinderCsv in src/renderer/lib/qsmExport.ts;
