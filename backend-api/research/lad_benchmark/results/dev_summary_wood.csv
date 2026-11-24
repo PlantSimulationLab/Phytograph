@@ -1,0 +1,17 @@
+config,tool,total_err_pct,wood_est,wood_true
+beta,phytograph,-22,3.789,4.52
+beta,phytograph_noscreen,-22,3.789,4.52
+beta,voxladrt,-19.09,,
+beta,voxladrt30,-19.09,,
+sph,phytograph,-45.2,3.828,4.52
+sph,phytograph_noscreen,-45.2,3.828,4.52
+sph,voxladrt,-44.21,,
+sph,voxladrt30,-44.21,,
+tri,phytograph,-45.02,3.828,4.52
+tri,phytograph_noscreen,-45.02,3.828,4.52
+fill,phytograph,-45.02,3.828,4.52
+fill,phytograph_noscreen,-45.02,3.828,4.52
+nowood_beta,phytograph,-11.9,0,4.52
+nowood_beta,phytograph_noscreen,-11.9,0,4.52
+gapfill_beta,phytograph,-22,3.789,4.52
+gapfill_beta,phytograph_noscreen,-22,3.789,4.52

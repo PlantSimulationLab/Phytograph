@@ -118,15 +118,32 @@ def build_box(spec: SceneSpec, seed: int) -> Geometry:
 # Helios plants
 # ---------------------------------------------------------------------------------------
 
-def _object_tris(ctx, object_ids) -> np.ndarray:
+def _object_tris(ctx, object_ids, drop_back_faces: bool = False):
+    """Triangles of the objects' primitives. With ``drop_back_faces``, a primitive that
+    coincides with one already kept in the same object (centroid within 0.5 mm, normal
+    parallel or antiparallel) is dropped: some Helios leaf prototypes (the olive) build
+    each leaf as two coincident patches of opposite winding, front and back face, and a
+    leaf's one-sided area must count it once. Returns (tris, n_dropped)."""
     out = []
+    dropped = 0
     for oid in object_ids:
+        kept_c, kept_n = [], []
         for u in ctx.getObjectPrimitiveUUIDs(int(oid)):
             v = np.array([(q.x, q.y, q.z) for q in ctx.getPrimitiveVertices(int(u))], float)
+            if drop_back_faces:
+                c = v.mean(axis=0)
+                n = np.cross(v[1] - v[0], v[2] - v[0])
+                n /= max(np.linalg.norm(n), 1e-300)
+                if any(np.linalg.norm(c - kc) < 5e-4 and abs(n @ kn) > 0.999
+                       for kc, kn in zip(kept_c, kept_n)):
+                    dropped += 1
+                    continue
+                kept_c.append(c)
+                kept_n.append(n)
             out.append(v[[0, 1, 2]])
             if len(v) == 4:
                 out.append(v[[0, 2, 3]])
-    return np.array(out, float).reshape(-1, 3, 3)
+    return np.array(out, float).reshape(-1, 3, 3), dropped
 
 
 def _plant_tris(model: str, age: float, seed: int, base=(0.0, 0.0, 0.0)):
@@ -139,9 +156,9 @@ def _plant_tris(model: str, age: float, seed: int, base=(0.0, 0.0, 0.0)):
             pid = pa.buildPlantInstanceFromLibrary(base_position=vec3(*base), age=float(age))
             leaf_ids = pa.getPlantLeafObjectIDs(pid)
             wood_ids = pa.getPlantInternodeObjectIDs(pid) + pa.getPlantPetioleObjectIDs(pid)
-            leaf = _object_tris(ctx, leaf_ids)
-            wood = _object_tris(ctx, wood_ids)
-    return leaf, wood
+            leaf, n_back = _object_tris(ctx, leaf_ids, drop_back_faces=True)
+            wood, _ = _object_tris(ctx, wood_ids)
+    return leaf, wood, n_back
 
 
 def build_plant(spec: SceneSpec, seed: int) -> Geometry:
@@ -149,20 +166,23 @@ def build_plant(spec: SceneSpec, seed: int) -> Geometry:
     if spec.kind == "row":
         leaf, wood = [], []
         n, s = p["n"], p["spacing"]
+        n_back = 0
         for i in range(n):
             x = (i - (n - 1) / 2) * s
-            l_, w_ = _plant_tris(p["model"], p["age"], seed * 100 + i, base=(x, 0.0, 0.0))
+            l_, w_, b_ = _plant_tris(p["model"], p["age"], seed * 100 + i, base=(x, 0.0, 0.0))
             leaf.append(l_)
             wood.append(w_)
+            n_back += b_
         leaf, wood = np.concatenate(leaf), np.concatenate(wood)
     else:
-        leaf, wood = _plant_tris(p["model"], p["age"], seed)
+        leaf, wood, n_back = _plant_tris(p["model"], p["age"], seed)
     keep_wood = spec.wood
     allv = np.concatenate([leaf.reshape(-1, 3)] + ([wood.reshape(-1, 3)] if keep_wood else []))
     grid = grid_around(allv.min(0), allv.max(0), z_floor=0.0)
     return Geometry(leaf, wood if keep_wood else np.zeros((0, 3, 3)), grid,
                     meta=dict(kind=spec.kind, model=p["model"], age_days=p["age"], seed=seed,
                               n_plants=p.get("n", 1), wood_kept=keep_wood,
+                              back_faces_dropped=int(n_back),
                               wood_area_dropped=float(tri_area(wood).sum()) if not keep_wood else 0.0))
 
 

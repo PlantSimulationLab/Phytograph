@@ -42,7 +42,8 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import (MAX_PROCS, MAX_RETURNS, SCAN_CONFIGS, SCENES, SCENES_DIR, SPLIT_SEED,
-                    THREAD_ENV, VOXEL_SIZES, Grid, matrix, scanner_ring, scene_dir)
+                    THREAD_ENV, VOXEL_SIZES, Grid, diag_matrix, matrix, scanner_ring,
+                    scene_dir)
 
 MISS_RANGE = 1000.0
 
@@ -269,7 +270,7 @@ def main() -> None:
     ap.add_argument("--jobs", type=int, default=2)
     args = ap.parse_args()
     jobs = min(args.jobs, MAX_PROCS)
-    todo = [(s, c) for s, c in matrix()
+    todo = [(s, c) for s, c in matrix() + diag_matrix(args.scans or [])
             if (not args.scenes or s in args.scenes) and (not args.scans or c in args.scans)]
     # Geometry + truth first, one process per scene, so scan jobs never race on it.
     scenes = sorted({s for s, _ in todo})

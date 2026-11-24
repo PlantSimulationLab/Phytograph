@@ -104,9 +104,9 @@ SCENES: Dict[str, SceneSpec] = {s.name: s for s in [
     SceneSpec("row", "row", dict(model="pistachio", age=1000, n=3, spacing=2.5)),
     # Second tier: the almond with its wood kept, for the leaf/wood split.
     SceneSpec("almond_wood", "plant", dict(model="almond", age=1300), wood=True),
-    # Diagnostics: the same plants with every leaf moved to a uniformly random position
-    # inside its own 0.25 m cell (orientation and per-cell leaf area kept). Clumping
-    # within a cell is removed, so any remaining error is the inversion's own.
+    # Diagnostics: the same plants with every leaf triangle moved to a uniformly random
+    # position inside its own 0.25 m cell (orientation and per-cell leaf area kept), which
+    # removes the aggregation of foliage within a cell.
     SceneSpec("almond_shuf", "shuffle", dict(base="almond", cell=0.25), diag=True),
     SceneSpec("olive_shuf", "shuffle", dict(base="olive", cell=0.25), diag=True),
 ]}
@@ -124,6 +124,13 @@ def matrix() -> List[Tuple[str, str]]:
                 continue
             out.append((s.name, c))
     return out
+
+
+def diag_matrix(scans) -> List[Tuple[str, str]]:
+    """(scene, scan) pairs for diagnostic scans asked for by name: every leaf-only,
+    non-diagnostic scene."""
+    return [(s.name, c) for c in scans if c in DIAG_SCANS
+            for s in SCENES.values() if not s.wood and not s.diag]
 
 
 def scene_dir(split: str, scene: str, scan: str) -> Path:

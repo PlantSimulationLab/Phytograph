@@ -11,14 +11,15 @@
 # the angle converted to radians (angle.name = "angleMeanRad"); with as_shipped = 1 the
 # package's own default (angle.name = "angleMean") is used instead.
 #
-# Usage: Rscript amapvox_pad.R <in.vox> <out.csv> <as_shipped 0|1> <lad> [mu nu]
+# Usage: Rscript amapvox_pad.R <in.vox> <out.csv> <as_shipped 0|1> <pad_max|default> <lad> [mu nu]
 #   lad = "spherical" | "twoParamBeta" (then mu, nu in AMAPVox's own convention:
 #   leaf inclination t = 2 thetaL / pi ~ Beta(shape1 = mu, shape2 = nu))
 args <- commandArgs(trailingOnly = TRUE)
 suppressPackageStartupMessages(library(AMAPVox))
 vx <- readVoxelSpace(args[1])
 as_shipped <- args[3] == "1"
-lad <- args[4]
+padmax <- if (args[4] == "default") 5 else as.numeric(args[4])
+lad <- args[5]
 vx@data[, angleMeanRad := angleMean * pi / 180]
 angle <- if (as_shipped) "angleMean" else "angleMeanRad"
 vars <- c("transmittance", "attenuation_FPL_unbiasedMLE", "attenuation_PPL_MLE",
@@ -26,9 +27,10 @@ vars <- c("transmittance", "attenuation_FPL_unbiasedMLE", "attenuation_PPL_MLE",
 vars <- vars[vars %in% names(vx@data)]
 if (lad == "twoParamBeta") {
   pad <- plantAreaDensity(vx, variable.name = vars, lad = lad, angle.name = angle,
-                          mu = as.numeric(args[5]), nu = as.numeric(args[6]))
+                          pad.max = padmax, mu = as.numeric(args[6]), nu = as.numeric(args[7]))
 } else {
-  pad <- plantAreaDensity(vx, variable.name = vars, lad = lad, angle.name = angle)
+  pad <- plantAreaDensity(vx, variable.name = vars, lad = lad, angle.name = angle,
+                          pad.max = padmax)
 }
 keep <- c("i", "j", "k", "nbSampling", "nbEchos", "lgTotal", "lMeanTotal", "angleMean")
 keep <- keep[keep %in% names(vx@data)]

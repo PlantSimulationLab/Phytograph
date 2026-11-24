@@ -22,6 +22,7 @@
    AMAPVox's voxel file gives angleMean in degrees and computeG() expects radians, which
    plantAreaDensity() does not convert; the primary outputs pass the angle in radians
    (amapvox_pad.R), and "beta_asis" keeps the package's own call for comparison.
+   "beta_nocap" lifts the pad.max = 5 cap (side variant; the cap binds in dense voxels).
 
 Beta convention: Phytograph draws t = 2 thetaL / pi ~ Beta(nu, mu) (mean nu/(mu+nu));
 AMAPVox's dtwoParamBeta uses dbeta(t, mu, nu) (mean mu/(mu+nu)). The same distribution
@@ -51,7 +52,7 @@ JDK = TOOLS / "jdk-21.0.13.1-full.jdk"
 AMAPVOX_JAR = TOOLS / "AMAPVox" / "java" / "amapvox.main" / "target" / "AMAPVox-2.4.2.jar"
 AMAPVOX_DEPS = TOOLS / "AMAPVox" / "java" / "amapvox.main" / "target" / "dependency"
 RLIB = TOOLS / "Rlib"
-CONFIGS = ("beta", "sph", "beta_asis")
+CONFIGS = ("beta", "sph", "beta_asis", "beta_nocap")
 PRIMARY = "pad_attenuation_FPL_unbiasedMLE"
 
 
@@ -182,7 +183,8 @@ def run_one(split: str, scene: str, scan: str, voxel: float, force=False) -> dic
     renv = thread_env({"R_LIBS_USER": str(RLIB)})
     for cfg in CONFIGS:
         args = ["Rscript", str(HERE / "amapvox_pad.R"), str(vox), str(csvs[cfg]),
-                "1" if cfg.endswith("_asis") else "0"]
+                "1" if cfg.endswith("_asis") else "0",
+                "1e9" if cfg.endswith("_nocap") else "default"]
         if cfg.startswith("beta"):
             # swap into AMAPVox's convention (see module docstring)
             args += ["twoParamBeta", repr(truth["beta_nu"]), repr(truth["beta_mu"])]
@@ -193,7 +195,12 @@ def run_one(split: str, scene: str, scan: str, voxel: float, force=False) -> dic
         t_pad[cfg] = time.perf_counter() - t1
         if rr.returncode != 0:
             raise RuntimeError(f"plantAreaDensity failed: {rr.stderr[-800:]}")
+    import re as _re
+    log = (rd / f"java_v{voxel:g}.log").read_text() if (rd / f"java_v{voxel:g}.log").exists() else ""
+    m = _re.search(r"Shots summary: processed (\d+), discarded (\d+), out (\d+)", log)
+    rec_counts = dict(processed=int(m.group(1)), discarded=int(m.group(2)), out=int(m.group(3))) if m else {}
     rec = dict(tool="amapvox", split=split, scene=scene, scan=scan, voxel=voxel,
+               java_shot_counts=rec_counts,
                seconds_voxelisation=t_vox, seconds_pad=t_pad,
                shots=json.loads((rd / "shots.json").read_text()))
     js.parent.mkdir(parents=True, exist_ok=True)

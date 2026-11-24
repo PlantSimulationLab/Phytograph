@@ -191,6 +191,8 @@ def _read_gap_paths(work: Path, n_pos: int, g: Grid, voxel: float) -> np.ndarray
             f = work / f"ScanPos{p}lewos.bin_statistics_{kind}.txt"
             a = np.loadtxt(f, skiprows=2 if kind == "gaps" else 0, ndmin=2)
             if a.size == 0:
+                if kind == "gaps":   # every written pulse enters the box: never empty
+                    raise RuntimeError(f"empty VoxLAD_RT gap statistics: {f}")
                 continue
             ijk = np.rint((a[:, :3] - np.asarray(g.lo)) / voxel).astype(int)
             np.add.at(tot, (ijk[:, 0], ijk[:, 1], ijk[:, 2]), a[:, 6])
@@ -213,8 +215,14 @@ def run_one(split: str, scene: str, scan: str, voxel: float, force=False) -> dic
     t_exp = time.perf_counter() - t_exp
     patch_scripts(trace, voxel, n_pos, beta_bins(truth["beta_mu"], truth["beta_nu"]), "Bartlett")
     t_trace = 0.0
-    if not (trace / f"ScanPos{n_pos}lewos.bin_statistics_hits.txt").exists() or force:
+    sentinel = trace / "trace_done.json"
+    # File 11 opens each position's output files as it starts that position, so after a
+    # crash a partial last file exists; only a sentinel written on a clean exit counts.
+    if not sentinel.exists() or force:
         t_trace = _matlab(trace, "vx_trace")
+        sentinel.write_text(json.dumps(dict(seconds=t_trace)))
+    else:
+        t_trace = json.loads(sentinel.read_text())["seconds"]
     path_tot = _read_gap_paths(trace, n_pos, g, voxel)
     rec = dict(tool="voxladrt", split=split, scene=scene, scan=scan, voxel=voxel,
                export=exp, seconds_export=t_exp, seconds_trace=t_trace, seconds_stats={})

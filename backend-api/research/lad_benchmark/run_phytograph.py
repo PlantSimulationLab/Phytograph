@@ -37,7 +37,8 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import (BACKEND, BASE_VOXEL, MAX_PROCS, OUT, SCAN_CONFIGS, SCENES, SCENES_DIR,
-                    THREAD_ENV, VOXEL_SIZES, Grid, matrix, run_dir, scene_dir)
+                    THREAD_ENV, VOXEL_SIZES, Grid, diag_matrix, matrix, run_dir,
+                    scene_dir)
 
 CONFIGS = ("tri", "beta", "sph")
 # Ablations, each on the scans where it means something (see jobs_for)
@@ -256,7 +257,7 @@ def run_one(split: str, scene: str, scan: str, voxel: float, config: str, force=
 
 def jobs_for(split, scenes=None, scans=None, configs=CONFIGS):
     out = []
-    for s, c in matrix():
+    for s, c in matrix() + diag_matrix(scans or []):
         if (scenes and s not in scenes) or (scans and c not in scans):
             continue
         voxels = VOXEL_SIZES if c == "base" else (BASE_VOXEL,)

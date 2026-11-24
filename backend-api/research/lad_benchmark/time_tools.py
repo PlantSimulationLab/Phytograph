@@ -97,7 +97,7 @@ def main_cli() -> None:
         tmpcsv = rd / f"timing_pad_v{v:g}.csv"
         rec["amapvox_pad_s"] = _t(["Rscript", str(HERE / "amapvox_pad.R"),
                                    str(rd / f"voxels_v{v:g}.vox"), str(tmpcsv), "0",
-                                   "twoParamBeta", repr(truth["beta_nu"]),
+                                   "default", "twoParamBeta", repr(truth["beta_nu"]),
                                    repr(truth["beta_mu"])], renv)
         tmpcsv.unlink(missing_ok=True)
         # VoxLAD_RT (rewrites the trace outputs in place; deterministic)

@@ -6,7 +6,8 @@ Helios is k-major, VoxLAD_RT y-first, AMAPVox i/j/k). For each run:
     est       LAD per voxel, NaN where the tool gives no estimate
     retained  voxels the tool itself reports as measured:
                 Phytograph  finite and not under_sampled (its occlusion screen)
-                AMAPVox     finite (plantAreaDensity's pulse.min = 5 and pad.max = 5 cap)
+                AMAPVox     finite (plantAreaDensity's pulse.min = 5; values above pad.max = 5
+                            are capped at 5 and counted in n_capped; amapvox_nocap lifts it)
                 VoxLAD_RT   probed (total path > 0); "voxladrt30" also requires a total
                             path >= 30 m, the threshold of its File 13
 
@@ -87,7 +88,8 @@ def load_amapvox(split, scene, scan, voxel, config, g, column="pad_attenuation_F
     est[d["i"], d["j"], d["k"]] = d[column]
     nsamp = np.zeros(dims)
     nsamp[d["i"], d["j"], d["k"]] = d["nbSampling"]
-    return dict(est=est, retained=np.isfinite(est), extra=dict(nbSampling=nsamp))
+    return dict(est=est, retained=np.isfinite(est), extra=dict(nbSampling=nsamp),
+                n_capped=int((d[column] >= 5 - 1e-9).sum()) if config != "beta_nocap" else 0)
 
 
 def load_voxladrt(split, scene, scan, voxel, config, g, screened=False):
@@ -198,7 +200,7 @@ def phyto_extras(r, truth_la, true_g, V):
 
 
 # Variants scored alongside a comparison but never allowed to shrink its common set.
-SIDE_VARIANTS = ("voxladrt30", "amapvox_asis", "phytograph_noscreen")
+SIDE_VARIANTS = ("voxladrt30", "amapvox_asis", "amapvox_nocap", "phytograph_noscreen")
 CONFIGS_SCORED = ("beta", "sph", "tri", "fill", "first_beta", "nowood_beta", "gapfill_beta")
 
 
@@ -216,7 +218,26 @@ def runs_for(split, scene, scan, voxel, config, g):
         out["voxladrt30"] = load_voxladrt(split, scene, scan, voxel, config, g, screened=True)
     if config == "beta":
         out["amapvox_asis"] = load_amapvox(split, scene, scan, voxel, "beta_asis", g)
+        out["amapvox_nocap"] = load_amapvox(split, scene, scan, voxel, "beta_nocap", g)
+    if SCENES[scene].wood:
+        # AMAPVox has no leaf/wood split: its PAD holds wood too, so it is not scored
+        # against leaf truth on the wood scene (PROTOCOL.md).
+        for k in ("amapvox", "amapvox_asis", "amapvox_nocap"):
+            out.pop(k, None)
     return {k: v for k, v in out.items() if v is not None}
+
+
+def count_check(split, scene, scan, voxel):
+    """Pulses AMAPVox processed (entered its voxel space) against pulses written for
+    VoxLAD_RT (entering the grid): the same beams must reach both."""
+    a = OUT / "amapvox" / split / f"{scene}__{scan}__v{voxel:g}.json"
+    v = run_dir("voxladrt", split, scene, scan) / f"v{voxel:g}" / "trace" / "export.json"
+    if not (a.exists() and v.exists()):
+        return {}
+    proc = json.loads(a.read_text()).get("java_shot_counts", {}).get("processed")
+    written = json.loads(v.read_text())["written"]
+    return dict(amapvox_shots_processed=proc, voxladrt_pulses_written=written,
+                pulse_counts_match=int(proc == written) if proc is not None else np.nan)
 
 
 def score_split(split: str) -> pd.DataFrame:
@@ -246,6 +267,10 @@ def score_split(split: str) -> pd.DataFrame:
                     row = dict(split=split, scene=scene, scan=scan, voxel=voxel, config=config,
                                tool=tool, wood_scene=SCENES[scene].wood)
                     row.update(score_run(r, la, common, V, true_total))
+                    if "n_capped" in r:
+                        row["n_capped"] = r["n_capped"]
+                    if tool == "phytograph":
+                        row.update(count_check(split, scene, scan, voxel))
                     own = veg & r["retained"]
                     row.update({f"own_{k}": v for k, v in
                                 _vox_metrics(r["est"], la / V, own & np.isfinite(r["est"])).items()})
