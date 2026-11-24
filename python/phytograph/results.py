@@ -469,6 +469,34 @@ class QSM:
         res = self._post("/api/qsm/leaves", body, "adding leaves")
         return Mesh._from_textured_json(res)
 
+    def summary(self, *, breast_height_m: float = 1.3, angle_bins: int = 18,
+                height_bins: int = 20) -> Dict[str, Any]:
+        """The numbers the app's QSM results window shows, computed from this
+        model (no backend call), as in the app:
+
+        * ``coverage``: how completely the scan saw the wood, volume-weighted so
+          the trunk and scaffolds dominate. ``grade`` is ``high`` / ``moderate``
+          / ``low`` on ``vol_mean_trust``. An occlusion diagnostic, not a
+          pass/fail: ``low`` means the model infers more than it measures
+          (add scan positions), not that the fit is wrong.
+        * ``dbh_mm``: diameter (mm) interpolated from the trunk taper at
+          ``breast_height_m`` above the tree base; ``None`` when the trunk does
+          not span that height (never extrapolated).
+        * ``taper``: trunk cylinders as ``height_m`` / ``diameter_mm`` /
+          ``low_coverage``, base to top.
+        * ``branch_angles_deg`` and ``branch_angle_histogram`` (0-90°,
+          ``angle_bins`` bins): each shoot's fork angle against its parent.
+        * ``height_profile``: woody volume and length in ``height_bins`` bands.
+        * ``surf_cov_histogram``, ``mad_histogram`` (mm, 0-20 with overflow).
+        * ``shoots``: the per-shoot table (rank, length, base diameter, fork
+          angle, child count, volume-weighted coverage).
+
+        ``metrics`` already holds the whole-tree figures and the fractal
+        dimension the window also shows."""
+        from . import _qsm_summary
+        return _qsm_summary.summary(self.cylinders, self.shoots, breast_height_m=breast_height_m,
+                                    angle_bins=angle_bins, height_bins=height_bins)
+
     def to_obj(self, path: PathLike, *, color_mode: str = "rank", color: str = "#8b6f47",
                bark: Optional[Union[str, PathLike, bytes]] = None, tile_size: float = 0.25,
                leaves: Optional["Mesh"] = None) -> Path:
