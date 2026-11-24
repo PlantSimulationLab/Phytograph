@@ -272,6 +272,39 @@ PyInstaller bundle from the cache, set `PHYTOGRAPH_TEST_REAL_ARCHIVE=1`
 (`test_real_bundle_archive`): it packs about 1 GB, so it is opt-in. Run it
 after touching the packer or the bundle layout.
 
+## Covering every workflow
+
+The goal is that every workflow the app offers runs from `import phytograph`.
+`backend-api/tests/test_scripting_client_routes.py` keeps that honest: every
+backend route is called by the client, listed in `PLANNED` (with its phase), or
+listed in `EXCLUDED` (with the reason a script never needs it). A new endpoint
+fails the test until someone decides which, and a client call to a route that
+does not exist fails it too.
+
+A wrapper is done when:
+
+- it has an explicit signature, pinned against its request model by
+  `test_scripting_client_signatures.py` (nested `PointSource` fields included);
+- a test against the real backend checks a concrete result, not just that it
+  ran;
+- if it takes or returns a coordinate, a test runs it through
+  `in_both_frames` (`python/tests/conftest.py`) and compares the unshifted and
+  shifted answers. The backend stores positions with `world_shift` subtracted,
+  and several endpoints take or return that stored frame;
+- the scripting guide and the agent skill describe it;
+- its route has left `PLANNED`, and whether `python -m phytograph run` exposes
+  it is decided.
+
+**Defaults.** A wrapper keeps its request model's defaults, which the signature
+test enforces. Where the app's panel uses another value, the recipe uses the
+app's, and the skill's "Where the API's defaults are not the app's" table says
+so.
+
+**Where logic lives.** When a workflow step exists only in the renderer, a
+computed number moves to the backend so there is one definition. A file writer
+is ported to Python and pinned to a contract JSON that Vitest and pytest both
+assert, as `QSM.to_treeqsm_csv` is (`src/shared/qsmTreeqsmCsv.contract.json`).
+
 ## Not yet
 
 - **An older-glibc Linux build** (manylinux-style), so HPC systems on RHEL/Rocky

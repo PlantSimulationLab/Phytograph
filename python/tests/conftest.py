@@ -64,3 +64,20 @@ def write_ptx(path: Path, blocks) -> Path:
                     out.append(f"{x:.6f} {y:.6f} {z:.6f} 0.25 128 64 32")
     path.write_text("\n".join(out) + "\n")
     return path
+
+
+# A georeferenced frame for frame tests: a UTM-sized easting/northing.
+LARGE_SHIFT = (612_000.0, 4_270_000.0, 85.0)
+
+
+def in_both_frames(backend, path, fn, *, shift=LARGE_SHIFT, **open_kw):
+    """``(plain, shifted)``: ``fn(cloud)`` on ``path`` opened with no shift and
+    with ``world_shift=shift``. The backend stores positions with the shift
+    subtracted and several endpoints take or return coordinates in that stored
+    frame, so every tool that takes or returns a coordinate must give the same
+    world answer both ways. Compare the two results in the test."""
+    out = []
+    for s in (None, list(shift)):
+        with backend.open(path, world_shift=s, **open_kw) as cloud:
+            out.append(fn(cloud))
+    return out[0], out[1]
