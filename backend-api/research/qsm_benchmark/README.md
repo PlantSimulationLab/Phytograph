@@ -365,3 +365,56 @@ merging, by a seeded uniform subsample to 60 000 points
 (`backend-api/qsm/thin.py`; `QSMBuildRequest.max_points` / `thin_seed`,
 `TreeQSMRequest.max_points_per_tree` / `thin_seed`, `Cloud.qsm(max_points=60_000)`).
 That is the benchmark's `r60`; `app` keeps its old stride meaning.
+
+## Compute time and other tools (2026-11-24)
+
+`compete.py` runs Phytograph, TreeQSM, AdTree and raycloudtools on the 65 Demol
+trees: same machine (Apple M2 Pro, 16 GB, macOS 26.7), same recentred clouds
+(full published resolution; Phytograph also at its 60k default), single-threaded
+(MATLAB `-singleCompThread`, `OMP_NUM_THREADS=1`), one tool and one tree at a
+time. Results: `results/compete_*.csv`.
+
+Tools, built under `example-datasets/qsm_benchmark/tools/` (gitignored):
+- TreeQSM v2.4.1 (InverseTampere/TreeQSM 6630bbf), MATLAB R2026a, run per tree
+  with the authors' optimal inputs (`qsm.rundata.inputs` of the published
+  models). This MATLAB lacks the Statistics toolbox, so `tools/matlab_shims/pdist2.m`
+  supplies the Euclidean `pdist2(X, Y)` TreeQSM calls. MATLAB's JIT crashed once
+  (after 58 trees); the runner resumes.
+- AdTree (tudelft3d/AdTree 3ca1ad5), Homebrew Boost. Volume = truncated cones
+  along its exported skeleton (per-vertex radius). It exits nonzero after
+  writing its outputs; success = skeleton file present.
+- raycloudtools (csiro-robotics/raycloudtools 69a1e1d) with Eigen 3.4 and
+  libnabo (e13befe, patched to C++14) built locally and Homebrew libomp; one-line
+  patch to raylib/CMakeLists.txt to split the OpenMP flags for AppleClang.
+  Input: `rayimport cloud.ply ray 0,0,-10 --max_intensity 0` (no scanner
+  positions; bounded rays) and `rayextract trees` with a flat ground grid
+  (0.2 m vertex spacing) just under the tree base, since trees grow from
+  ground-mesh vertices. Volume = sum of pi r^2 L over its segments.
+
+Timed: Phytograph and TreeQSM in-process (reconstruction only); AdTree and
+`rayextract` as process wall time (including their own input reading).
+
+| Tool | Median s / tree | Total min (65) | Bias | MAPE | CCC |
+|---|---|---|---|---|---|
+| Phytograph, 60k | 4.8 | 5.2 | −6.5% | 7.0% | 0.97 |
+| Phytograph, every point | 15.7 | 20.5 | −3.8% | 7.7% | 0.98 |
+| raycloudtools | 1.0 | 1.3 | −9.6% | 11.4% | 0.95 |
+| AdTree | 4.4 | 5.9 | +156% | 178% | 0.10 |
+| TreeQSM v2.4.1, one run | 61.8 | 89.0 | +61% | 67% | 0.62 |
+| TreeQSM published (v2.3, optimized) | — | — | +21.8% | 25.9% | 0.86 |
+
+- TreeQSM is ~4.6x slower than Phytograph at full resolution per tree (5.4x
+  above 500k points; larch 1.1M points 366 s). The published models needed a
+  70-model parameter search per tree (Demol et al. 2021): ~72 min per tree,
+  ~104 h for the 65 trees on this machine, extrapolated from the single runs.
+- Our v2.4.1 single runs read 1.30x (median) the published v2.3 models with the
+  same inputs, so TreeQSM accuracy should be quoted from the published models;
+  our runs serve for timing only.
+- AdTree is bimodal: a quarter of trees within +18% (FEXC5 +3%), half 1.6–13x;
+  on the worst its trunk is ~3x too thick its whole height (PSYLB9: DBH 18 cm,
+  AdTree up to 53 cm), from the base radius it scales the tree from.
+- raycloudtools is ~5x faster than Phytograph's default and close in accuracy on
+  ash and beech (+1% / −5%), weaker on larch (−26%, CCC 0.51) and pine (−18% /
+  −9%). Its default output has no branch grouping (section_id unique per
+  segment) and no ranks; AdTree exports a skeleton graph without branch ids or
+  order, and a branch mesh in thousands of unjoined pieces.
