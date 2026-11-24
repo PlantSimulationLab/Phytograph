@@ -159,9 +159,12 @@ underestimated; the errors partly cancel in the total.
   app default it is −4%).
 - **Scots pine** reads 7–13% low; part of that may be the reference, since
   the pines were scanned and possibly weighed with needles.
-- **Scaffold count still depends on density** (median 23 at 30 000 points to
-  46 with every point on the harvested trees): a denser cloud resolves more
-  side branches, and some of them pass the size floors for a scaffold.
+- **Scaffold count** used to depend on density (median 23 rank-1 shoots at
+  30 000 points, 46 with every point, on the harvested trees), because a
+  denser scan resolves more small shoots on the trunk. It now counts only
+  structural rank-1 shoots (at least 1% of the tree's branch length), which
+  gives the same median (13–14) at every density and, on the synthetic
+  trees, a mean error of about one scaffold against the truth.
 - **Fine-branch radii** are modeled, not measured: below the scanner's
   resolution a branch's radius comes from the taper through the measured
   cylinders down to the **twig radius**, so that setting matters on trees

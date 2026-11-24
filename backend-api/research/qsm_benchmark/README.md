@@ -315,3 +315,21 @@ with density (23 at n30 to 46 at full).
 
 Stem diameter within ±1% at 5 mm noise (+32% median at 15 mm noise). The 2–5 cm
 class goes more negative (hi full −21%, was −8%).
+
+## Scaffold count (2026-11-24)
+
+`n_scaffolds` counted every rank-1 shoot; on Demol (v3) the median rose from 23
+(n30) to 46 (full). `scaffold_defs.py` compares definitions on the stored
+outputs: counting only rank-1 shoots whose subtree carries >= 1% of the tree's
+GrowthLength (= ContinuationOptions.min_arm_fraction, the axis-termination
+"structural arm" floor, so no new parameter) gives medians 13 / 14 / 14 / 13 /
+13 / 12 at n30 / app / n120 / n250 / full / vox20, per-tree full/n30 ratio
+1.00 (IQR 0.89–1.14), CV 0.12 (raw count 0.30). Base-radius and subtree-volume
+floors were less stable. Shipped in `qsm/metrics.py::compute_metrics`; the raw
+count stays in `per_rank[1].n_shoots`.
+
+Synthetic trees (variant `v3s`, hi/lo x n30/app/full/vox20): recon vs exact
+truth under the same definition, median 4 vs 4, mean absolute error 0.8–1.5
+(the all-rank-1 count gave 1.2–1.9). The Helios trees have few tiny rank-1
+shoots, so they do not show the density effect themselves; the redbuds read
+5 vs 8 because Helios never ends an axis at a codominant fork (convention).

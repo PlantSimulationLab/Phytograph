@@ -47,7 +47,13 @@ class QSMMetrics:
     tree_height_m: float  # vertical extent (max z - min z of all cylinders)
 
     # Structure counts.
-    n_scaffolds: int  # rank-1 shoots (primary scaffolds)
+    # STRUCTURAL rank-1 shoots: those whose subtree carries at least
+    # ContinuationOptions.min_arm_fraction (1%) of the tree's GrowthLength. Not
+    # every rank-1 shoot: a denser scan resolves more small shoots on the trunk,
+    # which doubled the raw count from 30k points to full density on the Demol
+    # harvest trees (median 23 -> 46) while this count stayed put (13 -> 13).
+    # The raw count is per_rank[rank 1].n_shoots.
+    n_scaffolds: int
     n_shoots_total: int
     max_rank: int
 
@@ -109,8 +115,38 @@ def _trunk_base_cylinder(qsm: QSM):
     return min(pool, key=lambda c: min(c.start[2], c.end[2]))
 
 
-def compute_metrics(qsm: QSM) -> QSMMetrics:
-    """Compute the whole-tree horticultural summary for a finished QSM."""
+def _structural_scaffolds(qsm: QSM, by_id: dict, min_fraction: float | None) -> int:
+    """Rank-1 shoots whose subtree carries >= min_fraction of the tree's total
+    GrowthLength (distal length). The floor is the one axis termination uses to
+    call a fork's arm structural (ContinuationOptions.min_arm_fraction), so
+    "scaffold" means the same thing in both places."""
+    from .continuation import ContinuationOptions
+    from .radius import growth_length
+
+    frac = ContinuationOptions().min_arm_fraction if min_fraction is None else min_fraction
+    rank1 = [s for s in qsm.shoots if s.rank == 1 and s.cylinder_ids]
+    if not rank1:
+        return 0
+    gl = growth_length(qsm, by_id)
+    tree_gl = sum(gl[c.cyl_id] for c in qsm.cylinders if c.parent_id not in by_id)
+    floor = frac * tree_gl
+    n = 0
+    for s in rank1:
+        base = next((c for c in s.cylinder_ids
+                     if c in by_id and by_id.get(by_id[c].parent_id) is not None
+                     and by_id[by_id[c].parent_id].shoot_id != s.shoot_id),
+                    s.cylinder_ids[0])
+        if base in gl and gl[base] >= floor:
+            n += 1
+    return n
+
+
+def compute_metrics(qsm: QSM, scaffold_min_fraction: float | None = None) -> QSMMetrics:
+    """Compute the whole-tree horticultural summary for a finished QSM.
+
+    ``scaffold_min_fraction``: share of the tree's GrowthLength a rank-1 shoot's
+    subtree must carry to count as a scaffold; None = the axis-termination floor
+    (ContinuationOptions.min_arm_fraction)."""
     if not qsm.cylinders:
         return QSMMetrics(
             tcsa_m2=0.0, trunk_diameter_mm=0.0, tree_height_m=0.0,
@@ -187,7 +223,7 @@ def compute_metrics(qsm: QSM) -> QSMMetrics:
         tcsa_m2=tcsa,
         trunk_diameter_mm=trunk_dia_mm,
         tree_height_m=tree_height,
-        n_scaffolds=len(shoots_by_rank.get(1, [])),
+        n_scaffolds=_structural_scaffolds(qsm, by_id, scaffold_min_fraction),
         n_shoots_total=len(qsm.shoots),
         max_rank=max(ranks) if ranks else 0,
         total_woody_volume_m3=total_vol,
