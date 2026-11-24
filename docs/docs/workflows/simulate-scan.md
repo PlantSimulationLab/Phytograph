@@ -353,9 +353,10 @@ as a solid rectangle.
    the 3D view, not which positions can scan. Toggle the positions you
    want to ray-trace in the dialog; you don't need to make hidden
    scanners visible first.
-2. Make sure the geometry to scan is visible. Only **plant models** and
-   **meshes imported from file** are scanned — triangulation results,
-   the voxel grid, and generated primitive shapes are ignored.
+2. Make sure the geometry to scan is visible. **Plant models**, **meshes
+   imported from file** and **generated shapes** (a plane, sphere, cube,
+   cylinder or cone, for example a ground plane) are scanned. Triangulation
+   results and the voxel grid are ignored.
 3. Run it: click **Run Synthetic LiDAR Scan** at the top of the **Scans
    panel** (this button appears as soon as one scanner exists). The same
    action is also available on a selected mesh's toolbar and from the
