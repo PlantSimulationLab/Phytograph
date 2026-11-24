@@ -188,9 +188,11 @@ def test_tree_qsm_spells_out_cloud_qsm_keywords_with_the_same_defaults():
     from phytograph import Cloud
     # `max_points` is the same cap in both, but the recipe thins the tree itself
     # (seeded, so it can export exactly the fitted points) and forwards
-    # max_points=None; its `seed` is Cloud.qsm's `thin_seed`.
+    # max_points=None; its `seed` is Cloud.qsm's `thin_seed`. `also` (fusing
+    # scans) is not a recipe keyword: the recipe cleans ONE cloud, so fuse the
+    # scans with be.merge first.
     qsm = {k: p.default for k, p in inspect.signature(Cloud.qsm).parameters.items()
-           if k not in ("self", "max_points", "thin_seed")}
+           if k not in ("self", "max_points", "thin_seed", "also")}
     assert inspect.signature(recipes.tree_qsm).parameters["max_points"].default == recipes.QSM_POINTS
     tq = inspect.signature(recipes.tree_qsm).parameters
     assert not any(p.kind is inspect.Parameter.VAR_KEYWORD for p in tq.values())

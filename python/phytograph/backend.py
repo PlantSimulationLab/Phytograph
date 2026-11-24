@@ -27,7 +27,7 @@ from ._version import EXPECTED_BACKEND_VERSION
 from .errors import BackendNotFound, BackendStartError, PhytographError, VersionMismatch
 
 if TYPE_CHECKING:  # pragma: no cover
-    from .results import DEM, QSM, Grid, LADResult, Scan
+    from .results import DEM, QSM, Grid, LADResult, MultiRegistration, Scan
 
 PathLike = Union[str, "os.PathLike[str]"]
 
@@ -396,10 +396,14 @@ class Backend:
     def health(self) -> Dict[str, Any]:
         return self._transport.get_json("/health")
 
+    _IMPORT_OPTIONS = ("ascii_format", "column_plan", "drop_slugs", "role_overrides",
+                       "scalar_labels", "miss_distance_threshold")
+
     def _create_body(self, path: PathLike, world_shift, source_units, origin,
                      options: Dict[str, Any]) -> Dict[str, Any]:
         p = Path(path).expanduser().resolve()
-        body: Dict[str, Any] = {"source_path": str(p), **options}
+        body: Dict[str, Any] = {"source_path": str(p),
+                                **{k: v for k, v in options.items() if v is not None}}
         if world_shift is not None:
             body["world_shift"] = list(map(float, world_shift))
         if source_units is not None:
@@ -409,36 +413,88 @@ class Backend:
         return body
 
     def _resolve_units(self, path: PathLike, source_units: Optional[str],
-                       options: Mapping[str, Any]) -> Optional[str]:
+                       ascii_format: Optional[str]) -> Optional[str]:
         """``"auto"`` -> the unit the file declares, as the app's import does:
         a LAS/LAZ CRS's linear unit, or meters for formats whose spec fixes
         them (E57). ``None`` (read as meters) when the format cannot say."""
         if source_units != "auto":
             return source_units
-        p = Path(path).expanduser().resolve()
         try:
-            res = self._transport.post_json("/api/pointcloud/preview", {
-                "file_path": str(p), "ascii_format": options.get("ascii_format"), "max_rows": 1})
+            res = self.preview(path, ascii_format=ascii_format, max_rows=1)
         except PhytographError:
             # The import below reports an unreadable file properly; units are
             # only ever declared by formats the preview reads.
             return None
-        units = res.get("detected_units") if isinstance(res, dict) else None
-        return units or None
+        return res.get("detected_units") or None
 
-    def open_scans(self, path: PathLike, *, world_shift: Optional[Sequence[float]] = None,
-                   source_units: Optional[str] = "auto", origin: Optional[Sequence[float]] = None,
-                   **options: Any) -> List["Cloud"]:
+    def preview(self, path: PathLike, *, ascii_format: Optional[str] = None,
+                max_rows: int = 20) -> Dict[str, Any]:
+        """Inspect a file without importing it, as the app's import options
+        panel does: the detected ``columns`` and their ``roles``, the first
+        rows, ``detected_units`` (with ``units_certain``: True when the format
+        itself declares them), ``suggested_shift`` for large coordinates (in
+        the file's own units), ``face_count`` for a PLY mesh, and warnings.
+        Reads the header and ``max_rows`` rows only."""
+        p = Path(path).expanduser().resolve()
+        res = self._transport.post_json("/api/pointcloud/preview", {
+            "file_path": str(p), "ascii_format": ascii_format, "max_rows": int(max_rows)})
+        if not isinstance(res, dict):
+            raise PhytographError(f"preview of {p} failed: {res}", detail=res)
+        return res
+
+    @checked_tool()
+    def open_scans(self, path: PathLike, *, source_units: Optional[str] = "auto",
+                   ascii_format: Optional[str] = None,
+                   column_plan: Optional[Mapping[str, Any]] = None,
+                   drop_slugs: Optional[Sequence[str]] = None,
+                   role_overrides: Optional[Mapping[str, str]] = None,
+                   scalar_labels: Optional[Mapping[str, str]] = None,
+                   miss_distance_threshold: Optional[float] = None,
+                   origin: Optional[Sequence[float]] = None,
+                   world_shift: Optional[Sequence[float]] = None) -> List["Cloud"]:
         """Import a file as ONE CLOUD PER SCAN POSITION, as the app does. An E57
         with several scans or a PTX with several blocks gives several clouds,
         each with its own scanner pose; any other file gives a list of one.
 
-        ``source_units``: ``"auto"`` (default) uses the unit the file declares
-        (a LAS/LAZ coordinate system in feet is converted to meters, as in the
-        app); a file that declares none is read as meters. Pass ``"mm"``,
-        ``"ft"``, ``"m"``, ... to override, e.g. for a millimeter PLY or XYZ."""
+        source_units : str, optional
+            ``"auto"`` (default) uses the unit the file declares (a LAS/LAZ
+            coordinate system in feet is converted to meters, as in the app); a
+            file that declares none is read as meters. Pass ``"mm"``, ``"ft"``,
+            ``"m"``, ... to override, e.g. for a millimeter PLY or XYZ.
+        Import options (as the app's import wizard sets them):
+
+        ascii_format : str, optional
+            Column order of an ASCII file, e.g. ``"x y z intensity is_miss"``.
+        column_plan : mapping, optional
+            The wizard's full column plan: ``{"columns": [{"index": i, "role":
+            "x"|"y"|"z"|"r"|"g"|"b"|"intensity"|"scalar"|..., "slug": ...,
+            "label": ..., "categorical": bool}, ...]}``. Overrides
+            ``ascii_format``; see :meth:`preview` for what was detected.
+        drop_slugs : list of str, optional
+            Scalar columns not to import.
+        role_overrides : mapping, optional
+            ``{slug: role}`` for columns the detection got wrong.
+        scalar_labels : mapping, optional
+            ``{slug: label}`` display names for scalar columns.
+        miss_distance_threshold : float, optional
+            Range (m) beyond which a return is treated as a sky/miss point,
+            for files that mark misses by distance rather than a flag.
+        origin : [x, y, z], optional
+            The scanner position (world, meters) when the file does not carry
+            it (an E57 pose wins).
+        world_shift : [x, y, z], optional
+            Subtracted from coordinates for storage; every API value stays in
+            world coordinates. ``None`` stores them as they are (positions are
+            float64, so nothing is lost).
+        """
         from .cloud import Cloud
-        source_units = self._resolve_units(path, source_units, options)
+        options = dict(ascii_format=ascii_format,
+                       column_plan=None if column_plan is None else dict(column_plan),
+                       drop_slugs=None if drop_slugs is None else list(drop_slugs),
+                       role_overrides=None if role_overrides is None else dict(role_overrides),
+                       scalar_labels=None if scalar_labels is None else dict(scalar_labels),
+                       miss_distance_threshold=miss_distance_threshold)
+        source_units = self._resolve_units(path, source_units, ascii_format)
         body = self._create_body(path, world_shift, source_units, origin, options)
         res = self._transport.post_stream("/api/cloud/session/create-multi", body)
         if not isinstance(res, dict) or res.get("error") or "scans" not in res:
@@ -459,23 +515,63 @@ class Backend:
                                   + "; ".join(failed), detail=res)
         return clouds
 
-    def open(self, path: PathLike, *, world_shift: Optional[Sequence[float]] = None,
-             source_units: Optional[str] = "auto", scan_index: Optional[int] = None,
-             origin: Optional[Sequence[float]] = None, **options: Any) -> "Cloud":
+    @checked_tool()
+    def open(self, path: PathLike, *, source_units: Optional[str] = "auto",
+             scan_index: Optional[int] = None, ascii_format: Optional[str] = None,
+             column_plan: Optional[Mapping[str, Any]] = None,
+             drop_slugs: Optional[Sequence[str]] = None,
+             role_overrides: Optional[Mapping[str, str]] = None,
+             scalar_labels: Optional[Mapping[str, str]] = None,
+             miss_distance_threshold: Optional[float] = None,
+             origin: Optional[Sequence[float]] = None,
+             world_shift: Optional[Sequence[float]] = None) -> "Cloud":
         """Import a point cloud file (LAS/LAZ/E57/PLY/PCD/PTX/XYZ/…) into a cloud
         session and return its :class:`Cloud`. The file is read once; every later
-        operation works on the session.
+        operation works on the session. A misspelled option raises.
 
         A file holding several scan positions (multi-scan E57, multi-block PTX)
         is not merged: pass ``scan_index=i`` for one of them, or use
-        :meth:`open_scans` for all. Extra keyword options are passed through to
-        ``CloudSessionCreateRequest`` (e.g. ``ascii_format``, ``drop_slugs``).
+        :meth:`open_scans` for all.
 
-        ``source_units`` is as in :meth:`open_scans`: ``"auto"`` uses the unit
-        the file declares, else meters."""
+        source_units : str, optional
+            As in :meth:`open_scans`: ``"auto"`` uses the unit the file
+            declares, else meters.
+        scan_index : int, optional
+            Which scan position of a multi-scan file.
+        Import options (as the app's import wizard sets them):
+
+        ascii_format : str, optional
+            Column order of an ASCII file, e.g. ``"x y z intensity is_miss"``.
+        column_plan : mapping, optional
+            The wizard's full column plan: ``{"columns": [{"index": i, "role":
+            "x"|"y"|"z"|"r"|"g"|"b"|"intensity"|"scalar"|..., "slug": ...,
+            "label": ..., "categorical": bool}, ...]}``. Overrides
+            ``ascii_format``; see :meth:`preview` for what was detected.
+        drop_slugs : list of str, optional
+            Scalar columns not to import.
+        role_overrides : mapping, optional
+            ``{slug: role}`` for columns the detection got wrong.
+        scalar_labels : mapping, optional
+            ``{slug: label}`` display names for scalar columns.
+        miss_distance_threshold : float, optional
+            Range (m) beyond which a return is treated as a sky/miss point,
+            for files that mark misses by distance rather than a flag.
+        origin : [x, y, z], optional
+            The scanner position (world, meters) when the file does not carry
+            it (an E57 pose wins).
+        world_shift : [x, y, z], optional
+            Subtracted from coordinates for storage; every API value stays in
+            world coordinates. ``None`` stores them as they are (positions are
+            float64, so nothing is lost).
+        """
         from .cloud import Cloud
-        source_units = self._resolve_units(path, source_units, options)
-        body = self._create_body(path, world_shift, source_units, origin, options)
+        options = dict(ascii_format=ascii_format,
+                       column_plan=None if column_plan is None else dict(column_plan),
+                       drop_slugs=None if drop_slugs is None else list(drop_slugs),
+                       role_overrides=None if role_overrides is None else dict(role_overrides),
+                       scalar_labels=None if scalar_labels is None else dict(scalar_labels),
+                       miss_distance_threshold=miss_distance_threshold)
+        source_units = self._resolve_units(path, source_units, ascii_format)
         if scan_index is None:
             clouds = self.open_scans(path, world_shift=world_shift, source_units=source_units,
                                      origin=origin, **options)
@@ -488,6 +584,7 @@ class Backend:
                 f"{Path(path).name} holds {len(names)} scan positions; merging them would "
                 f"put every scan under one scanner pose. Use open_scans() for all of them, "
                 f"or open(..., scan_index=i) for one.", detail={"scans": names})
+        body = self._create_body(path, world_shift, source_units, origin, options)
         body["scan_index"] = int(scan_index)
         info = self._transport.post_stream("/api/cloud/session/create", body)
         if not isinstance(info, dict) or info.get("error") or "session_id" not in info:
@@ -654,6 +751,114 @@ class Backend:
                     f"({shifts[0].tolist()} and {sh.tolist()} on {s.cloud.name!r}). "
                     f"Open them with the same world_shift (or none) to invert them together.")
         return shifts[0]
+
+    def merge(self, clouds: Sequence["Cloud"], *, include_misses: bool = True,
+              name: Optional[str] = None) -> "Cloud":
+        """Stitch: one NEW cloud of the surviving points of every cloud given
+        (two or more), as the app's Stitch does. The inputs are unchanged.
+        Clouds stored under different shifts are reconciled; scalar columns are
+        unioned (a column some inputs lack is 0 there). Register the clouds
+        first: they are concatenated in world coordinates as they stand.
+
+        include_misses : bool
+            Keep the sky/miss points, which LAD needs. Stitched clouds are
+            usually for one canopy model; leave it on unless the output is only
+            for geometry."""
+        from .cloud import Cloud
+        ids = [c.session_id for c in clouds]
+        if len(ids) < 2 or len(set(ids)) != len(ids):
+            raise ValueError("merge() needs two or more different clouds")
+        res = self._transport.post_stream("/api/cloud/session/merge", {
+            "session_ids": ids, "include_misses": bool(include_misses)})
+        merged = (res or {}).get("merged") if isinstance(res, dict) else None
+        if not merged:
+            raise PhytographError(f"merge failed: {res}", detail=res)
+        return Cloud(self, merged["session_id"], info=merged,
+                     name=name or "+".join(c.name for c in clouds))
+
+    @checked_tool()
+    def register_scans(self, clouds: Sequence["Cloud"], *, reference: int = 0,
+                       apply: bool = True, scene_type: str = "agriculture",
+                       scene_type_confirmed: bool = False, select_variant: bool = True,
+                       refine_icp: bool = True, max_points_per_scan: int = 300000,
+                       density_filter: bool = False, refine_method: str = "points",
+                       complete_graph: bool = False) -> "MultiRegistration":
+        """Register several scans together, validated by loop closure: the
+        app's Auto-Register on three or more clouds. Prefer it to chained
+        :meth:`Cloud.register_to` calls whenever three or more scans overlap:
+        on a repetitive planting a row-shifted pose fits as well as the right
+        one pairwise, and only a closed loop exposes it.
+
+        Parameters
+        ----------
+        reference : int
+            Index of the cloud the others are registered onto; it does not move.
+        apply : bool
+            Move every placed cloud by its matrix. Unplaced ones never move.
+        scene_type : {"agriculture", "natural", "urban"}
+            Scene kind, as in :meth:`Cloud.register_to`.
+        scene_type_confirmed : bool
+            Keep ``scene_type`` even when the geometry disagrees.
+        select_variant : bool
+            Try several coarse settings and keep the one whose loops close.
+            Off is faster but cannot recover when the default setting is wrong
+            for the scene.
+        refine_icp : bool
+            Polish each coarse pose with ICP.
+        max_points_per_scan : int
+            Working points per scan (memory grows linearly with it).
+        density_filter : bool
+            Drop sparse voxels (sky scatter) first. Helps a scene whose scatter
+            sets the extent; hurts one that registers on sparse far structure.
+        refine_method : {"points", "planes"}
+            Point-to-plane ICP over the clouds, or plane-to-plane over patches.
+        complete_graph : bool
+            Register every pair rather than a star plus a closing ring
+            (quadratic in the number of scans).
+        """
+        from .results import MultiRegistration
+        import numpy as np
+        clouds = list(clouds)
+        if len(clouds) < 2:
+            raise ValueError("register_scans() needs two or more clouds")
+        if not 0 <= reference < len(clouds):
+            raise ValueError(f"reference must index the clouds (0..{len(clouds) - 1})")
+        res = self._transport.post_stream("/api/multi/register", {
+            "scans": [c._source() for c in clouds], "reference": int(reference),
+            "scene_type": scene_type, "scene_type_confirmed": bool(scene_type_confirmed),
+            "select_variant": bool(select_variant), "refine_icp": bool(refine_icp),
+            "max_points_per_scan": int(max_points_per_scan),
+            "density_filter": bool(density_filter), "refine_method": refine_method,
+            "complete_graph": bool(complete_graph)})
+        if not isinstance(res, dict) or not res.get("success"):
+            err = res.get("error") if isinstance(res, dict) else res
+            raise PhytographError(f"register_scans failed: {err}", detail=res)
+        mats = {int(k): np.asarray(v, dtype=np.float64).reshape(4, 4)
+                for k, v in (res.get("transformation_matrices") or {}).items()}
+        if apply:
+            for i, m in mats.items():
+                if i != reference and not np.allclose(m, np.eye(4)):
+                    clouds[i].transform(m)
+        return MultiRegistration(
+            matrices=mats, reference=int(res.get("reference", reference)),
+            unresolved=[int(i) for i in res.get("unresolved_scans") or []],
+            validated=bool(res.get("validated")), loops=list(res.get("loops") or []),
+            suspect_pairs=[list(p) for p in res.get("suspect_pairs") or []], raw=res)
+
+    def stats(self, clouds: Sequence["Cloud"], column: str, *,
+              bins: Optional[int] = None) -> Dict[str, Any]:
+        """One scalar column's statistics pooled over several clouds (one
+        distribution over all of them, as the app's Scalar Fields panel shows
+        for a multi-selection): count, min, max, mean, std, median,
+        percentiles and a histogram, over live real returns only (no sky/miss
+        points). Coordinates (``x``, ``y``, ``z``) cannot be pooled; ``intensity``
+        is in 0-1, as everywhere in this API."""
+        from .cloud import Cloud, rescale_stats
+        res = self._transport.post_json("/api/cloud/scalar_fields/stats", {
+            "session_ids": [c.session_id for c in clouds], "slug": column,
+            **({} if bins is None else {"bins": int(bins)})})
+        st = dict(res.get("stats") or {}) if isinstance(res, dict) else {}
+        return rescale_stats(st, scale=1.0 / Cloud._INTENSITY_SCALE) if column == "intensity" else st
 
     def open_qsm(self, path: PathLike) -> "QSM":
         """Read a QSM back from a cylinder CSV: the file the app's File → Export

@@ -22,6 +22,28 @@ _EXPORT_FORMATS = {".las": "las", ".laz": "laz", ".xyz": "xyz", ".txt": "txt",
                    ".csv": "csv", ".ply": "ply"}
 
 
+_LOCATION_STATS = ("min", "max", "mean", "median", "p1", "p5", "p25", "p75", "p95", "p99")
+
+
+def rescale_stats(st: Dict[str, Any], *, scale: float = 1.0, offset: float = 0.0) -> Dict[str, Any]:
+    """A /stats payload measured in the stored representation, as the API
+    reports values: ``value * scale + offset`` for every location statistic
+    and histogram edge, ``std * scale``. Intensity is stored on the LAS
+    0-65535 scale and coordinates with ``world_shift`` subtracted."""
+    if scale == 1.0 and offset == 0.0:
+        return st
+    st = dict(st)
+    for k in _LOCATION_STATS:
+        if isinstance(st.get(k), (int, float)):
+            st[k] = st[k] * scale + offset
+    if isinstance(st.get("std"), (int, float)):
+        st["std"] = st["std"] * scale
+    h = st.get("histogram")
+    if isinstance(h, dict) and h.get("bin_edges"):
+        st["histogram"] = {**h, "bin_edges": [e * scale + offset for e in h["bin_edges"]]}
+    return st
+
+
 class Cloud:
     """A point cloud living in the backend as an in-RAM session.
 
@@ -63,6 +85,15 @@ class Cloud:
     def world_shift(self) -> np.ndarray:
         shift = self.info(refresh=False).get("world_shift")
         return np.zeros(3) if shift is None else np.asarray(shift, dtype=np.float64)
+
+    @property
+    def scanner_origin(self) -> Optional[np.ndarray]:
+        """Where the scanner stands, in world coordinates: from the file (an
+        E57 pose, a PTX block, a PCD viewpoint) or ``open(origin=...)``, and
+        moved with the cloud by :meth:`transform` and registration. ``None``
+        for a cloud with no scanner geometry."""
+        o = self.info().get("scanner_origin")
+        return None if o is None else np.asarray(o, dtype=np.float64)
 
     @property
     def columns(self) -> List[str]:
@@ -229,6 +260,189 @@ class Cloud:
         m = np.eye(4)
         m[:3, 3] = (dx, dy, dz)
         return self.transform(m)
+
+    _RESAMPLE_BY_MODE = {"random": ("fraction",), "voxel": ("voxel_size",)}
+
+    @checked_tool(method_arg="mode", by_method=_RESAMPLE_BY_MODE)
+    def resample(self, *, mode: str, fraction: Optional[float] = None,
+                 voxel_size: Optional[float] = None, seed: int = 0,
+                 dry_run: bool = False) -> Dict[str, Any]:
+        """Thin this cloud in place, as the app's Resample does: the dropped
+        points are deleted for good (like :meth:`filter`, it is committed and
+        :meth:`undo_deletes` does not reach past it; :meth:`copy` first to
+        keep the full cloud). Sky/miss points are never dropped. Returns
+        ``hits_before`` / ``hits_after``.
+
+        Parameters
+        ----------
+        mode : {"random", "voxel"}
+            ``random`` keeps a seeded uniform ``fraction`` of the points;
+            ``voxel`` keeps one real point per ``voxel_size`` cube (the one
+            nearest its center), which also evens out density.
+        fraction : float
+            ``random``: share of points kept, in (0, 1].
+        voxel_size : float
+            ``voxel``: cube edge (m).
+        seed : int
+            ``random``: the same seed keeps the same points.
+        dry_run : bool
+            Report the counts without changing anything.
+        """
+        if mode == "random" and fraction is None:
+            raise ValueError("resample(mode='random') needs fraction=")
+        if mode == "voxel" and voxel_size is None:
+            raise ValueError("resample(mode='voxel') needs voxel_size=")
+        body = {"mode": mode, "seed": int(seed), "dry_run": bool(dry_run), **body_for(
+            self._RESAMPLE_BY_MODE, mode, dict(fraction=fraction, voxel_size=voxel_size))}
+        res = self._t.post_json(f"/api/cloud/session/{self.session_id}/resample", body)
+        self._info = None
+        return res
+
+    def copy(self, name: Optional[str] = None) -> "Cloud":
+        """An independent NEW cloud with this one's live points and every
+        column; later edits to either leave the other alone."""
+        res = self._t.post_json(f"/api/cloud/session/{self.session_id}/duplicate", {})
+        child = (res or {}).get("duplicate") or {}
+        if "session_id" not in child:
+            raise PhytographError(f"copy failed: {res}", detail=res)
+        return Cloud(self._be, child["session_id"], info=child, name=name or f"{self.name}-copy")
+
+    def split_off(self, *, box: Optional[Tuple[Sequence[float], Sequence[float]]] = None,
+                  invert: bool = False, where: Optional[Mapping[str, FieldFilter]] = None,
+                  name: Optional[str] = None) -> Optional["Cloud"]:
+        """Keep the points passing ``box``/``where`` (as in :meth:`filter`) on
+        this cloud and MOVE the rest into a new cloud, returned: the app's
+        Segment mode of Crop and Filter, which keeps both halves. ``None`` when
+        nothing is left over."""
+        body = self._predicate(box, invert, where)
+        res = self._t.post_json(f"/api/cloud/session/{self.session_id}/split", body)
+        self._info = None
+        left = (res or {}).get("leftover")
+        if not left:
+            return None
+        return Cloud(self._be, left["session_id"], info=left, name=name or f"{self.name}-rest")
+
+    def delete(self, *, box: Optional[Tuple[Sequence[float], Sequence[float]]] = None,
+               spheres: Optional[Sequence[Tuple[Sequence[float], float]]] = None,
+               slab: Optional[Mapping[str, Any]] = None, invert: bool = False) -> Dict[str, Any]:
+        """Delete the points INSIDE a world-coordinate region (outside, with
+        ``invert``); :meth:`undo_deletes` restores them. Give exactly one of:
+
+        box : (min, max)
+            Two [x, y, z] corners.
+        spheres : [(center, radius), ...]
+            A union of balls, as the app's label brush paints.
+        slab : mapping
+            A vertical slab, as the app's cross-section draws it:
+            ``{"a": [x, y], "b": [x, y], "depth": m}`` (the centerline and the
+            thickness), optionally ``"z_min"``, ``"z_max"``, ``"offset"`` (m
+            the slab is stepped along its normal).
+
+        Undoable with :meth:`undo_deletes`. Returns the backend's counts.
+        """
+        given = [r for r in (box, spheres, slab) if r is not None]
+        if len(given) != 1:
+            raise ValueError("delete() takes exactly one of box=, spheres=, slab=")
+        sh = self.world_shift
+        if box is not None:
+            region: Dict[str, Any] = {"kind": "box", **self._session_region(*box)}
+        elif spheres is not None:
+            spheres = list(spheres)
+            region = {"kind": "spheres_union",
+                      "centers": [(np.asarray(c, dtype=float) - sh).tolist() for c, _ in spheres],
+                      "radii": [float(r) for _, r in spheres]}
+        else:
+            unknown = set(slab) - {"a", "b", "depth", "z_min", "z_max", "offset"}
+            if unknown:
+                raise ValueError(f"slab= does not take {sorted(unknown)}")
+            region = {"kind": "slab", "depth": float(slab["depth"]),
+                      "a": (np.asarray(slab["a"], dtype=float)[:2] - sh[:2]).tolist(),
+                      "b": (np.asarray(slab["b"], dtype=float)[:2] - sh[:2]).tolist(),
+                      "offset": float(slab.get("offset", 0.0))}
+            # Unbounded in z unless given (JSON has no infinity).
+            z_min, z_max = slab.get("z_min"), slab.get("z_max")
+            region["zMin"] = -1e12 if z_min is None else float(z_min) - sh[2]
+            region["zMax"] = 1e12 if z_max is None else float(z_max) - sh[2]
+        region["invert"] = bool(invert)
+        res = self._t.post_json(f"/api/cloud/session/{self.session_id}/delete_region",
+                                {"region": region})
+        self._info = None
+        return res
+
+    def undo_deletes(self, keep: int = 0) -> Dict[str, Any]:
+        """Undo :meth:`delete` calls: keep the first ``keep`` of them since the
+        last committed edit and restore the rest; ``0`` restores every point
+        they deleted. :meth:`filter`, :meth:`crop`, :meth:`split_off` and
+        :meth:`resample` are committed: undo never reaches past them."""
+        res = self._t.post_json(f"/api/cloud/session/{self.session_id}/reset_edits",
+                                {"edit_count": int(keep)})
+        self._info = None
+        return res
+
+    # -- scalar fields ---------------------------------------------------------
+    #
+    # The app's Scalar Fields panel. Expressions see x, y, z in the cloud's
+    # STORED frame (world minus world_shift); with no shift that is world.
+
+    def fields(self) -> List[Dict[str, Any]]:
+        """The scalar fields an expression may use or :meth:`rename_field` may
+        edit, each with its ``slug``, ``label`` and whether it is editable."""
+        res = self._t.get_json(f"/api/cloud/session/{self.session_id}/scalar_fields")
+        return list(res.get("fields") or [])
+
+    def stats(self, column: str, *, bins: Optional[int] = None) -> Dict[str, Any]:
+        """Statistics of one column over the live real returns (no sky/miss
+        points): count, min, max, mean, std, median, percentiles and a
+        histogram. ``x``, ``y``, ``z`` are reported in world coordinates and
+        ``intensity`` in 0-1, as everywhere in this API."""
+        params = {} if bins is None else {"bins": int(bins)}
+        res = self._t.get_json(
+            f"/api/cloud/session/{self.session_id}/scalar_fields/{column}/stats", **params)
+        axis = {"x": 0, "y": 1, "z": 2}.get(column)
+        return rescale_stats(dict(res.get("stats") or {}),
+                             scale=1.0 / self._INTENSITY_SCALE if column == "intensity" else 1.0,
+                             offset=float(self.world_shift[axis]) if axis is not None else 0.0)
+
+    def compute_field(self, column: str, expression: str, *, label: Optional[str] = None,
+                      overwrite: bool = False) -> Dict[str, Any]:
+        """A new column from an expression over existing ones, as the app's
+        Scalar Fields panel computes it, e.g.
+        ``compute_field("ndvi", "(nir - red) / (nir + red)")``. See
+        :meth:`fields` for the names, functions and constants available.
+        ``x``, ``y``, ``z`` are in the stored frame (world minus
+        ``world_shift``) and ``intensity`` on its stored 0-65535 scale.
+        Returns the new column's statistics."""
+        res = self._t.post_json(f"/api/cloud/session/{self.session_id}/scalar_fields/compute", {
+            "expression": expression, "slug": column, "label": label,
+            "overwrite": bool(overwrite), "defer_octree": True})
+        self._info = None
+        return res
+
+    def _manage_field(self, action: str, column: str, new: Optional[str] = None,
+                      label: Optional[str] = None) -> Dict[str, Any]:
+        res = self._t.post_json(f"/api/cloud/session/{self.session_id}/scalar_fields/manage", {
+            "action": action, "slug": column, "new_slug": new, "new_label": label,
+            "defer_octree": True})
+        self._info = None
+        return res
+
+    def rename_field(self, column: str, new: str, *, label: Optional[str] = None) -> Dict[str, Any]:
+        """Rename a column (and optionally its display label)."""
+        return self._manage_field("rename", column, new, label)
+
+    def copy_field(self, column: str, new: str, *, label: Optional[str] = None) -> Dict[str, Any]:
+        """Duplicate a column under a new name."""
+        return self._manage_field("duplicate", column, new, label)
+
+    def delete_field(self, column: str) -> Dict[str, Any]:
+        """Remove a column from this cloud."""
+        return self._manage_field("delete", column)
+
+    def normals_status(self) -> Dict[str, Any]:
+        """Whether this cloud has normals (``has_normals``) and whether an edit
+        since they were computed made them ``stale``, as the app's Compute
+        Normals button reads it."""
+        return self._t.get_json(f"/api/cloud/session/{self.session_id}/normals_status")
 
     # -- analysis tools ------------------------------------------------------
     #

@@ -92,6 +92,7 @@ press Ctrl-C.
 | `be.open(path)` | Import LAS/LAZ/E57/PLY/PCD/PTX/XYZ with the same importer the app uses. Accepts `world_shift=[x, y, z]` and `source_units="ft"`, like the import wizard; by default the unit a file declares is converted, as in the app. A file holding several scan positions (multi-scan E57, multi-block PTX) is not merged into one cloud: pass `scan_index=i` to get one scan. |
 | `be.from_numpy(xyz, colors=..., intensity=..., timestamp=..., columns={...})` | A cloud made from arrays you already have, such as simulation output or points edited with NumPy. `xyz` is `(N, 3)` in world coordinates; colors and intensity are 0–1 (uint8/uint16 colors are rescaled). Each entry in `columns` becomes a per-point column, and `{"is_miss": ...}` marks sky/miss points as on an imported scan. Rows keep their order, so a tool's result column lines up with your input arrays. |
 | `be.open_scans(path)` | One cloud per scan position, each with its own scanner pose, as the app does. Any other file gives a list of one. |
+| `be.preview(path)` | What the import options panel shows before importing: the detected columns and roles, the first rows, the declared unit and a suggested shift. `open()` takes the panel's options by name (`ascii_format`, `column_plan`, `drop_slugs`, `role_overrides`, `scalar_labels`, `miss_distance_threshold`); a misspelled one raises. |
 | `len(cloud)`, `cloud.columns`, `cloud.info()` | Point count (sky/miss points not counted), scalar column names, and details, including `source_units` (the unit you imported with) and each column's source type. |
 | `cloud.positions` | An `(N, 3)` NumPy array of world coordinates, as float64. |
 | `cloud.to_numpy()` | Positions, colors, intensity, and every scalar column, all in the same row order. A column comes back in the type its source file declared (a PLY `int` is `int32`), else `int32` for whole numbers, so the same column has the same dtype from every file. |
@@ -100,6 +101,13 @@ press Ctrl-C.
 | `cloud.filter(box=..., where={...})` | Keep only the points that pass. In `where`, a tuple `(lo, hi)` is an inclusive range (use `None` for an open end), and a list such as `[1, 2]` matches those class numbers. Intensity is 0–1 here, the same as when you read it. |
 | `cloud.extract(...)` | Same arguments as `filter`, but returns the selected points as a **new** cloud and leaves this one unchanged. |
 | `cloud.split("tree_instance")` | One new cloud per class value, as `{value: Cloud}`. Value 0 is skipped by default. |
+| `cloud.split_off(box=..., where={...})` | **Segment** mode: keep the points that pass on this cloud and move the rest into a new cloud, which is returned. |
+| `cloud.delete(box=... / spheres=[(center, r)] / slab={...})` | Delete the points inside a world-coordinate region. `cloud.undo_deletes()` restores them; `filter`, `crop`, `split_off` and `resample` are committed and cannot be undone. |
+| `cloud.resample(mode="random", fraction=0.25)`, `cloud.resample(mode="voxel", voxel_size=0.02)` | **Resample** in place: a seeded random share, or one real point per voxel (which also evens out density). |
+| `cloud.copy()` | An independent copy of the cloud with every column. |
+| `be.merge([a, b, ...])` | **Stitch**: one new cloud of all the points, columns unioned. Register the clouds first. |
+| `cloud.fields()`, `cloud.stats("z")`, `be.stats([a, b], "intensity")` | The **Scalar Fields** panel: the fields, and count, mean, percentiles and a histogram of one field over a cloud or pooled over several (sky/miss points excluded). |
+| `cloud.compute_field("h2", "z * 2")`, `rename_field`, `copy_field`, `delete_field` | A new field from an expression, and managing fields. In expressions `x`, `y`, `z` are world coordinates minus the cloud's `world_shift`, and intensity is on its stored 0–65535 scale. |
 | `cloud.transform(m)`, `cloud.translate(dx, dy, dz)` | Move the cloud with a 4×4 matrix in world coordinates. Rotation, translation and positive scaling are allowed; mirroring is not. |
 | `cloud.export(path, columns=[...], las_scale=None)` | Write LAS/LAZ/XYZ/TXT/CSV/PLY. The format comes from the file extension. LAS/LAZ keep the grid the points are already on, else 10 µm; pass `las_scale=0.001` (meters) for a smaller file on a 1 mm grid. Integer columns are written as integers. |
 | `cloud.close()` | Free the cloud's memory. A `with` block does this for you. |
@@ -187,6 +195,7 @@ The [recipes](#recipes) use the app's choices.
 | `cloud.triangulate(method="ball_pivoting"/"poisson"/"alpha_shape"/"delaunay")` | A `Mesh`: `.vertices`, `.faces`, `.area`, `.to_ply()`, `.to_obj()`. |
 | `cloud.fit_crown("ellipsoid"/"prism"/"cone"/"alpha")` | Crown envelopes with their volume and area. |
 | `cloud.register_to(target, method="icp"/"global")` | Moves this cloud onto `target` and returns a `Registration` holding the 4×4 `.matrix`, `.fitness` and `.rmse`. Pass `apply=False` to compute the alignment without moving the cloud. |
+| `be.register_scans([a, b, c, ...], reference=0)` | **Auto-Register** a set of scans together, validated by loop closure: a wrong but well-fitting pose (a row-shifted orchard) does not close around a loop of three or more scans. Moves every placed scan onto the reference; returns the matrices, `unresolved` scans, `validated` and the loop errors. Prefer it to chained `register_to` calls whenever three or more scans overlap. |
 
 ### Leaf area density
 
@@ -207,6 +216,11 @@ res.to_csv("lad.csv")   # one row per voxel
 
 Scan origins, the grid and the cell centers in the result are world coordinates.
 Scans inverted together must share one `world_shift` (or none).
+
+When the file records the scan geometry (an E57 pose and grid, a PTX block),
+`pg.Scan.from_cloud(cloud)` builds the `Scan` from it, the way the app fills
+**Scan Parameters** at import. `cloud.scanner_origin` is where the scanner stands
+now: a registration or `transform` moves it with the cloud.
 
 ## Recipes
 

@@ -636,6 +636,28 @@ class Registration:
     raw: Dict[str, Any] = field(default_factory=dict, repr=False)
 
 
+@dataclass
+class MultiRegistration:
+    """Several scans registered together (:meth:`Backend.register_scans`).
+
+    ``matrices`` maps each placed cloud's index (in the list you passed) to its
+    4x4 world-frame matrix onto the reference; the reference's is the identity.
+    ``unresolved`` lists the indices that could not be placed (they were not
+    moved). ``validated`` is True only when the scans formed at least one loop
+    that was checked: a pose composed around a closed loop must return to its
+    start, which a row-shifted (wrong but well-fitting) pose does not.
+    ``loops`` gives each loop's ``translation_error`` (m) and
+    ``rotation_error`` (deg); ``suspect_pairs`` names pairs a failed loop
+    implicates."""
+    matrices: Dict[int, np.ndarray]
+    reference: int
+    unresolved: List[int]
+    validated: bool
+    loops: List[Dict[str, Any]]
+    suspect_pairs: List[List[int]]
+    raw: Dict[str, Any] = field(default_factory=dict, repr=False)
+
+
 # --------------------------------------------------------------------------
 @dataclass
 class Scan:
@@ -655,6 +677,31 @@ class Scan:
     return_type: str = "single"
     beam_exit_diameter: Optional[float] = None
     beam_divergence: Optional[float] = None
+
+    @classmethod
+    def from_cloud(cls, cloud: Any, **overrides: Any) -> "Scan":
+        """The scan geometry the file carried, as the app reads it at import:
+        the scanner's current position (:attr:`Cloud.scanner_origin`, which
+        follows registration) and, when the format records them (E57, PTX),
+        the angular sweep and grid. Anything else is left at the defaults;
+        pass any field to override it, e.g. ``return_type="multi"``."""
+        sp = dict(cloud.import_info.get("scan_params") or {})
+        origin = cloud.scanner_origin
+        if origin is None and sp.get("origin") is not None:
+            origin = sp["origin"]
+        if origin is None and "origin" not in overrides:
+            raise ValueError(f"{cloud.name!r} carries no scanner position; pass origin=")
+        kw: Dict[str, Any] = {"cloud": cloud, "origin": None if origin is None else
+                              [float(v) for v in origin]}
+        for k in ("n_theta", "n_phi"):
+            if isinstance(sp.get(k), (int, float)):
+                kw[k] = int(sp[k])
+        if all(isinstance(sp.get(k), (int, float)) for k in ("theta_min", "theta_max")):
+            kw["theta"] = (float(sp["theta_min"]), float(sp["theta_max"]))
+        if all(isinstance(sp.get(k), (int, float)) for k in ("phi_min", "phi_max")):
+            kw["phi"] = (float(sp["phi_min"]), float(sp["phi_max"]))
+        kw.update(overrides)
+        return cls(**kw)
 
     def _entry(self, shift: Sequence[float] = (0.0, 0.0, 0.0)) -> Dict[str, Any]:
         # The inversion runs on the session's STORED positions (world_shift

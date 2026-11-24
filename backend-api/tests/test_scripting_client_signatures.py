@@ -65,6 +65,10 @@ TOOLS = [
     (pg.QSM.add_leaves, main.QSMLeavesRequest, {}, {
         "cylinders": "from this QSM", "shoots": "from this QSM",
     }),
+    (pg.Cloud.resample, main.SessionResampleRequest, {}, {}),
+    (pg.Backend.register_scans, main.MultiScanRegisterRequest, {}, {
+        "scans": "positional `clouds`", "scan_points": "inline input",
+    }),
     (pg.Cloud.fit_crown, main.CrownFitRequest, {}, {"source": "the client sends its session"}),
     (pg.Cloud.register_to, main.CloudToCloudICPRequest, {}, {
         "target_points": "inline input", "source_points": "inline input",
@@ -84,7 +88,7 @@ TOOLS = [
 ]
 
 # Keywords that steer the client itself and are never request fields.
-CLIENT_ONLY = {"self", "method", "apply", "target", "scans", "grid", "shape"}
+CLIENT_ONLY = {"self", "method", "apply", "target", "scans", "grid", "shape", "clouds"}
 
 # register_to talks to two models; each keyword belongs to one of them.
 _SPLIT = {main.CloudToCloudICPRequest: "icp", main.GlobalRegisterRequest: "global"}
@@ -128,6 +132,10 @@ def test_every_client_keyword_is_a_model_field_with_the_same_default(tool):
         client_default = sig.parameters[n].default
         if client_default is None:
             continue    # the backend (or the cloud's extent) decides; docstring says what
+        if client_default is inspect.Parameter.empty:
+            assert f.is_required(), (f"{fn.__qualname__}({n}) is required but "
+                                     f"{model.__name__}.{field} has a default")
+            continue
         assert client_default == f.default, (
             f"{fn.__qualname__}({n}={client_default!r}) but {model.__name__}.{field} "
             f"defaults to {f.default!r}")

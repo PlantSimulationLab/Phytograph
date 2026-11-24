@@ -42390,6 +42390,13 @@ def session_info(session_id: str):
         crs = sess.crs_epsg
         source_units = getattr(sess, "source_units", None)
         source_unit_scale = getattr(sess, "source_unit_scale", None)
+        # Stored frame (world_shift subtracted), and moved by every transform,
+        # so after a registration this is where the scanner now stands.
+        origin = sess.miss_octree_origin
+        if origin is not None:
+            origin = [float(v) for v in (np.asarray(origin, dtype=np.float64)
+                                         + (np.asarray(shift, dtype=np.float64)
+                                            if shift is not None else 0.0))]
     # Every per-point column readable by name from `/arrays?fields=` and usable
     # in a filter: the extras, plus intensity and timestamp, which the session
     # keeps on their own fields rather than in `extras`.
@@ -42408,7 +42415,12 @@ def session_info(session_id: str):
             # see afterwards that the conversion had happened.
             "source_units": source_units,
             "source_unit_scale": (None if source_unit_scale is None
-                                  else float(source_unit_scale))}
+                                  else float(source_unit_scale)),
+            # The scanner's position in WORLD coordinates, kept current through
+            # transforms (a registration moves it with the cloud). None for a
+            # cloud with no scanner geometry. The renderer tracks its own copy in
+            # the scan parameters; a script has only this.
+            "scanner_origin": origin}
 
 
 _ARRAY_COLUMN_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")

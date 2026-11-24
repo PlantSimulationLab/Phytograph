@@ -53,20 +53,7 @@ EXCLUDED = {
 PLANNED = {
     # Phase 1: QSM end to end
     # Phase 2: multi-scan foundation
-    "/api/cloud/session/merge": "phase 2: be.merge",
-    "/api/multi/register": "phase 2: be.register_scans",
-    "/api/cloud/session/{}/resample": "phase 2: Cloud.resample",
-    "/api/cloud/session/{}/duplicate": "phase 2: Cloud.copy",
-    "/api/cloud/session/{}/split": "phase 2: Cloud.split_region",
-    "/api/cloud/session/{}/delete_region": "phase 2: Cloud.delete",
-    "/api/cloud/session/{}/reset_edits": "phase 2: Cloud.undo_deletes",
-    "/api/cloud/session/{}/bake": "phase 2: Cloud.compact",
-    "/api/cloud/session/{}/scalar_fields": "phase 2: Cloud.fields",
-    "/api/cloud/session/{}/scalar_fields/{}/stats": "phase 2: Cloud.stats",
-    "/api/cloud/scalar_fields/stats": "phase 2: Backend.stats",
-    "/api/cloud/session/{}/scalar_fields/compute": "phase 2: Cloud.compute_field",
-    "/api/cloud/session/{}/scalar_fields/manage": "phase 2: rename/delete/copy a field",
-    "/api/cloud/session/{}/normals_status": "phase 2: Cloud.normals_status",
+    "/api/cloud/session/{}/bake": "phase 2: Cloud.compact, once bake can compact without a PotreeConverter run",
     # Phase 3: LAD end to end
     "/api/trajectory/parse": "phase 3: be.read_trajectory",
     "/api/cloud/session/{}/backfill-misses": "phase 3: Cloud.backfill_misses",
