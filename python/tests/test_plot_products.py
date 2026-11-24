@@ -109,3 +109,54 @@ def test_label_points_world_regions_pick_and_undo(backend):
 
     (n0, e0, k0, _), (n1, e1, k1, _) = in_both_frames(backend, VIEW1, run)
     assert (n0, e0, k0) == (n1, e1, k1)
+
+
+def test_crowns_meshes_and_the_crown_table(backend, tmp_path):
+    def run(c):
+        crowns = c.fit_crown("alpha")
+        assert isinstance(crowns, dict) and crowns["crowns"]          # still the response dict
+        m = crowns.meshes[0]
+        return m.vertices.mean(0), len(m.faces), crowns
+
+    (v0, f0, _), (v1, f1, crowns) = in_both_frames(backend, VIEW1, run)
+    np.testing.assert_allclose(v1, v0, atol=1e-6)                     # world, either frame
+    assert f1 == f0 > 0
+    out = crowns.to_csv(tmp_path / "crowns.csv", scan_name="tree view")
+    lines = out.read_text().splitlines()
+    assert lines[0].startswith("scan_name,tree_instance_id,shape") and len(lines) == 2
+    mesh_file = lines[1].split(",")[-1]
+    assert mesh_file == "crowns_tree_view_crown.obj" and (tmp_path / mesh_file).exists()
+
+
+def test_skeleton_exports(backend, tmp_path):
+    import json as _json
+    with backend.open(E2E_FIXTURES / "tree.xyz") as t:
+        sk = t.skeleton(search_radius=0, threshold_filter=5)
+    doc = _json.loads(sk.to_json(tmp_path / "s.json").read_text())
+    assert doc["metadata"]["nodeCount"] == len(sk.points) == len(doc["nodes"])
+    assert doc["metadata"]["edgeCount"] == len(sk.edges)
+    assert doc["nodes"][0]["x"] == pytest.approx(sk.points[0, 0])
+    ply = sk.to_ply(tmp_path / "s.ply").read_text().splitlines()
+    assert ply[2] == f"element vertex {len(sk.points)}" and "end_header" in ply
+    obj = sk.to_obj(tmp_path / "s.obj").read_text().splitlines()
+    assert sum(ln.startswith("v ") for ln in obj) == len(sk.points)
+    assert sum(ln.startswith("l ") for ln in obj) == len(sk.edges)
+    tubes = sk.to_obj(tmp_path / "t.obj", tubes=True).read_text().splitlines()
+    n_v = sum(ln.startswith("v ") for ln in tubes)
+    assert n_v % 12 == 0 and sum(ln.startswith("f ") for ln in tubes) == n_v
+
+
+def test_dem_layer_rasters_and_stem_details(backend, forest_plot, tmp_path):
+    with backend.open(forest_plot) as c:
+        c.segment_ground(auto_class_threshold=True)
+        dem = c.dem(cell_size=0.5, add_height_column=True)
+        assert dem.layers, "the DEM carries no layers"
+        layer = sorted(dem.layers)[0]
+        a = dem.to_raster(tmp_path / "z.asc")
+        b = dem.to_raster(tmp_path / "l.asc", layer=layer)
+        assert a.read_text() != b.read_text()
+        with pytest.raises(ValueError, match="no layer"):
+            dem.to_raster(tmp_path / "x.asc", layer="nonsense")
+        stems = c.detect_stems(details=True)
+        assert len(stems) == 3 and all(0.05 < s["radius_m"] < 0.5 for s in stems)
+        np.testing.assert_allclose([s["position"] for s in stems], c.detect_stems(), atol=1e-9)

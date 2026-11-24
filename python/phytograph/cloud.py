@@ -753,11 +753,13 @@ class Cloud:
                    crs_epsg=self.info(refresh=False).get("crs_epsg"), raw=meta, _backend=self._be)
 
     def detect_stems(self, *, band_min_m: Optional[float] = None, band_max_m: Optional[float] = None,
-                     max_diameter_m: Optional[float] = None) -> np.ndarray:
+                     max_diameter_m: Optional[float] = None, details: bool = False):
         """Trunk positions found in the breast-height layer, as (N,3) world
         points — usable as ``seeds`` for :meth:`segment_trees`. Needs the
         ``height_above_ground`` column: run ``dem(add_height_column=True)``
-        first."""
+        first. ``details=True`` returns one dict per stem instead, with its
+        world ``position``, fitted ``radius_m``, ``n_inliers``,
+        ``arc_coverage`` and the other fields the app shows."""
         res = self._t.post_json(f"/api/cloud/session/{self.session_id}/detect_stems",
                                 self._given(band_min_m=band_min_m, band_max_m=band_max_m,
                                             max_diameter_m=max_diameter_m))
@@ -765,7 +767,12 @@ class Cloud:
         pts = [[s["x"], s["y"], s["z"]] if isinstance(s, dict) else s for s in seeds]
         # The backend reports seeds in the session's stored frame (world_shift
         # subtracted), where the app's viewer uses them; this API is world.
-        return np.asarray(pts, dtype=np.float64).reshape(-1, 3) + self.world_shift
+        world = np.asarray(pts, dtype=np.float64).reshape(-1, 3) + self.world_shift
+        if not details:
+            return world
+        return [{**({k: v for k, v in s.items() if k not in ("x", "y", "z")}
+                    if isinstance(s, dict) else {}), "position": w.tolist()}
+                for s, w in zip(seeds, world)]
 
     # The keywords each method uses on its own; keywords in no entry apply to
     # every method. Checked by `checked_tool` and pinned against the backend's
@@ -1288,10 +1295,13 @@ class Cloud:
                 ground_baseline=ground_baseline, alpha=alpha,
                 tree_instance_ids=None if tree_instance_ids is None
                 else [int(t) for t in tree_instance_ids]))}
+        from .results import Crowns
         res = self._t.post_stream("/api/fit/crown", body)
         if isinstance(res, dict) and res.get("success") is False:
             raise PhytographError(f"crown fit failed: {res.get('error')}", detail=res)
-        return res
+        out = Crowns(res)
+        out.strictness = strictness
+        return out
 
     _REGISTER_BY_METHOD = {
         "icp": ("max_correspondence_distance", "max_iterations", "rmse_threshold",

@@ -196,8 +196,11 @@ The [recipes](#recipes) use the app's choices.
 | `qsm.to_obj(path, color_mode=, leaves=)`, `qsm.to_ply(path)` | The tube mesh the viewer draws, written as **File → Export QSM** writes OBJ and PLY: one seamless tube per shoot, the `.mtl` for the chosen **Color by** (`rank`, `shoot`, `color` or `texture` with a bark image), and the leaves when given. Use `to_treeqsm_csv` to keep the fitted cylinders themselves. |
 | `qsm.summary()` | What the QSM results window shows: the volume-weighted scan-coverage grade, a DBH interpolated from the trunk taper at 1.3 m (`None` on a shorter trunk), the taper, fork angles and their histogram, the vertical profile, and the per-shoot table. The whole-tree figures and fractal dimension are in `qsm.metrics`. |
 | `cloud.skeleton()` | A `Skeleton`: `.points` `(N, 3)`, `.edges` `(M, 2)`. The app thins to `max_points=20000`. |
+| `sk.to_json(path)`, `sk.to_obj(path, tubes=True)`, `sk.to_ply(path)` | The skeleton exports: JSON nodes and edges, OBJ lines or a cylinder per edge, PLY with branch orders. |
 | `cloud.triangulate(method="ball_pivoting"/"poisson"/"alpha_shape"/"delaunay")` | A `Mesh`: `.vertices`, `.faces`, `.area`, `.to_ply()`, `.to_obj()`. |
 | `cloud.fit_crown("ellipsoid"/"prism"/"cone"/"alpha")` | Crown envelopes with their volume and area. |
+| `crowns.meshes`, `crowns.to_csv(path)` | The fitted crown envelopes as meshes, and the app's crown table; an alpha crown's mesh is written beside the CSV and named in it. |
+| `dem.to_raster(path, layer="hillshade")` | One raster per DEM layer, as the app exports them. `cloud.detect_stems(details=True)` gives each stem's fitted radius and arc coverage. |
 | `cloud.register_to(target, method="icp"/"global")` | Moves this cloud onto `target` and returns a `Registration` holding the 4×4 `.matrix`, `.fitness` and `.rmse`. Pass `apply=False` to compute the alignment without moving the cloud. |
 | `be.register_scans([a, b, c, ...], reference=0)` | **Auto-Register** a set of scans together, validated by loop closure: a wrong but well-fitting pose (a row-shifted orchard) does not close around a loop of three or more scans. Moves every placed scan onto the reference; returns the matrices, `unresolved` scans, `validated` and the loop errors. Prefer it to chained `register_to` calls whenever three or more scans overlap. |
 
@@ -231,7 +234,7 @@ The rest of the app's LAD workflow:
 | Call | What it does |
 |---|---|
 | `be.lad(scans, grid, lmax="auto")` | Triangulates first and inverts on that mesh at the backend's Lmax estimate, as the app does. `res.warnings` says when that Lmax is so long it bridges separate leaves; `res.raw["lmax_used"]` says what was used. |
-| `be.leaf_triangulate(scans, grid)` | The Helios leaf triangulation (**Triangulate → Helios**): every candidate triangle, its cell and scan, and the Lmax `estimate`. `mesh.filtered(lmax, max_aspect_ratio)` applies a filter; `be.lad(..., mesh=mesh)` inverts on it. |
+| `be.leaf_triangulate(scans, grid)` | The Helios leaf triangulation (**Triangulate → Helios**): every candidate triangle, its cell and scan, and the Lmax `estimate`. `tri.filtered(lmax, max_aspect_ratio)` applies a filter; `be.lad(..., mesh=tri)` inverts on it. |
 | `be.check_spacing(scans, grid, lmax=...)` | Compares an Lmax with the point spacing inside the grid and says whether it is likely to bridge leaves. |
 | `cloud.backfill_misses(scan)` | **Backfill Misses**: rebuilds the sky/miss points of a scan that dropped them, from its timestamps or row/column indices. |
 | `be.read_trajectory("flight.sbet")` | A moving platform's trajectory, for `pg.Scan(..., trajectory=...)`: an SBET file, or a text trajectory (`.csv`, `.txt`, `.tsv`, `.traj`; `t x y z qx qy qz qw` or `t x y z roll pitch yaw`, a header naming the columns in any order). |

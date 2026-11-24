@@ -372,9 +372,12 @@ class DEM:
         ys = self.origin[1] + (np.arange(ny) + 0.5) * self.cell_size
         return np.stack(np.meshgrid(xs, ys), axis=-1)
 
-    def to_raster(self, path: PathLike, *, crs_epsg: Optional[int] = None) -> Path:
+    def to_raster(self, path: PathLike, *, layer: Optional[str] = None,
+                  crs_epsg: Optional[int] = None) -> Path:
         """Write GeoTIFF (``.tif``) or ESRI ASCII (``.asc``) — the same writer
-        the app's DEM export uses."""
+        the app's DEM export uses. ``layer`` writes one of :attr:`layers`
+        (``hillshade``, ``slope``, ``aspect``, ``density``, ...) instead of the
+        surface, as the app writes one file per layer."""
         if self._backend is None:
             raise RuntimeError("this DEM is not attached to a backend")
         p = Path(path).expanduser()
@@ -382,7 +385,10 @@ class DEM:
         if fmt is None:
             raise ValueError("raster path must end in .tif or .asc")
         nodata = -9999.0
-        grid = np.where(np.isfinite(self.z), self.z, nodata)
+        if layer is not None and layer not in self.layers:
+            raise ValueError(f"no layer {layer!r}; this DEM has {sorted(self.layers)}")
+        values = self.z if layer is None else self.layers[layer]
+        grid = np.where(np.isfinite(values), values, nodata)
         res = self._backend.transport.post_json("/api/dem/export-raster", {
             "format": fmt, "grid_z": grid.ravel().tolist(), "nx": int(self.z.shape[1]),
             "ny": int(self.z.shape[0]), "cell_size": float(self.cell_size),
@@ -895,6 +901,133 @@ class Skeleton:
     diameters: Optional[np.ndarray]
     total_length: float
     raw: Dict[str, Any] = field(default_factory=dict, repr=False)
+
+    # The app's skeleton exports (Extract Skeleton -> Export), written as it
+    # writes them: coordinates to 6 decimals, a missing branch order as 1.
+
+    def _order(self, i: int) -> int:
+        bo = self.branch_orders
+        return int(bo[i]) if bo is not None and bo[i] else 1
+
+    def to_json(self, path: PathLike) -> Path:
+        """``{nodes: [{x, y, z, branchOrder}], edges: [[i, j]], metadata:
+        {totalLength, nodeCount, edgeCount, maxBranchOrder}}``, the app's
+        skeleton JSON."""
+        import json
+        nodes = [{"x": float(p[0]), "y": float(p[1]), "z": float(p[2]), "branchOrder": self._order(i)}
+                 for i, p in enumerate(self.points)]
+        doc = {"nodes": nodes, "edges": self.edges.astype(int).tolist(),
+               "metadata": {"totalLength": float(self.total_length), "nodeCount": len(self.points),
+                            "edgeCount": len(self.edges),
+                            "maxBranchOrder": int(self.raw.get("max_branch_order") or 0)}}
+        p = Path(path).expanduser()
+        p.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+        return p
+
+    def to_ply(self, path: PathLike) -> Path:
+        """ASCII PLY: the nodes (with ``branch_order`` when computed) and an
+        ``edge`` element of node pairs, as the app writes it."""
+        from ._qsm_mesh import f6
+        has_bo = self.branch_orders is not None
+        lines = ["ply", "format ascii 1.0", f"element vertex {len(self.points)}",
+                 "property float x", "property float y", "property float z",
+                 *(["property int branch_order"] if has_bo else []),
+                 f"element edge {len(self.edges)}", "property int vertex1", "property int vertex2",
+                 "end_header"]
+        for i, q in enumerate(self.points):
+            lines.append(f"{f6(q[0])} {f6(q[1])} {f6(q[2])}" + (f" {self._order(i)}" if has_bo else ""))
+        lines += [f"{int(a)} {int(b)}" for a, b in self.edges]
+        p = Path(path).expanduser()
+        p.write_text("\n".join(lines), encoding="utf-8", newline="\n")
+        return p
+
+    def to_obj(self, path: PathLike, *, tubes: bool = False, tube_radius: float = 0.01) -> Path:
+        """OBJ: nodes and ``l`` line segments, or with ``tubes`` a 6-sided
+        cylinder per edge (radius from the node diameters when computed, else
+        ``tube_radius`` m), as the app's "show as cylinders" export."""
+        from ._qsm_mesh import f6
+        pts = np.asarray(self.points, dtype=np.float64)
+        head = [f"{len(pts)} nodes, {len(self.edges)} edges",
+                f"Total length: {self.total_length:.4f}m"]
+        if not tubes:
+            lines = ["# Skeleton exported from Phytograph", *[f"# {h}" for h in head]]
+            lines += [f"v {f6(q[0])} {f6(q[1])} {f6(q[2])}" for q in pts]
+            lines += [f"l {int(a) + 1} {int(b) + 1}" for a, b in self.edges]
+        else:
+            lines = ["# Skeleton mesh exported from Phytograph", *[f"# {h}" for h in head],
+                     "# Exported as cylinder mesh"]
+            seg, count = 6, 0
+            dia = self.diameters
+            for a, b in self.edges:
+                a, b = int(a), int(b)
+                if a >= len(pts) or b >= len(pts):
+                    continue
+                s0, s1 = pts[a], pts[b]
+                d = s1 - s0
+                length = float(np.sqrt((d * d).sum()))
+                if length < 0.0001:
+                    continue
+                u = d / length
+                up = np.array([1.0, 0.0, 0.0]) if abs(u[1]) >= 0.99 else np.array([0.0, 1.0, 0.0])
+                p1 = np.cross(u, up)
+                p1 /= np.sqrt((p1 * p1).sum())
+                p2 = np.cross(u, p1)
+                r = (dia[a] + dia[b]) / 4 if dia is not None else tube_radius
+                for c in (s0, s1):
+                    for j in range(seg):
+                        ang = j / seg * math.pi * 2
+                        q = c + r * (math.cos(ang) * p1 + math.sin(ang) * p2)
+                        lines.append(f"v {f6(q[0])} {f6(q[1])} {f6(q[2])}")
+                st = count + 1
+                for j in range(seg):
+                    j1 = (j + 1) % seg
+                    q0, q1, q2, q3 = st + j, st + j1, st + seg + j, st + seg + j1
+                    lines += [f"f {q0} {q2} {q1}", f"f {q1} {q2} {q3}"]
+                count += seg * 2
+        p = Path(path).expanduser()
+        p.write_text("\n".join(lines), encoding="utf-8", newline="\n")
+        return p
+
+
+class Crowns(dict):
+    """:meth:`Cloud.fit_crown`'s result: the backend's response dict
+    (``crowns``, ``warnings``), plus ``meshes`` (one :class:`Mesh` per crown,
+    world coordinates) and :meth:`to_csv`, the app's crown table."""
+    strictness: float = 0.5
+
+    @property
+    def meshes(self) -> List["Mesh"]:
+        out = []
+        for c in self.get("crowns") or []:
+            v = np.asarray(c.get("vertices") or [], dtype=np.float64).reshape(-1, 3)
+            f = np.asarray(c.get("triangles") or [], dtype=np.int64).reshape(-1, 3)
+            n = np.asarray(c.get("normals") or [], dtype=np.float64).reshape(-1, 3)
+            out.append(Mesh(vertices=v, faces=f, normals=n if n.shape == v.shape else None,
+                            raw={"tree_instance_id": c.get("tree_instance_id"),
+                                 "shape": c.get("shape"), **(c.get("metrics") or {})}))
+        return out
+
+    def to_csv(self, path: PathLike, *, scan_name: str = "", mesh_format: str = "obj") -> Path:
+        """The app's crown CSV (``crownExport.ts``, byte for byte): one row per
+        crown with its metrics and fit parameters. An ``alpha`` crown has no
+        parameters (the mesh IS the model), so its mesh is written beside the
+        CSV (``mesh_format`` ``obj`` or ``ply``) and named in ``mesh_file``,
+        as the app does."""
+        from . import _crowns
+        if mesh_format not in ("obj", "ply"):
+            raise ValueError("mesh_format must be 'obj' or 'ply'")
+        p = Path(path).expanduser()
+        base = _crowns.export_base_name(p.stem) or "crowns"
+        rows, used = [], set()
+        for c, mesh in zip(self.get("crowns") or [], self.meshes):
+            name = None
+            if c.get("shape") == "alpha":
+                name = _crowns.mesh_file_name(base, scan_name, int(c.get("tree_instance_id") or 0),
+                                              mesh_format, used)
+                (mesh.to_obj if mesh_format == "obj" else mesh.to_ply)(p.parent / name)
+            rows.append((scan_name, c, name))
+        p.write_text(_crowns.crown_csv(rows, self.strictness), encoding="utf-8", newline="\n")
+        return p
 
 
 # --------------------------------------------------------------------------

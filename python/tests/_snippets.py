@@ -25,12 +25,19 @@ _RESULT_TYPES = (pg.Cloud, pg.Backend, results.QSM, results.Inventory, results.D
                  results.Mesh, results.LeafMesh, results.Skeleton, results.Registration,
                  results.MultiRegistration, results.LADResult, results.Grid, results.Scan,
                  results.Trajectory, recipes.RecipeRecord)
+# The conventional variable names the docs use for each result type, so a
+# method two types share (to_obj, to_csv) binds against the right one.
+_BASE_TYPES = {"sk": results.Skeleton, "qsm": results.QSM, "q": results.QSM,
+               "inv": results.Inventory, "dem": results.DEM, "dtm": results.DEM,
+               "mesh": results.Mesh, "leaves": results.Mesh, "tri": results.LeafMesh,
+               "crowns": results.Crowns, "res": results.LADResult, "grid": results.Grid}
 # Names that are not phytograph's: Python builtins and the modules a snippet uses.
 _FOREIGN_BASES = {"np", "numpy", "warnings", "json", "Path", "pathlib", "os", "sys"}
 # Functions a snippet's reader writes themselves.
 _USER_FUNCTIONS = {"callback"}
 _OWN_BASES = {"cloud", "be", "backend", "plot", "tree", "plant", "moving", "target", "c", "t",
-              "rec", "rec2", "inv", "qsm", "q", "sk", "mesh", "dem", "reg", "res", "work"}
+              "rec", "rec2", "inv", "qsm", "q", "sk", "mesh", "dem", "reg", "res", "work",
+              "crowns", "leaves", "tri", "dtm", "grid"}
 
 
 def code_snippets(markdown: str) -> Iterator[Tuple[int, str]]:
@@ -88,6 +95,10 @@ def _resolve(func: ast.AST) -> Tuple[Optional[Callable], Optional[str]]:
     if root in ("be", "backend"):
         fn = getattr(pg.Backend, attr, None)
         return (fn, None) if fn else (None, f"Backend.{attr} does not exist")
+    owner = _BASE_TYPES.get(base)
+    if owner is not None:
+        fn = getattr(owner, attr, None)
+        return (fn, None) if fn else (None, f"{owner.__name__}.{attr} does not exist")
     for owner in _RESULT_TYPES:
         if hasattr(owner, attr):
             return getattr(owner, attr), None

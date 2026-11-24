@@ -1,0 +1,408 @@
+{
+ "_comment": "Backend crowns of forest-plot.xyz and the exact crown CSV + alpha mesh file names the app writes (crownExport.ts). Generated and asserted by src/renderer/lib/crownCsvContract.test.ts; asserted by python/tests/test_crown_csv_contract.py.",
+ "input": {
+  "rows": [
+   {
+    "scan_name": "plot A.laz",
+    "crown": {
+     "tree_instance_id": 1,
+     "shape": "ellipsoid",
+     "metrics": {
+      "tree_height_m": 11.819999999999993,
+      "crown_volume_m3": 118.93962794596048,
+      "crown_center": [
+       0.03119343447554279,
+       0.04919918911849308,
+       105.36510397593476
+      ],
+      "crown_dims_m": [
+       3.967538600166587,
+       3.969724872751634,
+       14.42269382868713
+      ],
+      "crown_base_z": 98.1537570615912,
+      "crown_top_z": 112.57645089027832,
+      "surface_area_m2": 144.23288692277185,
+      "num_points_used": 7646,
+      "num_vertices": 362,
+      "num_triangles": 720
+     },
+     "params": {
+      "a_m": 1.9837693000832932,
+      "b_m": 1.984862436375817,
+      "c_m": 7.21134691434356
+     }
+    }
+   },
+   {
+    "scan_name": "plot A.laz",
+    "crown": {
+     "tree_instance_id": 2,
+     "shape": "ellipsoid",
+     "metrics": {
+      "tree_height_m": 10.781000000000006,
+      "crown_volume_m3": 94.64774767852144,
+      "crown_center": [
+       2.013357333333333,
+       7.476549333333347,
+       105.03679356862747
+      ],
+      "crown_dims_m": [
+       3.79495530424552,
+       3.7951621511585145,
+       12.550893944512268
+      ],
+      "crown_base_z": 98.76134659637134,
+      "crown_top_z": 111.31224054088361,
+      "surface_area_m2": 120.68611573782404,
+      "num_points_used": 6375,
+      "num_vertices": 362,
+      "num_triangles": 720
+     },
+     "params": {
+      "a_m": 1.8974776521227599,
+      "b_m": 1.8975810755792577,
+      "c_m": 6.275446972256138
+     }
+    }
+   },
+   {
+    "scan_name": "plot A.laz",
+    "crown": {
+     "tree_instance_id": 3,
+     "shape": "ellipsoid",
+     "metrics": {
+      "tree_height_m": 9.793999999999997,
+      "crown_volume_m3": 77.64658801093756,
+      "crown_center": [
+       7.458534936138239,
+       1.0065599173553723,
+       106.10351690458299
+      ],
+      "crown_dims_m": [
+       3.989297513991552,
+       3.4877092480058245,
+       10.65827827328809
+      ],
+      "crown_base_z": 100.77437776793894,
+      "crown_top_z": 111.43265604122703,
+      "surface_area_m2": 102.1076142225907,
+      "num_points_used": 5324,
+      "num_vertices": 362,
+      "num_triangles": 720
+     },
+     "params": {
+      "a_m": 1.9946487569957763,
+      "b_m": 1.743854624002912,
+      "c_m": 5.329139136644047
+     }
+    }
+   },
+   {
+    "scan_name": "plot A.laz",
+    "crown": {
+     "tree_instance_id": 1,
+     "shape": "alpha",
+     "metrics": {
+      "tree_height_m": 11.819999999999993,
+      "crown_volume_m3": 58.75746457316655,
+      "crown_center": [
+       -0.030468803352054208,
+       -0.019091616055268767,
+       104.0937916995974
+      ],
+      "crown_dims_m": [
+       0.9965748259355881,
+       0.8904190255698647,
+       7.816308891051946
+      ],
+      "crown_base_z": 100.18563725407144,
+      "crown_top_z": 108.00194614512338,
+      "surface_area_m2": 9.285155209902495,
+      "num_points_used": 7646,
+      "num_vertices": 4344,
+      "num_triangles": 8684
+     },
+     "params": {
+      "alpha_m": 0.212569981298375,
+      "alpha_auto": true,
+      "watertight": false
+     }
+    }
+   },
+   {
+    "scan_name": "plot A.laz",
+    "crown": {
+     "tree_instance_id": 2,
+     "shape": "alpha",
+     "metrics": {
+      "tree_height_m": 10.781000000000006,
+      "crown_volume_m3": 46.612414435499964,
+      "crown_center": [
+       2.0047979837654184,
+       7.503485182358097,
+       103.58232177109112
+      ],
+      "crown_dims_m": [
+       0.9579564454305838,
+       0.915295047118736,
+       7.231973527208851
+      ],
+      "crown_base_z": 99.96633500748669,
+      "crown_top_z": 107.19830853469554,
+      "surface_area_m2": 7.3327886848493575,
+      "num_points_used": 6375,
+      "num_vertices": 3362,
+      "num_triangles": 6720
+     },
+     "params": {
+      "alpha_m": 0.22737249804584186,
+      "alpha_auto": true,
+      "watertight": false
+     }
+    }
+   },
+   {
+    "scan_name": "plot A.laz",
+    "crown": {
+     "tree_instance_id": 3,
+     "shape": "alpha",
+     "metrics": {
+      "tree_height_m": 9.793999999999997,
+      "crown_volume_m3": 0.26257401459805907,
+      "crown_center": [
+       7.386254817709675,
+       0.9642794550221937,
+       104.56361275915603
+      ],
+      "crown_dims_m": [
+       0.8742502085996593,
+       0.5725731620956778,
+       6.735492599337917
+      ],
+      "crown_base_z": 101.19586645948706,
+      "crown_top_z": 107.93135905882498,
+      "surface_area_m2": 4.9898437613027875,
+      "num_points_used": 5324,
+      "num_vertices": 2713,
+      "num_triangles": 5422
+     },
+     "params": {
+      "alpha_m": 0.15661788553820963,
+      "alpha_auto": true,
+      "watertight": true
+     }
+    }
+   },
+   {
+    "scan_name": "plot, \"B\"",
+    "crown": {
+     "tree_instance_id": 1,
+     "shape": "cone",
+     "metrics": {
+      "tree_height_m": 11.819999999999993,
+      "crown_volume_m3": 297.8006664107816,
+      "crown_center": [
+       0.03119343447554268,
+       0.04919918911849308,
+       106.09
+      ],
+      "crown_dims_m": [
+       9.810017475712247,
+       9.810017475712247,
+       11.819999999999993
+      ],
+      "crown_base_z": 100.18,
+      "crown_top_z": 112,
+      "surface_area_m2": 271.8444528187947,
+      "num_points_used": 7646,
+      "num_vertices": 34,
+      "num_triangles": 64
+     },
+     "params": {
+      "base_radius_m": 4.905008737856123,
+      "height_m": 11.819999999999993
+     }
+    }
+   },
+   {
+    "scan_name": "plot, \"B\"",
+    "crown": {
+     "tree_instance_id": 2,
+     "shape": "cone",
+     "metrics": {
+      "tree_height_m": 10.781000000000006,
+      "crown_volume_m3": 294.4071878497145,
+      "crown_center": [
+       2.0133573333333334,
+       7.476549333333347,
+       105.325
+      ],
+      "crown_dims_m": [
+       10.227880825644664,
+       10.227880825644664,
+       10.75
+      ],
+      "crown_base_z": 99.95,
+      "crown_top_z": 110.7,
+      "surface_area_m2": 272.4120215130862,
+      "num_points_used": 6375,
+      "num_vertices": 34,
+      "num_triangles": 64
+     },
+     "params": {
+      "base_radius_m": 5.113940412822332,
+      "height_m": 10.75
+     }
+    }
+   },
+   {
+    "scan_name": "plot, \"B\"",
+    "crown": {
+     "tree_instance_id": 3,
+     "shape": "cone",
+     "metrics": {
+      "tree_height_m": 9.793999999999997,
+      "crown_volume_m3": 318.4989416282646,
+      "crown_center": [
+       7.458534936138239,
+       1.0065599173553723,
+       106.0835
+      ],
+      "crown_dims_m": [
+       11.157213253468058,
+       11.157213253468056,
+       9.772999999999996
+      ],
+      "crown_base_z": 101.197,
+      "crown_top_z": 110.97,
+      "surface_area_m2": 293.8114456432736,
+      "num_points_used": 5324,
+      "num_vertices": 34,
+      "num_triangles": 64
+     },
+     "params": {
+      "base_radius_m": 5.578606626734028,
+      "height_m": 9.772999999999996
+     }
+    }
+   },
+   {
+    "scan_name": "plot, \"B\"",
+    "crown": {
+     "tree_instance_id": 1,
+     "shape": "alpha",
+     "metrics": {
+      "tree_height_m": 11.819999999999993,
+      "crown_volume_m3": 58.75746457316655,
+      "crown_center": [
+       -0.030468803352054208,
+       -0.019091616055268767,
+       104.0937916995974
+      ],
+      "crown_dims_m": [
+       0.9965748259355881,
+       0.8904190255698647,
+       7.816308891051946
+      ],
+      "crown_base_z": 100.18563725407144,
+      "crown_top_z": 108.00194614512338,
+      "surface_area_m2": 9.285155209902495,
+      "num_points_used": 7646,
+      "num_vertices": 4344,
+      "num_triangles": 8684
+     },
+     "params": {
+      "alpha_m": 0.212569981298375,
+      "alpha_auto": true,
+      "watertight": false
+     }
+    }
+   },
+   {
+    "scan_name": "plot, \"B\"",
+    "crown": {
+     "tree_instance_id": 2,
+     "shape": "alpha",
+     "metrics": {
+      "tree_height_m": 10.781000000000006,
+      "crown_volume_m3": 46.612414435499964,
+      "crown_center": [
+       2.0047979837654184,
+       7.503485182358097,
+       103.58232177109112
+      ],
+      "crown_dims_m": [
+       0.9579564454305838,
+       0.915295047118736,
+       7.231973527208851
+      ],
+      "crown_base_z": 99.96633500748669,
+      "crown_top_z": 107.19830853469554,
+      "surface_area_m2": 7.3327886848493575,
+      "num_points_used": 6375,
+      "num_vertices": 3362,
+      "num_triangles": 6720
+     },
+     "params": {
+      "alpha_m": 0.22737249804584186,
+      "alpha_auto": true,
+      "watertight": false
+     }
+    }
+   },
+   {
+    "scan_name": "plot, \"B\"",
+    "crown": {
+     "tree_instance_id": 3,
+     "shape": "alpha",
+     "metrics": {
+      "tree_height_m": 9.793999999999997,
+      "crown_volume_m3": 0.26257401459805907,
+      "crown_center": [
+       7.386254817709675,
+       0.9642794550221937,
+       104.56361275915603
+      ],
+      "crown_dims_m": [
+       0.8742502085996593,
+       0.5725731620956778,
+       6.735492599337917
+      ],
+      "crown_base_z": 101.19586645948706,
+      "crown_top_z": 107.93135905882498,
+      "surface_area_m2": 4.9898437613027875,
+      "num_points_used": 5324,
+      "num_vertices": 2713,
+      "num_triangles": 5422
+     },
+     "params": {
+      "alpha_m": 0.15661788553820963,
+      "alpha_auto": true,
+      "watertight": true
+     }
+    }
+   }
+  ],
+  "strictness": 0.4,
+  "base": "my crowns",
+  "mesh_format": "obj"
+ },
+ "outputs": {
+  "csv": "scan_name,tree_instance_id,shape,tree_height_m,crown_volume_m3,crown_center_x,crown_center_y,crown_center_z,crown_dim_x_m,crown_dim_y_m,crown_dim_z_m,crown_surface_area_m2,num_points_used,strictness,param_a_m,param_b_m,param_c_m,param_base_radius_m,param_height_m,param_alpha_m,param_alpha_auto,mesh_vertices,mesh_triangles,mesh_file\nplot A.laz,1,ellipsoid,11.8200,118.9396,0.0312,0.0492,105.3651,3.9675,3.9697,14.4227,144.2329,7646,0.4,1.9838,1.9849,7.2113,,,,,362,720,\nplot A.laz,2,ellipsoid,10.7810,94.6477,2.0134,7.4765,105.0368,3.7950,3.7952,12.5509,120.6861,6375,0.4,1.8975,1.8976,6.2754,,,,,362,720,\nplot A.laz,3,ellipsoid,9.7940,77.6466,7.4585,1.0066,106.1035,3.9893,3.4877,10.6583,102.1076,5324,0.4,1.9946,1.7439,5.3291,,,,,362,720,\nplot A.laz,1,alpha,11.8200,58.7575,-0.0305,-0.0191,104.0938,0.9966,0.8904,7.8163,9.2852,7646,0.4,,,,,,0.2126,true,4344,8684,my crowns_plot_A_tree1.obj\nplot A.laz,2,alpha,10.7810,46.6124,2.0048,7.5035,103.5823,0.9580,0.9153,7.2320,7.3328,6375,0.4,,,,,,0.2274,true,3362,6720,my crowns_plot_A_tree2.obj\nplot A.laz,3,alpha,9.7940,0.2626,7.3863,0.9643,104.5636,0.8743,0.5726,6.7355,4.9898,5324,0.4,,,,,,0.1566,true,2713,5422,my crowns_plot_A_tree3.obj\n\"plot, \"\"B\"\"\",1,cone,11.8200,297.8007,0.0312,0.0492,106.0900,9.8100,9.8100,11.8200,271.8445,7646,0.4,,,,4.9050,11.8200,,,34,64,\n\"plot, \"\"B\"\"\",2,cone,10.7810,294.4072,2.0134,7.4765,105.3250,10.2279,10.2279,10.7500,272.4120,6375,0.4,,,,5.1139,10.7500,,,34,64,\n\"plot, \"\"B\"\"\",3,cone,9.7940,318.4989,7.4585,1.0066,106.0835,11.1572,11.1572,9.7730,293.8114,5324,0.4,,,,5.5786,9.7730,,,34,64,\n\"plot, \"\"B\"\"\",1,alpha,11.8200,58.7575,-0.0305,-0.0191,104.0938,0.9966,0.8904,7.8163,9.2852,7646,0.4,,,,,,0.2126,true,4344,8684,my crowns_plot_B_tree1.obj\n\"plot, \"\"B\"\"\",2,alpha,10.7810,46.6124,2.0048,7.5035,103.5823,0.9580,0.9153,7.2320,7.3328,6375,0.4,,,,,,0.2274,true,3362,6720,my crowns_plot_B_tree2.obj\n\"plot, \"\"B\"\"\",3,alpha,9.7940,0.2626,7.3863,0.9643,104.5636,0.8743,0.5726,6.7355,4.9898,5324,0.4,,,,,,0.1566,true,2713,5422,my crowns_plot_B_tree3.obj\n",
+  "mesh_files": [
+   null,
+   null,
+   null,
+   "my crowns_plot_A_tree1.obj",
+   "my crowns_plot_A_tree2.obj",
+   "my crowns_plot_A_tree3.obj",
+   null,
+   null,
+   null,
+   "my crowns_plot_B_tree1.obj",
+   "my crowns_plot_B_tree2.obj",
+   "my crowns_plot_B_tree3.obj"
+  ]
+ }
+}
