@@ -112,6 +112,8 @@ press Ctrl-C.
 | `cloud.label(2, box=..., from_classes=[1])`, `cloud.pick_segment(xyz)`, `cloud.undo_labels()` | **Label Points** with world-coordinate regions (a box, spheres or a slab, or the piece `pick_segment` finds under a point): paints a class into `manual_class` (or any `column=`), only over the `from_classes` given. `label_counts`, `label_extent` and `unlabeled_clusters` report on it. |
 | `cloud.transform(m)`, `cloud.translate(dx, dy, dz)` | Move the cloud with a 4×4 matrix in world coordinates. Rotation, translation and positive scaling are allowed; mirroring is not. |
 | `cloud.export(path, columns=[...], las_scale=None)` | Write LAS/LAZ/XYZ/TXT/CSV/PLY. The format comes from the file extension. LAS/LAZ keep the grid the points are already on, else 10 µm; pass `las_scale=0.001` (meters) for a smaller file on a 1 mm grid. Integer columns are written as integers. |
+| `be.export_scans(scans, folder, format="e57")` | The scan export: one file per scan (LAS, LAZ, PLY, XYZ, PCD, **E57** or **PTX**, which keep the scanner position), or with `write_xml=True` a Helios scan XML bundle that records each scanner's geometry. `cloud.export(..., class_palettes={...})` names a label column's classes in a LAS file. |
+| `be.ml_models()`, `be.import_ml_model(path)` | The installed ML models, with the `id` that `segment_wood(model_id=...)` takes; install your own model package. |
 | `cloud.close()` | Free the cloud's memory. A `with` block does this for you. |
 
 **Units.** Clouds are in meters once imported. As in the app, `be.open()`

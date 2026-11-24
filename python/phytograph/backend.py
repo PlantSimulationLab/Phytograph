@@ -1067,6 +1067,69 @@ class Backend:
             raise PhytographError(f"trajectory {p} has no poses: {res}", detail=res)
         return Trajectory._from_wire(res)
 
+    def export_scans(self, scans: Sequence[Scan], folder: PathLike, *,
+                     format: str = "xyz", base_name: Optional[str] = None,
+                     base_position: str = "prefix", write_xml: bool = False,
+                     include_misses: bool = True, labels: Optional[Sequence[str]] = None) -> List[Path]:
+        """The app's scan export (File -> Export, scans): one file per scan in
+        ``folder``, and with ``write_xml`` a Helios scan XML that records each
+        scanner's position, angular grid and beam (``xyz`` data then, which
+        PyHelios ``loadXML`` reads back). ``format`` for data-only files:
+        ``las``, ``laz``, ``ply``, ``xyz``, ``csv``, ``txt``, ``obj``, ``asc``,
+        ``pts``, ``pcd``, ``e57`` (scanner pose kept) or ``ptx`` (needs the
+        scan's grid). Files are named ``<base>_<label>`` (``base_position``
+        ``"suffix"``: ``<label>_<base>``); ``labels`` defaults to the clouds'
+        names. ``include_misses`` writes the sky/miss points with an
+        ``is_miss`` column. Returns the files written."""
+        import numpy as np
+        dest = Path(folder).expanduser().resolve()
+        dest.mkdir(parents=True, exist_ok=True)
+        entries = []
+        for i, s in enumerate(scans):
+            sh = s.cloud.world_shift
+            e = {"label": (labels[i] if labels else s.cloud.name),
+                 "origin": [float(v) for v in (np.asarray(s.origin, dtype=float) - sh)],
+                 "scan_pattern": "raster", "n_theta": s.n_theta, "n_phi": s.n_phi,
+                 "theta_min": float(s.theta[0]), "theta_max": float(s.theta[1]),
+                 "phi_min": float(s.phi[0]), "phi_max": float(s.phi[1]),
+                 "beam_exit_diameter": s.beam_exit_diameter, "beam_divergence": s.beam_divergence,
+                 "scan_azimuth_offset": s.azimuth_offset_deg, "return_mode": s.return_type,
+                 "session_id": s.cloud.session_id}
+            entries.append({k: v for k, v in e.items() if v is not None})
+        res = self._transport.post_stream("/api/scan/export-xml", {
+            "scans": entries, "base_name": base_name, "base_position": base_position,
+            "include_misses": bool(include_misses), "write_xml": bool(write_xml),
+            "data_format": format, "dest_dir": str(dest)})
+        if not isinstance(res, dict) or not res.get("success"):
+            err = res.get("error") if isinstance(res, dict) else res
+            raise PhytographError(f"scan export failed: {err}", detail=res)
+        return [dest / f["name"] for f in res.get("files") or []]
+
+    def ml_models(self, task: Optional[str] = None) -> List[Dict[str, Any]]:
+        """The installed ML models (bundled and imported), each with its ``id``
+        (what ``segment_wood(model_id=...)`` and ``segment_organs(model_id=...)``
+        take), ``task`` and ``is_default``; ``task`` limits the list (e.g.
+        ``"wood"``)."""
+        params = {} if task is None else {"task": task}
+        return list(self._transport.get_json("/api/ml/models", **params).get("models") or [])
+
+    def ml_device(self) -> Dict[str, Any]:
+        """Which device ML inference uses (``device``: ``cuda``, ``mps`` or
+        ``cpu``) and its name."""
+        return dict(self._transport.get_json("/api/ml/device"))
+
+    def import_ml_model(self, path: PathLike) -> Dict[str, Any]:
+        """Install a model package (a directory with ``model.json`` and
+        ``weights.pt``, or its ``model.json``). The weights are checked
+        against the declared architecture first, so a broken package is
+        refused here rather than at first use."""
+        p = Path(path).expanduser().resolve()
+        return dict(self._transport.post_json("/api/ml/models/import", {"path": str(p)}))
+
+    def delete_ml_model(self, model_id: str) -> None:
+        """Remove an imported model (built-in models cannot be removed)."""
+        self._transport.delete(f"/api/ml/models/{model_id}")
+
     def open_qsm(self, path: PathLike) -> "QSM":
         """Read a QSM back from a cylinder CSV: the file the app's File → Export
         QSM (CSV) and :meth:`QSM.to_treeqsm_csv` write, or one from another

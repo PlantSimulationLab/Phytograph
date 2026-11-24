@@ -56,11 +56,6 @@ PLANNED = {
     "/api/cloud/session/{}/bake": "phase 2: Cloud.compact, once bake can compact without a PotreeConverter run",
     # Phase 3: LAD end to end
     # Phase 4: plot products
-    "/api/ml/models": "phase 4: be.ml_models",
-    "/api/ml/device": "phase 4: be.ml_device",
-    "/api/ml/models/import": "phase 4: be.import_ml_model",
-    "/api/ml/models/{}": "phase 4: be.delete_ml_model",
-    "/api/scan/export-xml": "phase 4: be.export_scans",
     "/api/mesh/import": "phase 4: be.open_mesh",
     "/api/c2m/distance": "phase 4: Cloud.distance_to",
     "/api/c2m/icp-register": "phase 4: Mesh.register_to(cloud)",

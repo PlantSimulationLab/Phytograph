@@ -19,7 +19,8 @@ PathLike = Union[str, Path]
 FieldFilter = Union[Tuple[float, float], Sequence[int], set]
 
 _EXPORT_FORMATS = {".las": "las", ".laz": "laz", ".xyz": "xyz", ".txt": "txt",
-                   ".csv": "csv", ".ply": "ply"}
+                   ".csv": "csv", ".ply": "ply", ".pcd": "pcd", ".asc": "asc", ".pts": "pts",
+                   ".obj": "obj"}
 
 
 _LOCATION_STATS = ("min", "max", "mean", "median", "p1", "p5", "p25", "p75", "p95", "p99")
@@ -1404,9 +1405,11 @@ class Cloud:
                columns: Optional[Sequence[str]] = None,
                classification_column: Optional[str] = None,
                text_header: bool = True,
-               las_scale: Optional[float] = None) -> Dict[str, Any]:
-        """Write the cloud to ``path`` (LAS/LAZ/XYZ/TXT/CSV/PLY, from the suffix
-        unless ``format`` is given). Every column is written by default;
+               las_scale: Optional[float] = None,
+               class_palettes: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+        """Write the cloud to ``path`` (LAS/LAZ/XYZ/TXT/CSV/PLY/PCD/ASC/PTS/OBJ,
+        from the suffix unless ``format`` is given; E57 and PTX through
+        :meth:`Backend.export_scans`). Every column is written by default;
         ``columns`` picks and orders them (e.g. ``["x","y","z","ground_class"]``).
 
         LAS/LAZ store coordinates on a grid. By default it is the grid the
@@ -1427,6 +1430,11 @@ class Cloud:
             body["columns"] = list(columns)
         if classification_column is not None:
             body["classification_column"] = classification_column
+        if class_palettes is not None:
+            # {column: {"classes": [{"value": 1, "label": "wood", "color": "#8b5a2b"}]}}:
+            # LAS gets the classification lookup and Phytograph's palette record,
+            # so the app shows the class names on re-import.
+            body["class_palettes"] = {k: dict(v) for k, v in class_palettes.items()}
         if las_scale is not None:
             if not las_scale > 0:
                 raise ValueError("las_scale must be a positive number of meters")

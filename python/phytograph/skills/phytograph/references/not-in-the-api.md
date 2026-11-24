@@ -9,8 +9,6 @@ package. Do not try to reproduce them by calling private endpoints.
 - Simulated scans. Build the cloud with PyHelios and pass it to `be.from_numpy` with `is_miss`
   and `timestamp`.
 - Generating or morphing plants, importing meshes, and opening or saving `.phyto` projects.
-- Listing the installed ML models. Leave `model_id` unset on `segment_wood` and `segment_organs`
-  to use the bundled default.
 
 These ARE in the API, though older notes may say otherwise: a canopy height model
 (`cloud.dem(surface="chm")`, built as the app builds it, not a DSM minus a DTM), resampling

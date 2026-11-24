@@ -160,3 +160,50 @@ def test_dem_layer_rasters_and_stem_details(backend, forest_plot, tmp_path):
         stems = c.detect_stems(details=True)
         assert len(stems) == 3 and all(0.05 < s["radius_m"] < 0.5 for s in stems)
         np.testing.assert_allclose([s["position"] for s in stems], c.detect_stems(), atol=1e-9)
+
+
+def test_ml_models_are_listed_with_their_ids(backend):
+    models = backend.ml_models()
+    assert models and all("id" in m and "task" in m for m in models)
+    wood = backend.ml_models(task=models[0]["task"])
+    assert wood and all(m["task"] == models[0]["task"] for m in wood)
+    assert any(m.get("is_default") for m in models)
+    assert backend.ml_device()["device"] in ("cuda", "mps", "cpu")
+    with pytest.raises(pg.PhytographError):
+        backend.delete_ml_model(next(m["id"] for m in models if m.get("is_default")))
+
+
+def test_export_scans_round_trips_e57_ptx_and_the_xml_bundle(backend, tmp_path):
+    """E57 and PTX keep the scanner pose; a re-import puts the scanner and the
+    points back where they were, shifted or not."""
+    from conftest import write_ptx
+    ptx = write_ptx(tmp_path / "one.ptx", [((10.0, 20.0, 1.5), None)])
+    for shift in (None, LARGE_SHIFT):
+        with backend.open(ptx, world_shift=shift) as c:
+            scan = pg.Scan.from_cloud(c)
+            want = np.sort(c.positions, axis=0)
+            for fmt in ("e57", "ptx"):
+                files = backend.export_scans([scan], tmp_path / f"{fmt}-{shift is None}",
+                                             format=fmt, base_name="out", labels=["s1"])
+                assert [f.suffix for f in files] == [f".{fmt}"] and files[0].exists()
+                with backend.open(files[0]) as back:
+                    np.testing.assert_allclose(back.scanner_origin, [10.0, 20.0, 1.5], atol=1e-3)
+                    np.testing.assert_allclose(np.sort(back.positions, axis=0), want, atol=1e-3)
+    with backend.open(ptx) as c:
+        files = backend.export_scans([pg.Scan.from_cloud(c)], tmp_path / "xml", write_xml=True,
+                                     base_name="bundle", labels=["s1"])
+        names = sorted(f.name for f in files)
+        assert names[0].endswith(".xml") and any(n.endswith(".xyz") for n in names)
+        xml = (tmp_path / "xml" / names[0]).read_text()
+        assert "<origin>" in xml and "10" in xml.split("<origin>")[1].split("</origin>")[0]
+
+
+def test_export_writes_class_names_into_las(backend, tmp_path):
+    with backend.open(VIEW1) as c:
+        c.label(1, box=([-10, -10, -10], [10, 10, 1]))
+        out = tmp_path / "labels.las"
+        c.export(out, class_palettes={"manual_class": {"classes": [
+            {"value": 0, "label": "unlabeled", "color": "#888888"},
+            {"value": 1, "label": "trunk", "color": "#8b5a2b"}]}})
+        # The LAS classification lookup and Phytograph's palette record name it.
+        assert out.read_bytes().count(b"trunk") >= 2
