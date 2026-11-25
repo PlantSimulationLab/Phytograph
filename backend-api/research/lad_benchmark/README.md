@@ -494,6 +494,29 @@ any uniform-azimuth model, and per-voxel refitting is unstable.
   So C's good coarse-scan results on spherical canopies are partly bridges cancelling
   truncation the cutoff underestimates: the same compensation the default relied on.
 
+### Option 1: a range-discontinuity bridge detector (`diag_bridges.py`) — negative
+
+Per triangle edge, the range is extrapolated across the edge from both sides along the scan
+grid (2 r_p - r_{p-delta}); the edge is continuous when either prediction is within
+tau = max(4 sqrt(6) sigma, 0.25 x spacing), sigma being the scan's range noise from the lower
+quartile of second differences along scan columns. Spherical box, against exact labels:
+
+| | bridge area removed | intra-leaf area kept | G error of C |
+|---|---|---|---|
+| old rule (too oblique for its own scan), base | 26% | 97% | +1.4% |
+| continuity rule, base | 99% | 50% | +8.4% |
+| continuity rule, coarse | 37% | 68% | -6.4% |
+
+The rule separates bridges almost perfectly at base resolution, but only by dropping
+obliquely seen leaves along with them. It keeps 70% of the leaf area seen face on
+(|n.d| 0.8-1), 37% at 0.4-0.6, 11% at 0.3-0.4, and none below 0.3. A leaf only a couple of
+points across in an edge's direction has no third point on the same leaf on either side, so
+the local range pattern cannot tell it from a bridge: the information is not there at this
+resolution. On coarse scans the noise estimate fails too (147 mm on a noise-free scan; few
+consecutive triples lie on one leaf). Not carried forward. (The run over all nine cases was
+killed by the machine's memory pressure, swap 26.7 of 27.6 GB, after two cases; the two
+cases and the per-incidence check above are what it measured.)
+
 ## Running
 
 From `backend-api/`, at most four processes in all (each runner's `--jobs` counts children):
