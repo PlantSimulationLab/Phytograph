@@ -13282,6 +13282,9 @@ _WOOD_AXIS_MIN_CONFIDENCE = 0.55
 # A mesh Helios built from these very points matches ~100%; one that took a
 # float32 round trip through world coordinates matches almost nothing.
 _WOOD_AXIS_MIN_MATCH_RATE = 0.9
+# Tolerance for labeling a REUSED mesh's vertices by their nearest classified point:
+# the renderer rounds stored vertices to 5 decimals (1e-5 m), point spacing is >= 1 mm.
+_WOOD_VERTEX_TOL_M = 1e-4
 # A single-axis cylinder G is mathematically confined to (0, 1/pi] -- 1/pi is the
 # broadside view, 0 is end-on -- and `cylinder_G` produces that by construction,
 # so there is nothing useful to range-check. (An earlier version checked
@@ -13307,12 +13310,14 @@ class _WoodTriangleClassifier:
     """
 
     __slots__ = ("_keys_sorted", "_order", "_classes", "_acc", "_rng", "_seen", "_used",
-                 "_queried", "_matched")
+                 "_queried", "_matched", "_pts", "_tree")
 
     def __init__(self, points, classes):
         import numpy as np
         import lad_wood
         pts = np.ascontiguousarray(np.asarray(points, dtype=np.float32)[:, :3])
+        self._pts = pts      # kept for the tolerance lookup a rounded mesh needs
+        self._tree = None
         keys = self._hash(pts)
         self._order = np.argsort(keys, kind="stable")
         self._keys_sorted = keys[self._order]
@@ -13383,8 +13388,23 @@ class _WoodTriangleClassifier:
         pos = np.searchsorted(self._keys_sorted, keys)
         np.clip(pos, 0, len(self._keys_sorted) - 1, out=pos)
         matched = self._keys_sorted[pos] == keys
-        lab = np.where(matched, self._classes[self._order[pos]], -1).reshape(-1, 3)
-        return (lab == WOOD_CLASS_WOOD).any(axis=1)
+        lab = np.where(matched, self._classes[self._order[pos]], -1)
+        if matched.mean() < _WOOD_AXIS_MIN_MATCH_RATE:
+            # A REUSED mesh: the renderer stores vertices rounded to 5 decimals in the
+            # cloud's stored frame, so they are not bit-identical to the points and the
+            # exact match finds almost nothing (measured: 18 wood triangles where the
+            # fresh mesh had 10,771). Fall back to the nearest source point within
+            # 0.1 mm, far above that rounding and far below any point spacing.
+            from scipy.spatial import cKDTree
+            if self._tree is None:
+                self._tree = cKDTree(self._pts)
+            miss = ~matched
+            dist, j = self._tree.query(flat[miss], distance_upper_bound=_WOOD_VERTEX_TOL_M)
+            ok = np.isfinite(dist)
+            sub = np.full(int(miss.sum()), -1, dtype=self._classes.dtype)
+            sub[ok] = self._classes[j[ok]]
+            lab[miss] = sub
+        return (lab.reshape(-1, 3) == WOOD_CLASS_WOOD).any(axis=1)
 
     def resolve(self, beam_zenith):
         """(g_wood, source, n_triangles). `source` is 'mesh' when the axis was

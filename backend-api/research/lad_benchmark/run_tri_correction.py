@@ -69,12 +69,16 @@ SETS["liad"] = (
 METHODS = {"default": ("own_beam", {}), "liad": ("liad", {}),
            "liad_layer": ("liad", {"LIAD_PER_VOXEL": False}),
            "liad_all": ("liad", {"LIAD_BRIDGE_RULE": False}),
+           "liad_eq": ("liad", {"LIAD_SCANNER_WEIGHTS": False}),
            "corrected": ("fit", {})}
 # The ONE test-split run (frozen 2026-11-25, README "LIAD-based G"): every test scene and scan.
 SETS["test_split"] = ([(s, c, 0.5, "tri") for s in _LIAD_SCENES
                        for c in ("base", "coarse", "fine", "multi", "multiwide", "noise", "onepos")]
                       + [("almond_wood", "base", 0.5, "tri")])
-SET_METHODS = {"liad": tuple(METHODS), "test_split": ("default", "liad", "corrected")}
+SETS["liad_weights"] = SETS["liad"]
+SET_METHODS = {"liad": ("default", "liad", "liad_layer", "liad_all", "corrected"),
+               "test_split": ("default", "liad", "corrected"),
+               "liad_weights": ("default", "liad", "liad_eq")}
 CSV = {k: common.RESULTS / (f"dev_tri_correction_{k}.csv" if k != "test_split"
                             else "test_tri_gtheta_estimators.csv") for k in SETS}
 
@@ -141,7 +145,8 @@ def run_case(scene, scan, voxel, config, split="dev", methods=("default", "corre
     _, entries, grid = rp._request(main, split, scene, scan, voxel, base_cfg)
     lmax = float(rp.auto_lmax(main, entries, grid)["lmax"])
     out = {}
-    frozen = {k: getattr(lad_tri_gtheta, k) for k in ("LIAD_PER_VOXEL", "LIAD_BRIDGE_RULE")}
+    frozen = {k: getattr(lad_tri_gtheta, k)
+              for k in ("LIAD_PER_VOXEL", "LIAD_BRIDGE_RULE", "LIAD_SCANNER_WEIGHTS")}
     for tag in methods:
         est, patch = METHODS[tag]
         for k, v in {**frozen, **patch}.items():

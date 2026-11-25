@@ -295,6 +295,32 @@ def test_liad_streaming_in_chunks_gives_the_same_answer():
     np.testing.assert_allclose(a.gtheta, b.gtheta, rtol=1e-6)
 
 
+def test_liad_g_follows_the_scanners_that_see_the_voxel():
+    """A voxel meshed only by a near-overhead scanner takes that scanner's beam zenith, not
+    an equal average with a horizontal scanner that never reached it. Planophile leaves make
+    G depend strongly on zenith."""
+    rng = np.random.default_rng(4)
+    centers, layer = _grid()
+    O = np.array([[0.0, 0.0, 8.0], [20.0, 0.0, 0.5]])            # overhead, and far to the side
+    n = 6000
+    pos = np.column_stack([rng.uniform(-1, 1, n), rng.uniform(-1, 1, n), rng.uniform(0, 1, n)])
+    nrm = _normals(rng, n, "planophile")
+    u = np.cross(nrm, [0.3, 0.5, 0.8])
+    u /= np.linalg.norm(u, axis=1, keepdims=True)
+    w = np.cross(nrm, u)
+    tri = np.stack([pos + 0.01 * u, pos + 0.01 * (-0.5 * u + 0.866 * w),
+                    pos + 0.01 * (-0.5 * u - 0.866 * w)], axis=1)
+    ijk = np.floor(pos + [1, 1, 0]).astype(int)
+    cell = ijk[:, 1] * 2 + ijk[:, 0]
+    corr = ltg.TriGthetaCorrection(O, [STEP] * 2, 1e9, 1e9, centers, layer, method="liad")
+    corr.add_chunk(tri.reshape(-1, 9), np.zeros(n, int), cell)    # only the overhead scanner
+    res = corr.finalize()
+    for v, c in enumerate(centers):
+        d = (c - O[0]) / np.linalg.norm(c - O[0])
+        m = cell == v
+        assert res.gtheta[v] == pytest.approx(np.abs(nrm[m] @ d).mean(), abs=0.02)
+
+
 def test_rejects_an_unknown_method():
     centers, layer = _grid()
     with pytest.raises(ValueError):
@@ -455,3 +481,36 @@ def test_fit_estimator_on_the_leaf_cube():
     pytest.importorskip("pyhelios")
     r = main._do_lad_computation(_request(gtheta_estimator="fit"))
     assert r["total_leaf_area"] == pytest.approx(2.0, rel=0.2)
+
+
+def test_rounded_reused_mesh_still_excludes_wood(tmp_path, monkeypatch):
+    """The app reuses a mesh whose vertices the renderer rounded to 5 decimals, so they are
+    not bit-identical to the classified points. Wood must still be found (it once matched
+    18 wood triangles of 10,771 on the dev almond)."""
+    pytest.importorskip("pyhelios")
+    from pyhelios import LiDARCloud
+    d = np.loadtxt(_FIXTURE_XYZ)
+    rng = np.random.default_rng(1)
+    cls = np.where(d[:, 3] == 0, rng.choice([main.WOOD_CLASS_WOOD, main.WOOD_CLASS_LEAF], len(d),
+                                            p=[0.2, 0.8]), 0)
+    p = tmp_path / "wood.xyz"
+    np.savetxt(p, np.column_stack([d, cls]), fmt="%.6f %.6f %.6f %.1f %.1f")
+    req = _request(str(p), "x y z is_miss wood_class", gtheta_estimator="liad")
+    cap = {}
+    real = LiDARCloud.triangulateHitPoints
+
+    def spy(self, lmax, aspect):
+        real(self, lmax, aspect)
+        flat, scan = self.getTriangleVerticesAll()
+        cap["flat"] = np.asarray(flat, np.float32).reshape(-1, 3)
+        cap["scan"] = np.asarray(scan, np.int32)
+    monkeypatch.setattr(LiDARCloud, "triangulateHitPoints", spy)
+    monkeypatch.setenv("PHYTOGRAPH_LAD_TRI_STREAM", "0")
+    fresh = main._do_lad_computation(req)
+    monkeypatch.undo()
+    u, inv = np.unique(np.round(cap["flat"], 5), axis=0, return_inverse=True)
+    reuse = main._do_lad_computation(
+        req, reuse_mesh=(u.astype(np.float32), inv.ravel().reshape(-1, 3).astype(np.uint32), cap["scan"]))
+    nf = fresh["gtheta_estimate"]["triangles_wood_excluded"]
+    assert nf > 0
+    assert reuse["gtheta_estimate"]["triangles_wood_excluded"] == pytest.approx(nf, rel=0.02)

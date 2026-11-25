@@ -80,6 +80,7 @@ LIAD_BINS = 18                     # 5 deg inclination bins
 LIAD_BRIDGE_RULE = True            # drop triangles too oblique for their own scan to mesh
 LIAD_PER_VOXEL = True              # voxel histogram shrunk toward its layer's
 LIAD_SHRINK_K = 100.0              # layer weight, in triangles, in that shrinkage
+LIAD_SCANNER_WEIGHTS = True        # weight scanners by the triangles they meshed in the voxel
 FLAT_LAYER_DEG = 15.0              # a layer whose mean inclination is below this is flagged
 
 # Likelihood binning, identical to research/lad_benchmark/proto_tri_g.py.
@@ -206,6 +207,10 @@ class TriGthetaCorrection:
         self.l_cell = (np.zeros((self.n_cells, LIAD_BINS), dtype=np.float32)
                        if method == "liad" and LIAD_PER_VOXEL else None)
         self.l_cell_n = np.zeros(self.n_cells, dtype=np.int64)
+        # triangles each scan meshed in each cell: weights the scanners in a voxel's G, so
+        # a scanner that never reached the voxel does not set its beam angle
+        self.l_cell_scan = (np.zeros((self.n_cells, self.S), dtype=np.float32)
+                            if method == "liad" else None)
         self.l_layer_n = np.zeros(self.n_layers, dtype=np.int64)
         self.n_seen = 0
         self.n_in_grid = 0
@@ -263,7 +268,7 @@ class TriGthetaCorrection:
         self.n_bridge += int((~keep).sum())
         self.area_bridge += float(a[~keep].sum())
         if self.method == "liad":
-            self._add_liad(n, a, cell, d[rows, sid], keep if LIAD_BRIDGE_RULE else None)
+            self._add_liad(n, a, cell, sid, d[rows, sid], keep if LIAD_BRIDGE_RULE else None)
             return
         if not keep.any():
             return
@@ -296,9 +301,9 @@ class TriGthetaCorrection:
                                  minlength=self.n_layers * NZ * NC).reshape(self.n_layers, NZ * NC)
         self.n_kept_layer += np.bincount(lay, minlength=self.n_layers)
 
-    def _add_liad(self, n, a, cell, d_own, keep):
+    def _add_liad(self, n, a, cell, sid, d_own, keep):
         if keep is not None:
-            n, a, cell, d_own = n[keep], a[keep], cell[keep], d_own[keep]
+            n, a, cell, sid, d_own = n[keep], a[keep], cell[keep], sid[keep], d_own[keep]
         if len(n) == 0:
             return
         th_l = np.arccos(np.clip(np.abs(n[:, 2]), 0.0, 1.0))
@@ -311,6 +316,8 @@ class TriGthetaCorrection:
         self.n_kept_layer += np.bincount(lay, minlength=self.n_layers)
         uc, inv = np.unique(cell, return_inverse=True)
         self.l_cell_n[uc] += np.bincount(inv, minlength=len(uc))
+        self.l_cell_scan[uc] += np.bincount(inv * self.S + sid, minlength=len(uc) * self.S
+                                            ).reshape(len(uc), self.S).astype(np.float32)
         if self.l_cell is not None:
             self.l_cell[uc] += np.bincount(inv * LIAD_BINS + b[np.arange(len(b))], weights=w,
                                            minlength=len(uc) * LIAD_BINS
@@ -349,7 +356,14 @@ class TriGthetaCorrection:
             dv /= np.maximum(np.linalg.norm(dv, axis=2), 1e-12)[:, :, None]
             tb = _fold_beam_zenith(np.arccos(np.clip(dv[:, :, 2], -1.0, 1.0)))    # (C, S)
             A = _A_kernel(tb[:, :, None], tl[None, None, :])                    # (C, S, B)
-            G[idx] = np.einsum("csb,cb->cs", A, g).mean(axis=1)
+            gs = np.einsum("csb,cb->cs", A, g)                                  # (C, S)
+            if LIAD_SCANNER_WEIGHTS:
+                ws = self.l_cell_scan[idx].astype(np.float64)
+                tot = ws.sum(axis=1, keepdims=True)
+                ws = np.where(tot > 0, ws / np.where(tot > 0, tot, 1.0), 1.0 / self.S)
+                G[idx] = (gs * ws).sum(axis=1)
+            else:
+                G[idx] = gs.mean(axis=1)
         return np.clip(G, G_MIN, 1.0), fits
 
     # ------------------------------------------------------------------ fitting

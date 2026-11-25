@@ -724,6 +724,22 @@ seen from the side still 30-60% high.
   is close and that defect shows: spherical box multi +33.5% (Helios +1.2%, true angles
   +47.1%).
 
+**Amendments after the test-split run (2026-11-25; dev only, the test table above is the
+version it measured):**
+
+1. **Wood on a reused mesh.** The app normally inverts on a REUSED mesh, whose vertices the
+   renderer rounds to 5 decimals. The exact vertex match then labeled 18 wood triangles where
+   the fresh mesh had 10,771 (dev almond_wood), so wood stayed in the histogram and was then
+   blended in again. Fixed with a nearest-point fallback within 0.1 mm. Fresh and reused now
+   exclude the same 10,771 triangles, with per-voxel G within a median 0.001. Pinned by
+   `test_rounded_reused_mesh_still_excludes_wood`.
+2. **Scanner weights.** The frozen version averaged a voxel's G equally over every scanner,
+   including ones that never reached it. That is harmless with the benchmark's four scanners,
+   but not in a 13- or 26-scan project. A voxel's scanners are now weighted by the triangles
+   each meshed there (equal where it has none). Pinned by
+   `test_liad_g_follows_the_scanners_that_see_the_voxel`; dev rerun in
+   `results/dev_tri_correction_liad_weights.csv`.
+
 Status: the backend code is in, opt-in and off by default. The UI checkbox and client
 parameter are held (`example-datasets/lad_benchmark/drafts/gtheta_correction_ui_client.patch`),
 and the test-split run is unspent, pending a decision on the narrow-leaf regime.
