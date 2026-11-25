@@ -17220,7 +17220,9 @@ class LidarScanScanner(BaseModel):
     # How many returns the pulse reports (an instrument property):
     #   "single" — at most one return per pulse (RETURN_MODE_SINGLE, maxReturns=1)
     #              chosen by return_selection (strongest/first/last).
-    #   "multi"  — all detected returns up to max_returns (RETURN_MODE_MULTI).
+    #   "multi"  — the nearest max_returns detected returns (RETURN_MODE_SINGLE with
+    #              maxReturns=max_returns and FIRST selection; Helios' MULTI mode
+    #              has no cap, see _apply_return_mode).
     # For an idealized exact scan, send rays_per_pulse=1 (a run option), which the
     # engine reduces to one exact return per pulse for either mode.
     return_mode: str = "single"
@@ -17688,7 +17690,18 @@ def _apply_return_mode(lidar, scan_id: int, s: "LidarScanScanner",
     The stored mode is honored by syntheticScan() when called with rays_per_pulse
     and no explicit return_mode override:
       - "single": RETURN_MODE_SINGLE, maxReturns=1, selection per request.
-      - "multi" : RETURN_MODE_MULTI, maxReturns = request max_returns.
+      - "multi" : RETURN_MODE_SINGLE, maxReturns = request max_returns, selection
+        FIRST, i.e. the nearest max_returns returns of each pulse.
+
+    "multi" deliberately does NOT use RETURN_MODE_MULTI. Helios defines that mode as
+    "every detected return, no limit" and ignores maxReturns in it (helios-core
+    LiDAR.h, setScanMaxReturns; LiDAR.cpp sets the cap to 0 for MULTI), so a cap of 5
+    came back as up to 26 returns per pulse. The limited mode with FIRST selection
+    keeps exactly the nearest N of MULTI's returns (same pulses, same ranges,
+    target_count = the returns kept), which is what an N-echo instrument records and
+    what the scan dialog promises. The <returnMode> tag written back with the scan
+    still says "multi" (it comes from the request), so the scan re-imports as
+    multi-return.
 
     Every scan also records what a real instrument records: no miss point for the
     escaped part of a partly intercepted pulse (Helios writes one by default). With
@@ -17702,8 +17715,9 @@ def _apply_return_mode(lidar, scan_id: int, s: "LidarScanScanner",
     """
     lidar.setScanRecordPartialMisses(scan_id, False)
     if s.return_mode == "multi":
-        lidar.setScanReturnMode(scan_id, ReturnMode.MULTI)
+        lidar.setScanReturnMode(scan_id, ReturnMode.SINGLE)
         lidar.setScanMaxReturns(scan_id, max(1, int(s.max_returns)))
+        lidar.setScanSingleReturnSelection(scan_id, selection_map["first"])
     else:  # "single"
         lidar.setScanReturnMode(scan_id, ReturnMode.SINGLE)
         lidar.setScanMaxReturns(scan_id, 1)

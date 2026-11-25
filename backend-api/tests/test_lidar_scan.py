@@ -910,6 +910,31 @@ class TestPulseReturnMode:
         tc_single = np.array(by_id["single"]["scalars"]["target_count"], dtype=np.float64)
         assert tc_single.max() <= 1.0 + 1e-6, "single must keep one return per pulse"
 
+    def test_multi_honors_max_returns(self, client):
+        # The dialog's "Max returns per pulse" must cap every pulse. Helios' MULTI
+        # mode ignores maxReturns, so "multi" is mapped to the limited-return mode
+        # (_apply_return_mode); before that, a cap of 5 came back as up to 26
+        # returns per pulse. Cap 1 must hold on every pulse while cap 5 still
+        # resolves the 2-target edge pulses, so the cap is what binds, not the scene.
+        body = self._scan(client, [
+            _cone_scanner("cap1", "multi", max_returns=1),
+            _cone_scanner("cap5", "multi", max_returns=5),
+        ])
+        by_id = {r["scanner_id"]: r for r in body["results"]}
+        tc1 = np.array(by_id["cap1"]["scalars"]["target_count"], dtype=np.float64)
+        tc5 = np.array(by_id["cap5"]["scalars"]["target_count"], dtype=np.float64)
+        assert len(tc1) > 0 and len(tc5) > 0
+        assert tc1.max() <= 1.0 + 1e-6, f"cap 1 reported {tc1.max():.0f} returns in a pulse"
+        assert tc5.max() >= 2.0, "cap 5 must still resolve 2-target pulses"
+        assert tc5.max() <= 5.0 + 1e-6
+        # target_count is the number of returns actually kept for the pulse.
+        ts5 = by_id["cap5"]["scalars"].get("timestamp")
+        if ts5 is not None:
+            ts5 = np.asarray(ts5, dtype=np.float64)
+            _, inv, rows = np.unique(ts5, return_inverse=True, return_counts=True)
+            assert np.array_equal(rows[inv], tc5.astype(int)), \
+                "target_count must equal the returns recorded for the pulse"
+
     def test_single_first_vs_last_selects_near_vs_far_surface(self, client):
         # For edge pulses that straddle both slabs, FIRST keeps the nearer surface
         # (near cap, z≈2) and LAST keeps the farther (floor, z≈0). Compare the

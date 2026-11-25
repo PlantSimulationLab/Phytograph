@@ -404,8 +404,9 @@ remembered and pre-filled next time:
 
     === "Multi"
 
-        **All** detected returns up to a **max returns** cap — partial
-        penetration of foliage and porous canopy. Models full-waveform /
+        **All** detected returns up to a **max returns** cap (when a pulse
+        resolves more, the nearest ones are kept, as on an N-echo instrument) —
+        partial penetration of foliage and porous canopy. Models full-waveform /
         multi-echo instruments (RIEGL VZ-400i, miniVUX), and produces
         realistic returns from leaves.
 
