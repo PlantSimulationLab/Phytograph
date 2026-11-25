@@ -236,7 +236,8 @@ and the fill act only on `onepos`.
 ## Test results
 
 Protocol frozen at commit `a42ee245` (PROTOCOL.md), before `make_scenes.py --split test`
-first ran; the test split (seed 2) was generated, run and scored once. Tables:
+first ran; the test split (seed 2) was generated, run and scored once. PROTOCOL.md has changed
+since only by one word respelled for American English (`ea75fc35`); no choice changed. Tables:
 `results/test_runs.csv` (one row per run) and `results/test_summary_*.csv`
 (`summarize.py`); crop ablation `results/test_crop.csv`; timing `results/test_timing.csv`.
 
