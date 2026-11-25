@@ -702,6 +702,28 @@ from dev: LIAD's median absolute error well below the default's; LIAD worse than
 on the olive and with 1 cm range noise on planophile-leaning canopies; planophile canopies
 seen from the side still 30-60% high.
 
+**Test-split result** (the one run, `results/test_tri_gtheta_estimators.csv`, 50 cases,
+0.5 m voxels):
+
+| | own beam (Helios) | LIAD | fit (C) | true angles |
+|---|---|---|---|---|
+| median abs per-voxel G error (weighted median) | 33.1% | **11.4%** | 4.7% | 0.5% |
+| median abs 95th percentile | 47.2% | 22.8% | 13.5% | 9.2% |
+| worst case | 169.9% | 93.6% | 76.2% | 2.6% |
+| median abs total-LAD error | 30.9% | 30.1% | 23.3% | 20.9% |
+
+- **Where LIAD is worse than Helios: 6 of 50 cases**, all predicted from dev. The olive at
+  base, coarse and onepos reads +12.7% to +16.2% (Helios -3% to -13%). 1 cm noise on the
+  almond reads +32.3% (+20.5%) and on the planophile box +58.0% (+30.6%). The almond at
+  coarse resolution reads +39.1% (+32.0%).
+- **Planophile box seen from the side** stays +37% to +64% (Helios +57% to +87%), as
+  predicted.
+- **Total LAD** moves toward the true-angle run on single-return scans (spherical box base
+  -7.3%, Helios -20.8%, true angles -1.6%), but not overall. On multi-return scans Helios's
+  high G had been partly cancelling the separate multi-return overestimate. With LIAD the G
+  is close and that defect shows: spherical box multi +33.5% (Helios +1.2%, true angles
+  +47.1%).
+
 Status: the backend code is in, opt-in and off by default. The UI checkbox and client
 parameter are held (`example-datasets/lad_benchmark/drafts/gtheta_correction_ui_client.patch`),
 and the test-split run is unspent, pending a decision on the narrow-leaf regime.
