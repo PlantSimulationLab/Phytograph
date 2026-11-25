@@ -560,6 +560,73 @@ They are not judged on LAD totals. Test 6 sits on the open multi-return defect a
 the LAD > 5 override in `invertLAD`, and where that override fires the LAD scaling used here
 is not exact.
 
+### Revised C in the backend: dev results (`run_tri_correction.py`, `results/dev_tri_correction_*.csv`)
+
+Every row is a real inversion through `_do_lad_computation`, with and without
+`gtheta_correction`, plus the true-angle (beta) run. Errors are the leaf-area-weighted median
+per-voxel G error against the true per-voxel G, 0.5 m voxels.
+
+- **Path.** Passing Helios's own per-voxel triangulated G back through the supplied-G path
+  gives bit-identical LAD in every voxel with triangles. In voxels without triangles (G = 0,
+  LAD 0 before), the largest LAD becomes 0.001. The only change is G.
+- **Reproduces the prototype.** Agrees with `proto_voxel.py` `C_layer` within about 1.5
+  points: box_sph +1.3% (prototype +1.6%), box_plano +17.2% (+18.6%), almond +5.1%
+  (+6.3%), walnut -1.4% (-1.3%), box_layers +12.1% (+10.8%).
+- **Test 6.**
+  - Fine scans and 3 mm noise: within -4% to +10% (default +14% to +66%).
+  - Multi-return at 0.35 mrad: -2% to +10% (default +38% to +104%).
+  - Wide beam (3 mrad): +5% to +73% (default +59% to +168%). The blurred mesh is not fixed.
+  - 1 cm noise: -13.5% to +16% (default -21% to +30%). It is not made worse where the
+    default reads low, except walnut (-8.4% against -7.8%).
+- **Test 7, dense (LAD 4).**
+  - Spherical: -1.8% to +0.1% from four, two and one positions (default +16% to +18%).
+  - Planophile: +16% to +20% (default +62% to +67%).
+- **Mixed surfaces.**
+  - Almond with wood: +2.6% with the wood classification, +6.3% without (default +45%).
+  - Ground plane inside the grid: leaf voxels +0.7% to +1.1%. The ground layer fits at the
+    planophile bound (flagged) and its LAD inflates, so total LAD is +158% to +190%
+    (default +111%).
+- **Forced fallback and bounds.** All-spherical fallback on box_sph: +1.0%. Bounds
+  [0.9, 1.1] on box_plano: +14.9%, all four layers flagged at the bound.
+- **Coverage flag.** The voxels flagged as model-dominated (fitted share > 0.5) held at most
+  5% of the true leaf area in any case. As built it is not an informative warning.
+
+**A failure the frozen dev sets missed: narrow leaves.** The lidar plugin's leaf cube
+(1 cm spherical leaves, 6 mm spacing, one scanner, LAD 2.0):
+
+| | G | LAD |
+|---|---|---|
+| truth | 0.5 | 2.0 |
+| Helios default | 0.44 | 2.23 |
+| C as frozen | 0.30 | 3.34 |
+| C with mu, nu >= 1 | 0.37 | 2.68 |
+
+The diagnosis, against exact labels (2.5 cm-leaf box), is bridges, not only the cutoff. On
+box_sph_w2 at coarse resolution (19 mm spacing), 98.7% of the area C keeps is gap-bridging
+triangles; intra-leaf triangles exist only above |n.d| 0.6. Even at base resolution 37% is.
+C reads -13% at coarse and +1.7% at base, but +12.7% and +8.1% with exact labels, so its
+base-resolution result is two errors cancelling. On the leaf cube 42% of kept area lies at
+|n.d| 0.1-0.3, which 1 cm leaves cannot produce at 6 mm spacing, and the fit turns those
+bridges into a U-shaped distribution (mu, nu ~ 0.5) with most of its mass on near-horizontal
+leaves no scanner sees. None of the three guards (flag, bound, fallback) fired.
+
+**Gate candidates** (`diag_gate.py`, `results/dev_diag_gate.csv`, 21 dev cases):
+- *Lmax vs spacing* cannot gate: the auto Lmax is about 7x the spacing in every case.
+- *Share of the kept mesh seen edge-on* does not separate the cases.
+- *Cross-scan repeat share* (kept area with a twin triangle from another scan within twice
+  the point spacing, normals within 20 deg) tracks mesh quality well. It is 0.65-0.80 where
+  bridges are 1-17% of kept area and 0.07-0.34 where they are 48-99%.
+- But falling back to Helios's G where it is low would lose more than it saves. C still beats
+  the default there on the 2.5 cm box coarse (-13% against -24%), the planophile box coarse
+  (+44% against +88%), almond coarse (+22% against +37%) and the row coarse (-8% against
+  +29%). It is worse only on the olive (+11.8% against +1.2%, repeat 0.27). A single scan
+  (the leaf cube) has no repeat signal at all.
+
+Status: the backend code is in, opt-in and off by default. The UI checkbox and client
+parameter are held (`example-datasets/lad_benchmark/drafts/gtheta_correction_ui_client.patch`),
+and the test-split run is unspent, pending a decision on the narrow-leaf regime.
+`tests/test_lad_tri_gtheta.py` pins the leaf-cube failure as a strict xfail.
+
 ## Running
 
 From `backend-api/`, at most four processes in all (each runner's `--jobs` counts children):

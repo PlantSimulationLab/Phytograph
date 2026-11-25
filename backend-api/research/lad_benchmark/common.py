@@ -146,6 +146,10 @@ SCENES: Dict[str, SceneSpec] = {s.name: s for s in [
         ([-1.0, -1.0, 1.0], [1.0, 1.0, 2.0], 1.5, "planophile"),
         ([-1.0, -1.0, 2.0], [1.0, 1.0, 3.0], 1.5, "erectophile")]), dev_only=True),
     SceneSpec("box_sph_ground", "box", dict(lad=1.5, dist="spherical", ground=True), dev_only=True),
+    # Test 7 of the revised correction (run_tri_correction.py): dense canopies, scanned
+    # from all four positions and from a lopsided two or one.
+    SceneSpec("box_sph_dense", "box", dict(lad=4.0, dist="spherical"), dev_only=True),
+    SceneSpec("box_plano_dense", "box", dict(lad=4.0, dist="planophile"), dev_only=True),
 ]}
 
 # The full matrix: every scene at the base scan; the OFAT scan departures on every

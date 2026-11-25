@@ -10144,6 +10144,17 @@ class LADComputeRequest(BaseModel):
     # taken as a constant, either uniformly (spatial="constant") or per z-level
     # (spatial="profile"). See GThetaOverrideSpec (defined above).
     gtheta_spec: Optional[GThetaOverrideSpec] = None
+    # EXPERIMENTAL, not exposed in the app: correct the TRIANGULATED G(theta) for
+    # leaves the mesh cannot see (static scans, new or reused triangulation; ignored on
+    # the supplied-G(theta) path). With leaves wide relative to the point spacing,
+    # Helios's own estimate reads high because a leaf seen obliquely gets too few scan
+    # lines to be meshed, partly offset by gap-bridging triangles. With narrow leaves
+    # the bridges dominate and this correction reads G LOW (lad_tri_gtheta.py, KNOWN
+    # LIMITS). The correction pools every
+    # triangle against every scanner, drops bridges, and fills the unmeshable
+    # orientations from a leaf-angle distribution fitted per horizontal layer (see
+    # lad_tri_gtheta.py). Each cell then reports `gtheta_fitted_share`.
+    gtheta_correction: bool = False
     # ---- Occlusion screening (Soma, Pimont & Dupuy 2021) --------------------
     # A voxel's TOTAL probed path length (sum over beams of the chord each one cut
     # through the voxel = beam_count * mean_path_length) is the established measure of
@@ -13356,6 +13367,23 @@ class _WoodTriangleClassifier:
         if np.any(wood):
             self._used += self._acc.add_triangles(v[wood])
 
+    def any_wood_vertex(self, vertices):
+        """(T,) bool: True for a triangle with ANY vertex classified wood. Unlike
+        `add_chunk` this labels every triangle (no subsampling); the corrected
+        triangulated G uses it to keep wood out of the leaf-angle estimate, where a
+        junction triangle is as wrong as a branch one."""
+        import numpy as np
+        v = np.asarray(vertices).reshape(-1, 3, 3)
+        if len(v) == 0:
+            return np.zeros(0, dtype=bool)
+        flat = np.ascontiguousarray(v.reshape(-1, 3), dtype=np.float32)
+        keys = self._hash(flat)
+        pos = np.searchsorted(self._keys_sorted, keys)
+        np.clip(pos, 0, len(self._keys_sorted) - 1, out=pos)
+        matched = self._keys_sorted[pos] == keys
+        lab = np.where(matched, self._classes[self._order[pos]], -1).reshape(-1, 3)
+        return (lab == WOOD_CLASS_WOOD).any(axis=1)
+
     def resolve(self, beam_zenith):
         """(g_wood, source, n_triangles). `source` is 'mesh' when the axis was
         measured and passed both guards, else 'default'."""
@@ -13433,6 +13461,66 @@ def _make_wood_axis_classifier(scan_xyz_for_counts, scan_class_for_counts):
     if not pts:
         return None
     return _WoodTriangleClassifier(np.vstack(pts), np.concatenate(cls))
+
+
+def _make_tri_gtheta_correction(cloud, scans_arrays, lmax, aspect, grid_nx, grid_ny,
+                                wood_classifier, grid_rotation_rad, column_offsets, ndiv):
+    """The corrected triangulated G(theta) accumulator for one LAD run
+    (lad_tri_gtheta.py), plus a function locating triangles in the grid for the
+    paths that do not get Helios's own cell assignment (a reused mesh, or a
+    retained one when streaming is off).
+
+    Cell centers are the WORLD-frame (rotated, terrain-shifted) centers Helios's
+    beams see, because the correction needs the true beam direction from each
+    scanner to each voxel. Layers are the lattice k index, which Helios's k-major
+    cell order gives as index // (nx*ny), terrain columns included.
+    """
+    import math
+    import numpy as np
+    import lad_tri_gtheta
+    n_cells = int(cloud.getGridCellCount())
+    centers = np.array([[c.x, c.y, c.z] for c in (cloud.getCellCenter(i)
+                                                  for i in range(n_cells))],
+                       dtype=np.float64).reshape(-1, 3)
+    layer = np.arange(n_cells, dtype=np.int64) // max(int(grid_nx) * int(grid_ny), 1)
+    origins = [list(s["origin"]) for s in scans_arrays]
+    steps = [math.radians((float(s["theta_max"]) - float(s["theta_min"]))
+                          / max(int(s["n_theta"]) - 1, 1)) for s in scans_arrays]
+    corr = lad_tri_gtheta.TriGthetaCorrection(
+        origins, steps, lmax, aspect, centers, layer,
+        wood_mask=(wood_classifier.any_wood_vertex if wood_classifier is not None else None))
+
+    locate_box = {}
+
+    def locate(points):
+        if "f" not in locate_box:
+            locate_box["f"] = _make_cell_locator(
+                [cloud.getCellCenterUnrotated(i) for i in range(n_cells)],
+                [cloud.getCellSize(i) for i in range(n_cells)],
+                grid_rotation_rad, column_z_offsets=column_offsets, ndiv=ndiv)
+        return locate_box["f"](points)
+    return corr, locate
+
+
+def _tri_gtheta_report(result, hit_counts):
+    """JSON summary of a corrected triangulated G(theta) run, or None."""
+    if result is None:
+        return None
+    import numpy as np
+    import lad_tri_gtheta
+    share = np.asarray(result.fitted_share, dtype=np.float64)
+    active = np.asarray(hit_counts) > 0
+    measured = active & np.isfinite(share)
+    flagged = measured & (share > lad_tri_gtheta.FITTED_SHARE_FLAG)
+    return {
+        "method": "pooled_mesh_layer_fit",
+        "fitted_share_flag": lad_tri_gtheta.FITTED_SHARE_FLAG,
+        "voxels_with_returns": int(measured.sum()),
+        "voxels_flagged": int(flagged.sum()),
+        "median_fitted_share": (float(np.median(share[measured])) if measured.any() else None),
+        "layers": [f.as_dict() for f in result.layer_fits],
+        **result.stats,
+    }
 
 
 def _resolve_wood_split(scans_arrays, scan_xyz_for_counts, scan_class_for_counts,
@@ -14173,6 +14261,15 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
         # (from the soup it injects). A supplied-G(theta) run has no mesh at all
         # and leaves this None, falling back to the constant.
         wood_axis = None
+        # Corrected triangulated G(theta) (lad_tri_gtheta.py): built on the two mesh
+        # paths, fed from the same triangles, resolved after the per-cell counts.
+        want_tri_correction = bool(request.gtheta_correction) and not use_supplied_gtheta
+        tri_corr = None
+        tri_gtheta_result = None
+        if request.gtheta_correction and use_supplied_gtheta:
+            warnings.append(
+                "The G(theta) correction applies to a triangulated G(theta) only; it was "
+                "ignored because this run inverts with a supplied G(theta).")
         if use_supplied_gtheta:
             # A reused triangulation is meaningless when we invert from a supplied
             # G(theta) (no mesh is used). Reject loudly rather than silently ignore.
@@ -14284,6 +14381,15 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
                 scan_xyz_for_counts, scan_class_for_counts)
             if wood_axis is not None:
                 wood_axis.add_chunk(np.asarray(soup, dtype=np.float32).reshape(-1, 9))
+            if want_tri_correction:
+                tri_corr, _locate = _make_tri_gtheta_correction(
+                    cloud, scans_arrays, request.lmax, request.max_aspect_ratio,
+                    grid_nx, grid_ny, wood_axis, grid_rotation_rad, column_offsets,
+                    (grid_nx, grid_ny, grid_nz))
+                _v = np.asarray(soup, dtype=np.float32).reshape(-1, 3, 3)
+                # setExternalTriangulation assigns a reused triangle by its CENTROID.
+                tri_corr.add_chunk(_v, np.asarray(scan_ids), _locate(_v.mean(axis=1)))
+                del _v
             if cloud.getTriangleCount() == 0:
                 return {
                     "success": False,
@@ -14312,17 +14418,33 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
             wood_axis = _make_wood_axis_classifier(
                 scan_xyz_for_counts, scan_class_for_counts)
             _report(0.55, "Triangulating hit points")
+            _locate = None
+            if want_tri_correction:
+                tri_corr, _locate = _make_tri_gtheta_correction(
+                    cloud, scans_arrays, request.lmax, request.max_aspect_ratio,
+                    grid_nx, grid_ny, wood_axis, grid_rotation_rad, column_offsets,
+                    (grid_nx, grid_ny, grid_nz))
             if tri_streams:
                 def _tri_sink(_scan_id, vertices, _ids):
                     triangles_streamed[0] += int(len(vertices))
                     if wood_axis is not None:
                         wood_axis.add_chunk(vertices)
+                    if tri_corr is not None:
+                        _ids = np.asarray(_ids)
+                        tri_corr.add_chunk(vertices, _ids[:, 0], _ids[:, 1])
                 cloud.setTriangulationSink(_tri_sink)
             try:
                 cloud.triangulateHitPoints(request.lmax, request.max_aspect_ratio)
             finally:
                 if tri_streams:
                     cloud.setTriangulationSink(None)
+            if tri_corr is not None and not tri_streams:
+                # The mesh was retained (PHYTOGRAPH_LAD_TRI_STREAM=0). Helios assigns
+                # an internally triangulated triangle the cell of its FIRST vertex.
+                _verts, _sids = cloud.getTriangleVerticesAll()
+                _v = np.asarray(_verts, dtype=np.float32).reshape(-1, 3, 3)
+                tri_corr.add_chunk(_v, np.asarray(_sids), _locate(_v[:, 0]))
+                del _v, _verts
             if wood_axis is not None and not tri_streams:
                 # Streaming disabled (PHYTOGRAPH_LAD_TRI_STREAM=0): the mesh is
                 # retained anyway on this path, so read it once rather than
@@ -14413,6 +14535,27 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
             # override. A per-cell vector (vertical-profile override) is passed
             # straight through; otherwise a single scalar is broadcast.
             gtheta_arg = gtheta_per_cell if gtheta_per_cell is not None else supplied_gtheta
+        elif tri_corr is not None:
+            _report(0.79, "Correcting G(theta)")
+            # Only cells holding returns can intercept anything; the rest keep a
+            # placeholder G that cannot change their (zero) leaf area.
+            tri_gtheta_result = tri_corr.finalize(active=np.asarray(hit_counts) > 0)
+            gtheta_arg = [float(g) for g in tri_gtheta_result.gtheta]
+            _rep = _tri_gtheta_report(tri_gtheta_result, hit_counts)
+            if _rep["voxels_flagged"]:
+                warnings.append(
+                    f"Corrected G(theta): {_rep['voxels_flagged']} of "
+                    f"{_rep['voxels_with_returns']} voxels with returns took most of their "
+                    "G(theta) from the fitted leaf-angle distribution rather than the mesh "
+                    "(gtheta_fitted_share > 0.5); their leaf area rests on that fit.")
+            _bound = [f.layer for f in tri_gtheta_result.layer_fits if f.at_bound]
+            if _bound:
+                warnings.append(
+                    "Corrected G(theta): the leaf-angle fit of grid layer(s) "
+                    f"{', '.join(str(k + 1) for k in _bound)} (counting from the bottom) reached "
+                    "the edge of its range, meaning nearly every surface there is flat or "
+                    "upright. A ground plane inside the grid does this and inflates that "
+                    "layer's leaf area; keep the ground below the grid.")
 
         # Blend the supplied G(theta) per voxel with the wood coefficient, weighted
         # by each voxel's wood share of interceptions. The inversion solves
@@ -14424,10 +14567,10 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
         # coefficient and its projected area density would be wrong before any
         # leaf/wood split was applied.
         #
-        # Only on the supplied-G(theta) path. A TRIANGULATED G(theta) is measured
-        # from the mesh per voxel and already reflects whatever surfaces are in
-        # that voxel, so overriding it with a blend would discard a measurement in
-        # favor of an assumption.
+        # Only on the supplied-G(theta) path and for the CORRECTED triangulated G,
+        # which is leaf-only by construction. Helios's own triangulated G(theta) is
+        # measured from every triangle in the voxel, wood included, so it already
+        # reflects whatever surfaces are there; blending it would count wood twice.
         #
         # `wood_split_gleaf` records the PRE-blend (leaf) coefficient per voxel,
         # which the split needs afterwards to turn the leaf share of the
@@ -14437,7 +14580,10 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
         # reports, which on the triangulated path is the mesh measurement.
         gtheta_blended_per_cell = None
         wood_split_gleaf = None
-        if wood_split is not None and use_supplied_gtheta and gtheta_arg is not None:
+        # The corrected triangulated G is LEAF-only (wood triangles are excluded from
+        # it), so it is blended exactly like a supplied leaf G.
+        if (wood_split is not None and gtheta_arg is not None
+                and (use_supplied_gtheta or tri_gtheta_result is not None)):
             g_wood = wood_split["g_wood"]
             f_wood = wood_split["wood_fraction"]
             base_gleaf = (list(gtheta_arg) if isinstance(gtheta_arg, (list, tuple))
@@ -14618,6 +14764,9 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
                 # this is convergence, NOT occlusion — use under_sampled for that.
                 "lad_solved": lad_solved,
             }
+            if tri_gtheta_result is not None:
+                _fs = float(tri_gtheta_result.fitted_share[i])
+                cell["gtheta_fitted_share"] = _fs if _fs == _fs else None
 
             # ---- Leaf / wood split -----------------------------------------
             # Helios solves mean(exp(-a*dr*G)) = P, so `a` (== lad) is the area
@@ -14842,6 +14991,10 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
             "confidence_level": conf_level,
             "element_width": element_width,
             "gtheta_profile": gtheta_profile_out,
+            # The corrected triangulated G(theta), when requested: per-layer fits, how
+            # many voxels took most of their G from the fitted distribution rather than
+            # the mesh, and the mesh statistics behind it. None when not applied.
+            "gtheta_correction": _tri_gtheta_report(tri_gtheta_result, hit_counts),
             "gapfilled_misses": 0,  # LAD no longer gapfills; misses come from Backfill Misses / source
             "had_miss_points": any_has_misses,
             # Returns the inversion inferred from target_count (None when the
@@ -14914,11 +15067,32 @@ def _count_points_per_cell(scan_xyz_list: list, cell_centers: list, cell_sizes: 
     """
     import numpy as np
 
-    n_cells = len(cell_centers)
-    counts = np.zeros(n_cells, dtype=np.int64)
-    if n_cells == 0:
+    counts = np.zeros(len(cell_centers), dtype=np.int64)
+    if len(cell_centers) == 0:
         return counts
+    locate = _make_cell_locator(cell_centers, cell_sizes, grid_rotation_rad,
+                                column_z_offsets, ndiv)
+    for xyz in scan_xyz_list:
+        cell_idx = locate(xyz)
+        cell_idx = cell_idx[cell_idx >= 0]
+        if cell_idx.size:
+            counts += np.bincount(cell_idx, minlength=len(counts))
+    return counts
 
+
+def _make_cell_locator(cell_centers: list, cell_sizes: list,
+                       grid_rotation_rad: float = 0.0,
+                       column_z_offsets: "Optional[list]" = None,
+                       ndiv: "Optional[tuple]" = None):
+    """A function mapping (N, 3) points to the index of the grid cell containing each
+    (-1 outside every cell), with the geometry rules `_count_points_per_cell`
+    documents: UNROTATED cell centers, points inverse-rotated about the grid center,
+    terrain column offsets removed. Built once, applied to any number of arrays."""
+    import numpy as np
+
+    n_cells = len(cell_centers)
+    if n_cells == 0:
+        return lambda xyz: np.full(len(np.asarray(xyz).reshape(-1, 3)), -1, dtype=np.int64)
     centers = np.array([[c.x, c.y, c.z] for c in cell_centers], dtype=np.float64)
     sizes = np.array([[s.x, s.y, s.z] for s in cell_sizes], dtype=np.float64)
 
@@ -14967,10 +15141,12 @@ def _count_points_per_cell(scan_xyz_list: list, cell_centers: list, cell_sizes: 
     for (i, j, k), idx in ijk_to_index.items():
         lut[i, j, k] = idx
 
-    for xyz in scan_xyz_list:
+    def locate(xyz):
         xyz = np.asarray(xyz, dtype=np.float64)
+        xyz = xyz[:, :3] if xyz.ndim == 2 else xyz.reshape(-1, 3)
+        out = np.full(len(xyz), -1, dtype=np.int64)
         if xyz.size == 0:
-            continue
+            return out
         xyz = _unrotate(xyz)
         if terrain:
             # Subtract each point's column offset from its z so it bins into the
@@ -14986,14 +15162,12 @@ def _count_points_per_cell(scan_xyz_list: list, cell_centers: list, cell_sizes: 
             xyz[:, 2] -= pt_off
         ijk = np.floor((xyz - grid_lo) / safe_step).astype(int)
         inside = np.all((ijk >= 0) & (ijk < nper), axis=1)
-        ijk = ijk[inside]
-        if ijk.size == 0:
-            continue
-        cell_idx = lut[ijk[:, 0], ijk[:, 1], ijk[:, 2]]
-        cell_idx = cell_idx[cell_idx >= 0]
-        np.add.at(counts, cell_idx, 1)
+        if inside.any():
+            q = ijk[inside]
+            out[inside] = lut[q[:, 0], q[:, 1], q[:, 2]]
+        return out
 
-    return counts
+    return locate
 
 
 def _count_points_per_cell_by_class(scan_xyz_list: list, scan_class_list: list,
