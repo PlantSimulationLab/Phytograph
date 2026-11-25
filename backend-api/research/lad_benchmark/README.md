@@ -752,10 +752,11 @@ version it measured):**
 On multi-return scans Helios's high G partly cancels the separate multi-return
 overestimate; with LIAD the G is close and that defect shows.
 
-Status: the backend code is in, opt-in and off by default. The UI checkbox and client
-parameter are held (`example-datasets/lad_benchmark/drafts/gtheta_correction_ui_client.patch`),
-and the test-split run is unspent, pending a decision on the narrow-leaf regime.
-`tests/test_lad_tri_gtheta.py` pins the leaf-cube failure as a strict xfail.
+Status (2026-11-25): `gtheta_estimator="liad"` is the default in the backend, the LAD
+dialog and the Python client; the user chose it everywhere, knowing that multi-return LAD
+totals get worse until the multi-return defect is fixed. Helios's per-beam average stays
+selectable as "own_beam". The fit ("fit") is API-only and experimental, and its leaf-cube
+failure is pinned as a strict xfail. The test split is now spent on the estimators.
 
 ## Running
 
