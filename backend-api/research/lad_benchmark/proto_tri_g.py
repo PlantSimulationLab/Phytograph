@@ -112,7 +112,7 @@ def true_g(leaf_tris, origins):
     return float(np.mean(gs))
 
 
-def methods(n, a, c, sid, origins, steps, lmax, aspect):
+def methods(n, a, c, sid, origins, steps, lmax, aspect, keep_override=None):
     S = len(origins)
     D = np.stack([unit(c - o) for o in origins], axis=1)        # (T, S, 3) beams at each tri
     R = np.stack([np.linalg.norm(c - o, axis=1) for o in origins], axis=1)
@@ -130,6 +130,8 @@ def methods(n, a, c, sid, origins, steps, lmax, aspect):
                               / np.sum(wt * sin_zen(D[:, s])) for s in range(S)]))
     out["pooled"] = g_eval(a)
     keep = cosS[own, sid] > cut[own, sid]                       # not a bridge
+    if keep_override is not None:                               # e.g. exact intra-leaf labels
+        keep = keep_override
     meshable = cosS > cut
     k = np.maximum(meshable.sum(1), 1)
     wA = np.where(keep, a / k, 0.0)

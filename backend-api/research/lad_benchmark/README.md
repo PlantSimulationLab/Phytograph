@@ -474,6 +474,26 @@ fit (ground and wood classification exist in Phytograph), planophile canopies se
 angles stay 30-80% high, single positions with azimuthally preferred leaves are unsolved by
 any uniform-azimuth model, and per-voxel refitting is unstable.
 
+### Test 5: parameter sensitivity and the bridge rule (`test5_sensitivity.py`, `results/dev_test5_sensitivity.csv`)
+
+- **Triangulation settings** (re-triangulate with Lmax or max_aspect_ratio x0.7 / x1.3,
+  model consistent): C moves at most about 2 points on spherical-type scenes (spherical box,
+  asym, walnut), up to 6 on the row and up to 10 on almond and the planophile box. The
+  default moves far more with the same changes, up to 22 points (row: +33% at the auto
+  Lmax, +51% at x0.7). C is much less sensitive to the Lmax a user picks.
+- **The model's own cutoff** (mesh fixed, model inputs x0.7 / x1.3): spacing and Lmax
+  matter little, but the aspect term carries the cutoff on planophile canopies. Cutoffs of
+  0.36 and 0.19 move the planophile box from +18% to +7% and +27%, and the almond from
+  +8% to -3.5% and +13%. The cutoff is C's main lever and is not pinned down: the true
+  meshing floor depends on leaf width over spacing, so 1/aspect is right only by
+  coincidence at the base resolution.
+- **Bridge rule** (boxes, against exact labels). It removes only 13-26% of bridge area. At
+  base, 12-15% of the kept mesh is bridges; at coarse resolution 44-51% is. With perfect
+  bridge removal C gets worse at coarse resolution (spherical box -2.4% to +8.4%, asym
+  -1.5% to +5.9%), and a little better on the planophile box at base (+18.3% to +14.5%).
+  So C's good coarse-scan results on spherical canopies are partly bridges cancelling
+  truncation the cutoff underestimates: the same compensation the default relied on.
+
 ## Running
 
 From `backend-api/`, at most four processes in all (each runner's `--jobs` counts children):
