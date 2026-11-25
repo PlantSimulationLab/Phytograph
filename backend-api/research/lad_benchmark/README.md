@@ -415,7 +415,7 @@ against the true G, then used as a constant G in the inversion):
 
 | | default | pooled | A | B | C (v1) | C (v2, est. width) |
 |---|---|---|---|---|---|---|
-| median abs G error, 51 dev runs | 24.4% | | | | **3.3%** | 11.0% |
+| median abs G error, 48 dev runs | 24.4% | | | | **3.3%** | 11.0% |
 | median abs (LAD - true-angle LAD) | 17.0 | | | | **2.5** | 12.3 |
 
 - *pooled*: every triangle against every scanner's beam (Helios pairs it with its own scan).
@@ -431,6 +431,11 @@ against the true G, then used as a constant G in the inversion):
   when the width is right. The width estimator collapses under noise and at coarse
   resolution (1-2.5 cm for 5 cm leaves), so the model believes nothing is meshable and the
   fit extrapolates (row coarse +450% LAD). Not robust; not carried forward.
+- Independent review (Fable 5.2, read-only) found the headline flattered by spherical
+  scenes: six of nine have true G 0.50-0.51, where a constant G = 0.5 scores 5.1% (C 3.3%);
+  on the four non-spherical scenes C scores 10.4% against 32.4% (default) and 27.6% (0.5).
+  C differs from B alone by a median of 1.05 points, so the one-beta fit, uniform azimuth
+  and the hard cutoff carry it. The per-voxel form the app needs is untested.
 - 1 cm range noise on 5 cm leaves scatters normals and flips the default's sign (-18%); it
   is a separate effect, which no variant fixes (B&M 2017, "noise in position measurements").
 
