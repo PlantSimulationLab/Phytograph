@@ -62,7 +62,7 @@ class ScanConfig:
     note: str = ""
 
 
-DIAG_SCANS = ("fine",)   # run only when asked for by name (Phytograph G diagnostic)
+DIAG_SCANS = ("fine", "noise3")   # run only when asked for by name (Phytograph G diagnostic)
 
 MAX_RETURNS = 5  # nearest returns kept per pulse: the app's max_returns default, and within
                  # the 7 echoes AMAPVox's shot format holds
@@ -76,6 +76,8 @@ SCAN_CONFIGS: Dict[str, ScanConfig] = {c.name: c for c in [
     # Phytograph-only diagnostic (not in matrix()): does finer sampling remove the
     # triangulated-G bias? Twice the angular resolution of base.
     ScanConfig("fine", step_deg=0.05, note="twice the angular resolution (G diagnostic)"),
+    # Dev-only, post-freeze: a realistic range noise for the triangulated-G work.
+    ScanConfig("noise3", range_noise=0.003, note="3 mm range noise (G diagnostic)"),
     # RIEGL VZ-400-like beam: 7 mm exit, 0.35 mrad. Multi-return, recorded the way a real
     # instrument records (no partial-miss row for the escaped energy of a partly hit pulse).
     ScanConfig("multi", rays_per_pulse=100, exit_diameter=0.007, divergence_mrad=0.35,
@@ -93,6 +95,7 @@ class SceneSpec:
     params: dict = field(default_factory=dict)
     wood: bool = False            # keep woody surfaces (second-tier scenes)
     diag: bool = False            # diagnostic scene: base scan only
+    dev_only: bool = False        # post-freeze dev research scene: never in matrix()
 
 
 # Scene TYPES (identical for dev and test; the split sets the seed).
@@ -118,6 +121,11 @@ SCENES: Dict[str, SceneSpec] = {s.name: s for s in [
     # removes the aggregation of foliage within a cell.
     SceneSpec("almond_shuf", "shuffle", dict(base="almond", cell=0.25), diag=True),
     SceneSpec("olive_shuf", "shuffle", dict(base="olive", cell=0.25), diag=True),
+    # Dev-only research scenes added after the protocol was frozen (triangulated-G work,
+    # proto_tri_g.py): the spherical box with 2.5 cm and 10 cm leaves, to test that the
+    # triangulation's meshability scales with leaf width over point spacing.
+    SceneSpec("box_sph_w2", "box", dict(lad=1.5, dist="spherical", leaf_w=0.025), dev_only=True),
+    SceneSpec("box_sph_w10", "box", dict(lad=1.5, dist="spherical", leaf_w=0.10), dev_only=True),
 ]}
 
 # The full matrix: every scene at the base scan; the OFAT scan departures on every
@@ -125,6 +133,8 @@ SCENES: Dict[str, SceneSpec] = {s.name: s for s in [
 def matrix() -> List[Tuple[str, str]]:
     out = []
     for s in SCENES.values():
+        if s.dev_only:
+            continue
         if s.wood or s.diag:
             out.append((s.name, "base"))
             continue
@@ -139,7 +149,7 @@ def diag_matrix(scans) -> List[Tuple[str, str]]:
     """(scene, scan) pairs for diagnostic scans asked for by name: every leaf-only,
     non-diagnostic scene."""
     return [(s.name, c) for c in scans if c in DIAG_SCANS
-            for s in SCENES.values() if not s.wood and not s.diag]
+            for s in SCENES.values() if not s.wood and not s.diag and not s.dev_only]
 
 
 def scene_dir(split: str, scene: str, scan: str) -> Path:

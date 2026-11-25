@@ -390,6 +390,50 @@ partial-miss rows (its default), which amounts to a background behind every puls
 `multireturn_weighting.py` measured the real-instrument recording, but in a scene with
 nothing behind the canopy.
 
+## Post-freeze dev research: triangulated G (not part of the frozen protocol)
+
+Dev split only (plus two dev-only boxes with 2.5 and 10 cm leaves and a 3 mm noise scan,
+`dev_only` / `DIAG_SCANS` in `common.py`, never in `matrix()`).
+
+**Mechanism** (`diag_tri_g.py`, labels each mesh triangle intra-leaf or bridge from the exact
+leaf squares). Intra-leaf triangles alone give G 0.66 (true 0.50, spherical box) and 0.50
+(true 0.29, planophile box) at every Lmax and aspect tried: a leaf seen at |n.d| below
+~0.2-0.3 gets fewer than two scan lines and cannot be triangulated. The default's 0.62 is
+that truncation partly cancelled by bridges (17% of mesh area, edge-on). Bailey & Mahaffee
+(2017, RSE) weight triangles by area x sin(zenith) and name, without correcting, the
+near-parallel leaves and the multiple sampling of a leaf by several scans; this work builds
+on that.
+
+**Meshability scales with leaf width / spacing** (`diag_mesh_ramp.py`, cross-scan matching):
+on 2.5, 5 and 10 cm leaves the matching rate falls on one ramp in u = |n.d| x width /
+spacing (half at u ~ 1.1-1.3), except where the app's auto Lmax fell to 2-3 point spacings
+(fine scans, 10 cm leaves) and its cut, not leaf size, decided. The auto Lmax is a problem of
+its own on well-resolved leaves.
+
+**Prototype** (`proto_tri_g.py`, `results/dev_proto_tri_g*.csv`; one G per scene, scored
+against the true G, then used as a constant G in the inversion):
+
+| | default | pooled | A | B | C (v1) | C (v2, est. width) |
+|---|---|---|---|---|---|---|
+| median abs G error, 51 dev runs | 24.4% | | | | **3.3%** | 11.0% |
+| median abs (LAD - true-angle LAD) | 17.0 | | | | **2.5** | 12.3 |
+
+- *pooled*: every triangle against every scanner's beam (Helios pairs it with its own scan).
+- *A*: pooled, weight 1/k over scanners that could mesh the orientation (cutoff
+  max(1/aspect, spacing/Lmax)), triangles too oblique for their own scan dropped as bridges.
+- *B*: beta fitted by maximum likelihood conditioned on meshability.
+- *C*: A where some scanner can mesh the orientation, B for the rest.
+- v1 C, first 35 runs: median abs G error 5.3% (default 24%); one position 2.2% (default
+  24.9%). Worst v1 C cases are planophile: coarse +44%, 1 cm noise +28%, one position +21%,
+  base +18%.
+- v2 replaces the hard cutoff by the measured ramp with a leaf width estimated from face-on
+  mesh patches. It fixes the planophile box (+18% to +1.7%) and the olive (+12% to +1.0%)
+  when the width is right. The width estimator collapses under noise and at coarse
+  resolution (1-2.5 cm for 5 cm leaves), so the model believes nothing is meshable and the
+  fit extrapolates (row coarse +450% LAD). Not robust; not carried forward.
+- 1 cm range noise on 5 cm leaves scatters normals and flips the default's sign (-18%); it
+  is a separate effect, which no variant fixes (B&M 2017, "noise in position measurements").
+
 ## Running
 
 From `backend-api/`, at most four processes in all (each runner's `--jobs` counts children):

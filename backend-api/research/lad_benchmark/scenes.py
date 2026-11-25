@@ -101,17 +101,18 @@ def build_box(spec: SceneSpec, seed: int) -> Geometry:
     grid = Grid((-2.0, -2.0, 0.0), (4.0, 4.0, 4.0))
     blocks = p.get("blocks") or [([-1.0, -1.0, 1.0], [1.0, 1.0, 3.0], p["lad"])]
     tris = []
+    w = p.get("leaf_w", LEAF_W)
     for lo, hi, lad in blocks:
         lo, hi = np.asarray(lo, float), np.asarray(hi, float)
-        m = int(round(lad * np.prod(hi - lo) / LEAF_W ** 2))
+        m = int(round(lad * np.prod(hi - lo) / w ** 2))
         # Leaf centers uniform in the block shrunk by a half leaf, so the leaves stay
         # (almost) inside it and the block's true LAD is close to its nominal value.
-        c = rng.uniform(lo + LEAF_W / 2, hi - LEAF_W / 2, size=(m, 3))
-        tris.append(_square_leaves(rng, c, p["dist"]))
+        c = rng.uniform(lo + w / 2, hi - w / 2, size=(m, 3))
+        tris.append(_square_leaves(rng, c, p["dist"], w))
     leaf = np.concatenate(tris)
     return Geometry(leaf, np.zeros((0, 3, 3)), grid,
                     meta=dict(kind="box", blocks=[[list(a), list(b), l] for a, b, l in blocks],
-                              dist=p["dist"], leaf_w=LEAF_W, seed=seed))
+                              dist=p["dist"], leaf_w=w, seed=seed))
 
 
 # ---------------------------------------------------------------------------------------
