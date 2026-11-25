@@ -670,6 +670,38 @@ scanner. Its residual bias is the inclination selection Murithi et al. also show
 horizontal end of their uniform tree: from near-horizontal beams, near-horizontal leaves are
 edge-on and are not meshed, so planophile canopies seen from the side stay high.
 
+### LIAD-based G in the backend (frozen 2026-11-25, before the test-split run)
+
+`gtheta_estimator="liad"` (lad_tri_gtheta.py). Chosen on the dev split
+(`results/dev_tri_correction_liad.csv`, 59 cases, median abs per-voxel G error):
+
+| own beam (Helios) | LIAD per voxel, bridge rule | LIAD per layer | LIAD, no bridge rule | fit (C) | true angles |
+|---|---|---|---|---|---|
+| 31.0% | 14.2% | 13.0% | 12.6% | 5.1% | 0.4% |
+
+The three LIAD variants are within 1.6 points of each other. The bridge rule decides the
+planophile-from-below case (+1.0% with it, -22.5% without), and the per-voxel form keeps
+heterogeneity within a layer that these scenes lack, so the frozen settings are:
+
+- **Triangles.** Grid triangles. Wood triangles are left out (any wood vertex). Bridges are
+  dropped: |n.d| <= max(1/aspect, R x zenith step / Lmax) for the triangle's own scan.
+- **Histogram.** Inclination histogram in 5 deg bins, weight area x sin(own beam zenith)
+  (Bailey & Mahaffee 2017), per layer and per voxel.
+- **Per voxel.** g_v = (n_v h_v + K g_layer) / (n_v + K) with K = 100 triangles. A layer
+  with fewer than 30 triangles uses the spherical distribution.
+- **G.** G(v) = mean over scanners of sum_b g_v[b] A(theta_beam(s, v), theta_L[b]), with
+  the Warren-Wilson kernel and beams to the voxel center.
+- **Flags.** A layer with mean inclination under 15 deg is flagged (the ground-plane
+  signature).
+- **Wood.** Blended like a supplied G.
+
+How the test-split run is judged (`run_tri_correction.py --set test_split --split test`,
+once): per-voxel G error (leaf-area-weighted median and 95th percentile) of LIAD against the
+own-beam default, on all 50 test cases. The fit is reported alongside for reference. Predicted
+from dev: LIAD's median absolute error well below the default's; LIAD worse than the default
+on the olive and with 1 cm range noise on planophile-leaning canopies; planophile canopies
+seen from the side still 30-60% high.
+
 Status: the backend code is in, opt-in and off by default. The UI checkbox and client
 parameter are held (`example-datasets/lad_benchmark/drafts/gtheta_correction_ui_client.patch`),
 and the test-split run is unspent, pending a decision on the narrow-leaf regime.

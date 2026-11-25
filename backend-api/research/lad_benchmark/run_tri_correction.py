@@ -1,7 +1,9 @@
-"""The revised triangulated-G correction, run through the BACKEND (dev split, and once on test).
+"""Triangulated-G estimators, run through the BACKEND (dev split, and once on test).
 
-Runs the app's LAD request twice on each case, with Helios's triangulated G (default) and
-with `gtheta_correction=True` (lad_tri_gtheta.py), plus the true-angle (beta) run, and scores:
+Runs the app's LAD request on each case with each `gtheta_estimator` (lad_tri_gtheta.py):
+Helios's own-beam G (`default`), the LIAD-based G and its dev variants (`liad`,
+`liad_layer` one distribution per layer, `liad_all` no bridge rule), the experimental fit
+(`corrected`), plus the true-angle (beta) run, and scores:
 
 * per-voxel G against the true per-voxel G (the voxel's leaf triangles by centroid, mean
   over scanners of the area-weighted |n.d| for the beam to the voxel center, as in
@@ -53,6 +55,26 @@ SETS = {
     "force": [("box_sph", "base", 0.5, "tri:force_fallback"), ("box_plano", "base", 0.5, "tri:force_bounds"),
               ("almond", "base", 0.25, "tri")],
 }
+_LIAD_SCENES = ("box_sph", "box_plano", "asym", "almond", "olive", "walnut", "row")
+SETS["liad"] = (
+    [(s, c, 0.5, "tri") for s in _LIAD_SCENES for c in ("base", "coarse", "onepos")]
+    + [(s, c, 0.5, "tri") for s in ("box_sph_w2", "box_sph_w10") for c in ("base", "coarse", "fine")]
+    + [(s, c, 0.5, "tri") for s in ("box_sph", "box_plano", "almond")
+       for c in ("fine", "noise3", "noise", "multi", "multiwide")]
+    + SETS["test7"] + SETS["mixed"]
+    + [("box_plano_under", "base", 0.5, "tri"), ("box_plano_far30", "tls04", 0.5, "tri"),
+       ("box_erect", "base", 0.5, "tri"), ("box_azim_face", "onepos", 0.5, "tri"),
+       ("box_azim_edge", "onepos", 0.5, "tri"), ("box_layers", "base", 0.5, "tri"),
+       ("almond", "base", 0.25, "tri")])
+METHODS = {"default": ("own_beam", {}), "liad": ("liad", {}),
+           "liad_layer": ("liad", {"LIAD_PER_VOXEL": False}),
+           "liad_all": ("liad", {"LIAD_BRIDGE_RULE": False}),
+           "corrected": ("fit", {})}
+# The ONE test-split run (frozen 2026-11-25, README "LIAD-based G"): every test scene and scan.
+SETS["test_split"] = ([(s, c, 0.5, "tri") for s in _LIAD_SCENES
+                       for c in ("base", "coarse", "fine", "multi", "multiwide", "noise", "onepos")]
+                      + [("almond_wood", "base", 0.5, "tri")])
+SET_METHODS = {"liad": tuple(METHODS), "test_split": ("default", "liad", "corrected")}
 CSV = {k: common.RESULTS / f"dev_tri_correction_{k}.csv" for k in SETS}
 
 
@@ -99,7 +121,7 @@ def wpct(err, w, q):
     return float(err[o][min(np.searchsorted(cw, q), len(err) - 1)])
 
 
-def run_case(scene, scan, voxel, config, split="dev"):
+def run_case(scene, scan, voxel, config, split="dev", methods=("default", "corrected")):
     sys.path.insert(0, str(common.BACKEND))
     import lad_tri_gtheta
     import main  # noqa: E402
@@ -118,20 +140,26 @@ def run_case(scene, scan, voxel, config, split="dev"):
     _, entries, grid = rp._request(main, split, scene, scan, voxel, base_cfg)
     lmax = float(rp.auto_lmax(main, entries, grid)["lmax"])
     out = {}
-    for tag, corr in (("default", False), ("corrected", True)):
+    frozen = {k: getattr(lad_tri_gtheta, k) for k in ("LIAD_PER_VOXEL", "LIAD_BRIDGE_RULE")}
+    for tag in methods:
+        est, patch = METHODS[tag]
+        for k, v in {**frozen, **patch}.items():
+            setattr(lad_tri_gtheta, k, v)
         req, _, _ = rp._request(main, split, scene, scan, voxel, base_cfg, lmax=lmax)
-        req.gtheta_correction = corr
+        req.gtheta_estimator = est
         out[tag] = main._do_lad_computation(req)
         if not out[tag].get("success"):
             raise RuntimeError(f"{tag}: {out[tag].get('error')}")
+    for k, v in frozen.items():
+        setattr(lad_tri_gtheta, k, v)
     reqb, _, _ = rp._request(main, split, scene, scan, voxel, "beta")
     out["beta"] = main._do_lad_computation(reqb)
 
     tla = truth_la.ravel()
     Vol = voxel ** 3
-    rep = out["corrected"].get("gtheta_correction") or {}
+    rep = (out.get("corrected") or {}).get("gtheta_estimate") or {}
     rows = []
-    for tag in ("default", "corrected", "beta"):
+    for tag in (*methods, "beta"):
         res = out[tag]
         G = cell_array(res, "gtheta", shape, lo, voxel)
         hits = cell_array(res, "hit_count", shape, lo, voxel, fill=0)
@@ -147,6 +175,11 @@ def run_case(scene, scan, voxel, config, split="dev"):
                    g_err_p95=wpct(err, w, 0.95) if len(err) else np.nan,
                    g_err_med_abs=float(np.median(np.abs(err))) if len(err) else np.nan,
                    lad_total_err=100 * (float(np.where(under, 0, lad).sum()) * Vol / true_total - 1))
+        if tag.startswith("liad"):
+            r2 = res.get("gtheta_estimate") or {}
+            row.update(median_mesh_triangles=r2.get("median_mesh_triangles"),
+                       voxels_without_triangles=r2.get("voxels_without_triangles"),
+                       layers_flat=r2.get("layers_at_bound"), layers_fallback=r2.get("layers_fallback"))
         if tag == "corrected":
             share = cell_array(res, "gtheta_fitted_share", shape, lo, voxel)
             row.update(
@@ -170,12 +203,14 @@ def main_cli():
     ap.add_argument("--set", choices=list(SETS))
     ap.add_argument("--case", help="scene,scan,voxel[,config]; appends to --out")
     ap.add_argument("--out")
+    ap.add_argument("--methods", default="default,corrected")
     ap.add_argument("--split", default="dev")
     ap.add_argument("--jobs", type=int, default=2)
     args = ap.parse_args()
     if args.case:
         p = args.case.split(",")
-        rows = run_case(p[0], p[1], float(p[2]), p[3] if len(p) > 3 else "tri", split=args.split)
+        rows = run_case(p[0], p[1], float(p[2]), p[3] if len(p) > 3 else "tri", split=args.split,
+                        methods=tuple(args.methods.split(",")))
         df = pd.DataFrame(rows)
         out = Path(args.out)
         import fcntl
@@ -198,7 +233,8 @@ def main_cli():
             print("missing", scene, scan, flush=True)
             continue
         cmd = [sys.executable, "-u", __file__, "--case", f"{scene},{scan},{voxel},{cfg}",
-               "--out", str(out), "--split", args.split]
+               "--out", str(out), "--split", args.split,
+               "--methods", ",".join(SET_METHODS.get(args.set, ("default", "corrected")))]
         running.append(subprocess.Popen(cmd, env={**os.environ, **common.THREAD_ENV}))
         while len(running) >= jobs:
             running[0].wait()

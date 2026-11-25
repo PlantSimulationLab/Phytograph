@@ -95,9 +95,9 @@ def _helios_like_g(cv):
     return num / den
 
 
-def _correct(cv, chunks=1, wood_mask=None, active=None):
-    corr = ltg.TriGthetaCorrection(cv["O"], [STEP] * 4, LMAX, ASPECT, cv["centers"], cv["layer"],
-                                   wood_mask=wood_mask)
+def _correct(cv, chunks=1, wood_mask=None, active=None, method="fit", aspect=ASPECT, lmax=LMAX):
+    corr = ltg.TriGthetaCorrection(cv["O"], [STEP] * 4, lmax, aspect, cv["centers"], cv["layer"],
+                                   wood_mask=wood_mask, method=method)
     for tri, sid, cell in cv["copies"]:
         for part in np.array_split(np.arange(len(tri)), chunks):
             corr.add_chunk(tri[part].reshape(-1, 9), sid[part], cell[part])
@@ -225,6 +225,82 @@ def test_rejects_mismatched_inputs():
         corr.add_chunk(np.zeros((2, 9)), [0, 0], [0])
 
 
+# ---------------------------------------------------------------- LIAD-based G
+@pytest.mark.parametrize("kind", ["spherical", "planophile", "erectophile"])
+def test_liad_g_is_exact_when_every_leaf_is_meshed(kind):
+    """With nothing lost to meshing, the inclination histogram is the canopy's own, and the
+    projection kernel turns it into the true G at each scanner's beam."""
+    cv = _canopy(kind, n=20000)
+    O = cv["O"]
+    cv["copies"] = [(cv["tri"], np.full(len(cv["tri"]), s), cv["cell"]) for s in range(len(O))]
+    res = _correct(cv, method="liad", aspect=1e9, lmax=1e9)
+    np.testing.assert_allclose(res.gtheta, _true_g(cv), atol=0.015)
+    assert [f.source for f in res.layer_fits] == ["liad"]
+
+
+def test_liad_g_is_closer_than_helios_on_a_selective_mesh():
+    cv = _canopy("spherical")
+    truth = _true_g(cv)
+    liad = _correct(cv, method="liad").gtheta
+    assert np.all(np.abs(liad - truth) < 0.5 * np.abs(_helios_like_g(cv) - truth))
+
+
+def test_liad_voxel_follows_its_own_leaves_given_enough_triangles():
+    """Half the layer planophile, half erectophile: each voxel's G tracks its own leaves,
+    shrunk toward the layer only by K / (n + K)."""
+    a, b = _canopy("planophile", n=20000, seed=1), _canopy("erectophile", n=20000, seed=2)
+    left = lambda cv: cv["cell"] % 2 == 0          # noqa: E731  (x < 0 cells)
+    cv = dict(a)
+    cv["nrm"] = np.where(left(a)[:, None], a["nrm"], b["nrm"])
+    cv["tri"] = np.where(left(a)[:, None, None], a["tri"], b["tri"])
+    cv["copies"] = [(cv["tri"], np.full(len(cv["tri"]), s), cv["cell"]) for s in range(4)]
+    res = _correct(cv, method="liad", aspect=1e9, lmax=1e9)
+    np.testing.assert_allclose(res.gtheta, _true_g(cv), atol=0.02)
+    assert np.all(res.mesh_triangles > 10000)
+
+
+def test_liad_voxel_without_triangles_takes_its_layer():
+    cv = _canopy("planophile", n=8000)
+    cv["copies"] = [(t[c != 3], s[c != 3], c[c != 3]) for t, s, c in cv["copies"]]
+    res = _correct(cv, method="liad")
+    assert res.mesh_triangles[3] == 0
+    # same layer distribution, so G differs from a neighbor only by the beam directions
+    assert abs(res.gtheta[3] - res.gtheta[0]) < 0.05
+
+
+def test_liad_sparse_layer_falls_back_and_flat_layer_is_flagged():
+    cv = _canopy("planophile", n=8000, nz=2)
+    flat = np.array([0.0, 0.0, 1.0])
+    copies = []
+    for tri, sid, cell in cv["copies"]:
+        keep = np.r_[np.flatnonzero(cell < 4), np.flatnonzero(cell >= 4)[:4]]
+        copies.append((tri[keep], sid[keep], cell[keep]))
+    cv["copies"] = copies
+    res = _correct(cv, method="liad")
+    assert res.layer_fits[1].source == "fallback_sparse"
+    # a layer of horizontal triangles only (a ground plane) is flagged flat
+    g = _canopy("spherical", n=4000)
+    u = np.cross(flat, [1.0, 0, 0])
+    p = np.column_stack([np.random.default_rng(3).uniform(-1, 1, (4000, 2)), np.full(4000, 0.05)])
+    tri = np.stack([p, p + 0.01 * u, p + 0.01 * np.array([1.0, 0, 0])], axis=1)
+    cell = (np.floor(p[:, 1] + 1) * 2 + np.floor(p[:, 0] + 1)).astype(int)
+    g["copies"] = [(tri, np.full(4000, s), cell) for s in range(4)]
+    res = _correct(g, method="liad", aspect=1e9, lmax=1e9)
+    assert res.layer_fits[0].at_bound and res.layer_fits[0].mean_inclination_deg < 5
+
+
+def test_liad_streaming_in_chunks_gives_the_same_answer():
+    cv = _canopy("erectophile", n=3000)
+    a, b = _correct(cv, method="liad"), _correct(cv, chunks=5, method="liad")
+    np.testing.assert_allclose(a.gtheta, b.gtheta, rtol=1e-6)
+
+
+def test_rejects_an_unknown_method():
+    centers, layer = _grid()
+    with pytest.raises(ValueError):
+        ltg.TriGthetaCorrection(_scanners(), [STEP] * 4, LMAX, ASPECT, centers, layer, method="x")
+
+
 # ---------------------------------------------------------------- endpoint wiring
 import main  # noqa: E402
 
@@ -245,27 +321,38 @@ def _request(path=_FIXTURE_XYZ, fmt="x y z is_miss", **kw):
 @pytest.fixture(scope="module")
 def corrected():
     pytest.importorskip("pyhelios")
-    return main._do_lad_computation(_request(gtheta_correction=True))
+    return main._do_lad_computation(_request(gtheta_estimator="liad"))
 
 
 def test_endpoint_reports_the_correction(corrected):
     r = corrected
     assert r["success"] is True, r.get("error")
-    rep = r["gtheta_correction"]
-    assert rep["method"] == "pooled_mesh_layer_fit"
+    rep = r["gtheta_estimate"]
+    assert r["gtheta_estimator"] == "liad" and rep["method"] == "liad"
     assert len(rep["layers"]) == 2 and rep["triangles_in_grid"] > 0
     assert rep["voxels_with_returns"] > 0
     for c in r["cells"]:
         if c["hit_count"] > 0:
-            assert 0.0 <= c["gtheta_fitted_share"] <= 1.0
+            assert c["gtheta_mesh_triangles"] >= 0
             assert 0.0 < c["gtheta"] <= 1.0
+
+
+def test_endpoint_fit_estimator_reports_fitted_share():
+    pytest.importorskip("pyhelios")
+    r = main._do_lad_computation(_request(gtheta_estimator="fit"))
+    assert r["success"] is True and r["gtheta_estimate"]["method"] == "fit"
+    for c in r["cells"]:
+        if c["hit_count"] > 0:
+            assert 0.0 <= c["gtheta_fitted_share"] <= 1.0
 
 
 def test_endpoint_off_by_default_changes_nothing():
     pytest.importorskip("pyhelios")
     r = main._do_lad_computation(_request())
-    assert r["success"] is True and r["gtheta_correction"] is None
-    assert all("gtheta_fitted_share" not in c for c in r["cells"])
+    assert r["success"] is True and r["gtheta_estimate"] is None
+    assert r["gtheta_estimator"] == "own_beam"
+    assert all("gtheta_fitted_share" not in c and "gtheta_mesh_triangles" not in c
+               for c in r["cells"])
 
 
 def test_endpoint_correction_differs_from_helios_g(corrected):
@@ -279,7 +366,7 @@ def test_endpoint_correction_differs_from_helios_g(corrected):
 
 def test_retained_mesh_path_matches_the_streamed_one(corrected, monkeypatch):
     monkeypatch.setenv("PHYTOGRAPH_LAD_TRI_STREAM", "0")
-    r = main._do_lad_computation(_request(gtheta_correction=True))
+    r = main._do_lad_computation(_request(gtheta_estimator="liad"))
     a = {c["index"]: c["gtheta"] for c in corrected["cells"]}
     for c in r["cells"]:
         assert c["gtheta"] == pytest.approx(a[c["index"]], rel=1e-5, abs=1e-6)
@@ -301,10 +388,10 @@ def test_reused_mesh_is_corrected_too(corrected, monkeypatch):
     monkeypatch.undo()
     verts = captured["flat"]
     idx = np.arange(len(verts), dtype=np.uint32).reshape(-1, 3)
-    r = main._do_lad_computation(_request(gtheta_correction=True),
+    r = main._do_lad_computation(_request(gtheta_estimator="liad"),
                                  reuse_mesh=(verts, idx, captured["scan"]))
     assert r["success"] is True, r.get("error")
-    assert r["gtheta_correction"]["triangles_in_grid"] > 0
+    assert r["gtheta_estimate"]["triangles_in_grid"] > 0
     a = {c["index"]: c["gtheta"] for c in corrected["cells"]}
     # a reused triangle is binned by centroid, a fresh one by its first vertex
     for c in r["cells"]:
@@ -314,9 +401,10 @@ def test_reused_mesh_is_corrected_too(corrected, monkeypatch):
 
 def test_supplied_gtheta_ignores_the_correction_and_says_so():
     pytest.importorskip("pyhelios")
-    r = main._do_lad_computation(_request(gtheta=0.5, gtheta_override=True, gtheta_correction=True))
-    assert r["success"] is True and r["gtheta_correction"] is None
-    assert any("correction" in w for w in r["warnings"])
+    r = main._do_lad_computation(_request(gtheta=0.5, gtheta_override=True, gtheta_estimator="liad"))
+    assert r["success"] is True and r["gtheta_estimate"] is None
+    assert r["gtheta_estimator"] == "supplied"
+    assert any("gtheta_estimator" in w for w in r["warnings"])
 
 
 def test_wood_is_excluded_and_blended(tmp_path, monkeypatch):
@@ -335,9 +423,9 @@ def test_wood_is_excluded_and_blended(tmp_path, monkeypatch):
                                             p=[0.2, 0.8]), 0)
     p = tmp_path / "wood.xyz"
     np.savetxt(p, np.column_stack([d, cls]), fmt="%.6f %.6f %.6f %.1f %.1f")
-    r = main._do_lad_computation(_request(str(p), "x y z is_miss wood_class", gtheta_correction=True))
+    r = main._do_lad_computation(_request(str(p), "x y z is_miss wood_class", gtheta_estimator="liad"))
     assert r["success"] is True, r.get("error")
-    assert r["gtheta_correction"]["triangles_wood_excluded"] > 0
+    assert r["gtheta_estimate"]["triangles_wood_excluded"] > 0
     # The corrected G is leaf-only, so it was blended with the wood coefficient by the
     # voxel's wood share of returns, exactly as a supplied leaf G is.
     gw = r["wood_gtheta"]
@@ -351,9 +439,19 @@ def test_wood_is_excluded_and_blended(tmp_path, monkeypatch):
     assert checked > 0
 
 
+def test_leaf_cube_recovers_the_analytic_lad_and_g(corrected):
+    """The lidar plugin's leaf cube: spherical leaves, LAD 2.0, G 0.5. 1 cm leaves at 6 mm
+    spacing from one scanner, the case that broke the fit (LAD 3.3)."""
+    assert corrected["total_leaf_area"] == pytest.approx(2.0, rel=0.15)
+    for c in corrected["cells"]:
+        if c["hit_count"] > 0:
+            assert c["gtheta"] == pytest.approx(0.5, abs=0.05)
+
+
 @pytest.mark.xfail(strict=True, reason=(
-    "Known limit (lad_tri_gtheta.py): 1 cm leaves at 6 mm spacing, one scanner. Bridges "
-    "dominate the kept mesh, the fit reads them as unmeshable leaves and G comes out low "
-    "(LAD 3.3 against the analytic 2.0). strict: this test flips when a fix lands."))
-def test_leaf_cube_recovers_the_analytic_lad(corrected):
-    assert corrected["total_leaf_area"] == pytest.approx(2.0, rel=0.2)
+    "Known limit of the experimental fit (lad_tri_gtheta.py): on the leaf cube bridges "
+    "dominate its kept mesh and it reads G low (LAD 3.3 against 2.0)."))
+def test_fit_estimator_on_the_leaf_cube():
+    pytest.importorskip("pyhelios")
+    r = main._do_lad_computation(_request(gtheta_estimator="fit"))
+    assert r["total_leaf_area"] == pytest.approx(2.0, rel=0.2)
