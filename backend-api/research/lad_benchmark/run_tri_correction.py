@@ -75,7 +75,8 @@ SETS["test_split"] = ([(s, c, 0.5, "tri") for s in _LIAD_SCENES
                        for c in ("base", "coarse", "fine", "multi", "multiwide", "noise", "onepos")]
                       + [("almond_wood", "base", 0.5, "tri")])
 SET_METHODS = {"liad": tuple(METHODS), "test_split": ("default", "liad", "corrected")}
-CSV = {k: common.RESULTS / f"dev_tri_correction_{k}.csv" for k in SETS}
+CSV = {k: common.RESULTS / (f"dev_tri_correction_{k}.csv" if k != "test_split"
+                            else "test_tri_gtheta_estimators.csv") for k in SETS}
 
 
 def true_voxel_g(split, scene, info, voxel):
