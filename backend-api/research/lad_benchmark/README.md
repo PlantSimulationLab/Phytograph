@@ -517,6 +517,49 @@ consecutive triples lie on one leaf). Not carried forward. (The run over all nin
 killed by the machine's memory pressure, swap 26.7 of 27.6 GB, after two cases; the two
 cases and the per-incidence check above are what it measured.)
 
+### Revised C, as built into the backend (frozen 2026-11-25, before tests 6 and 7)
+
+Option 2 of the follow-up: C with a per-layer fit, made safe enough to ship as an opt-in
+method. Every setting below was fixed before tests 6 and 7 and the test-split run, and none
+is tuned on them.
+
+- **Triangles used.** Grid triangles from the app's own triangulation. When the cloud carries
+  a wood/leaf classification, a triangle with any wood vertex is left out of both parts below.
+  The LAD path carries no ground classification, so a ground plane inside the grid is kept
+  apart only by the per-layer fit.
+- **Covered part (A), per voxel.** A triangle is kept when |n.d| > cut for its own scan, with
+  cut = max(1/aspect, R x step / Lmax). Here step is the scan's zenith step,
+  (theta_max - theta_min) / (n_theta - 1), and R is the range to the triangle centroid.
+  Weight a/k, where k is the number of scanners with |n.d| > cut at that triangle.
+  e_cov[v, s] = sum(w |n.d_s(v)|) / sum(w), with d_s(v) the beam from scanner s to the voxel
+  center.
+- **Fit, per horizontal grid layer.** Truncated maximum-likelihood beta, Phytograph's
+  convention t = 2 theta_L / pi ~ Beta(nu, mu), on kept triangles weighted a x sin(own beam
+  zenith). Binned exactly as in `proto_tri_g.py` (90 inclination bins, 91 zenith bins, cut
+  in steps of 0.01). mu and nu are bounded to [0.25, 20] by L-BFGS-B in log space, starting
+  from (1.5, 1.5). A fit within 1% of a bound is flagged.
+- **Fallback.** A layer with fewer than 30 kept triangles, or whose fit does not converge,
+  takes the spherical distribution. A sparse layer holds little leaf area, and falling back to
+  a whole-grid fit would bring the ground back in, which was the +688% case in test 4.
+- **Uncovered part, and G per voxel.** Deterministic quadrature replaces the Monte Carlo
+  draw: 18 inclination bins (5 deg) x 24 azimuths. For voxel v and scanner s, cov = some
+  scanner has |n.d| > cut(v). G(v) = mean over scanners of (F_cov e_cov[v, s] +
+  E[|n.d_s| 1(not cov)]), as in `proto_voxel.py` `C_layer`. The scanners are weighted
+  equally, as in the per-voxel truth.
+- **Voxels with no kept triangle** take the layer distribution's own G at that voxel (B
+  alone).
+- **Coverage report.** fitted share = 1 - F_cov, or 1 for a voxel with no kept triangle. A
+  voxel whose fitted share exceeds 0.5 is flagged: most of its G comes from the model rather
+  than from the mesh.
+- **Wood.** With a classification, the leaf G is blended with the wood coefficient by each
+  voxel's wood share of returns, exactly as the supplied-G path does.
+
+How it is judged. Tests 6 and 7 are judged on **per-voxel G error** against the true
+per-voxel G: the leaf-area-weighted median and the 5th/95th percentiles, against the default.
+They are not judged on LAD totals. Test 6 sits on the open multi-return defect and test 7 on
+the LAD > 5 override in `invertLAD`, and where that override fires the LAD scaling used here
+is not exact.
+
 ## Running
 
 From `backend-api/`, at most four processes in all (each runner's `--jobs` counts children):
