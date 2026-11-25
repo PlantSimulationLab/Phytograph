@@ -9,7 +9,9 @@ judged against.
 !!! summary "In short"
     - Given the same leaf angle distribution and the same beams, Phytograph, AMAPVox
       and VoxLAD_RT agree with each other to within about one percentage point on
-      every single-return scan. They are, in effect, the same Beer's-law estimator.
+      every four-position single-return scan at 0.5 m voxels. At 0.25 m Phytograph
+      reads dense voxels low (a cap in its Helios inversion, below); at 1 m VoxLAD_RT
+      reads the plants higher than the other two.
     - On randomly placed leaves, the setting the method assumes, all three recover the
       true leaf area within 1–3% from four positions, and nearly as well from one.
     - On Helios plants all three read **15–42% low** at 0.5 m voxels, because leaves
@@ -18,8 +20,8 @@ judged against.
       for every tool, more so with a wider beam.
     - The leaf angle distribution matters more than the choice of tool: assuming
       spherical leaves on a planophile canopy reads ~43% low. With Phytograph's
-      triangulated G(θ), the app default, LAD reads 20–54% low on six of seven scenes.
-      This is a known limitation, below.
+      triangulated G(θ), the app default, LAD comes out 19–42% lower than with the
+      true leaf angles on six of seven scenes. This is a known limitation, below.
     - AMAPVox 2.4.2's R step evaluates G(θ) at the wrong angle for non-spherical leaf
       angle distributions, a units defect found here. Corrected, it agrees with the
       others.
@@ -36,7 +38,7 @@ the reference is exact, not estimated.
 |---|---|
 | Spherical box | 5 cm square leaves placed at random in a 2 × 2 × 2 m box, LAD 1.5, random leaf angles |
 | Planophile box | the same with mostly horizontal leaves |
-| Asymmetric | two off-centre blocks of different density, to catch axis and offset errors |
+| Asymmetric | two off-center blocks of different density, to catch axis and offset errors |
 | Almond, olive, walnut | Helios PlantArchitecture trees, leaves kept, wood removed |
 | Row | three Helios pistachios 2.5 m apart, crowns touching |
 | Almond with wood | the almond with its trunk and branches, for the leaf/wood split |
@@ -79,11 +81,11 @@ The benchmark mirrors the [QSM benchmark](qsm-benchmark.md):
   scenes grown from a different random seed. The protocol was committed before the
   test scenes existed; the test set was run once.
 - **Tool settings.** Each external tool was run with its own documented defaults:
-  - AMAPVox 2.4.2: the Java voxeliser headless, then the R package's
+  - AMAPVox 2.4.2: the Java voxelizer headless, then the R package's
     `plantAreaDensity()` with the bias-corrected estimator.
   - VoxLAD_RT V1: its MATLAB ray tracing and LAD statistics, File 11 and File 12 of
     its user guide.
-- **Scoring.** Every output was mapped onto the truth grid by voxel centre.
+- **Scoring.** Every output was mapped onto the truth grid by voxel center.
 
 The scripts, the frozen protocol and every result table are in
 `backend-api/research/lad_benchmark/` in the repository.
@@ -113,9 +115,24 @@ By plant, baseline scan:
 | Row | −41.6% | −40.3% | −39.1% |
 
 Voxel by voxel the agreement with truth is close: R² of 1.0 on the boxes and 0.6–1.0
-on the plants. The three tools differ only in how they handle the single position (Phytograph screens out occluded voxels, below), multiple returns (each weights them
-differently) and voxel size. At 0.25 m VoxLAD_RT reads −13% on the plants, against −20%
-for the other two.
+on the plants. The tools part ways in four places:
+
+- **The single position.** Phytograph leaves out the voxels its occlusion screen flags.
+- **Multiple returns.** Each tool weights them differently.
+- **Fine voxels.** At 0.25 m the plants read −20% (Phytograph), −21% (AMAPVox) and
+  −13% (VoxLAD_RT). AMAPVox's default caps plant area density at 5 m²/m³; lifting the
+  cap gives −15% to −26% by plant, close to VoxLAD_RT. Phytograph has a cap of its own,
+  below.
+- **Coarse voxels.** At 1 m VoxLAD_RT reads the plants −31%, against −37% for the other
+  two.
+
+**Known limitation: dense voxels are capped.** When a voxel's solution exceeds a leaf area
+density of 5, the Helios inversion Phytograph uses replaces it with a linear
+approximation, (1 − P)/(path × G). That approximation reads far low when little light
+gets through. On the shuffled almond (below) at 0.25 m it applied to voxels holding 23%
+of the leaf area, which read 77% of their true value. Phytograph's total was −8.5%,
+against −1.1% for VoxLAD_RT and −2.9% for AMAPVox without its cap. It matters only for
+fine voxels in dense foliage.
 
 ### Why plants read low: clumping
 
@@ -127,8 +144,11 @@ does this, and it grows with voxel size (plants: −20% at 0.25 m, −24% at 0.5
 
 To check that it is clumping and not the method, the same plants were rebuilt with every
 leaf moved to a random position inside its own 0.25 m cell, keeping its angle and the
-leaf area per cell. The error halves (almond −21% to −11%, olive −15% to −6%), identically
-for all three tools. What is left sits in the densest voxels, where few beams get through.
+leaf area per cell. At 0.5 m the error halves (almond −21% to −11%, olive −15% to −6%)
+in all three tools; what remains is the unevenness between the 0.25 m cells inside each
+0.5 m voxel. At 0.25 m voxels, where the shuffle removed the clumping completely,
+VoxLAD_RT reads the shuffled almond −1% and AMAPVox without its cap −3%. Phytograph reads
+−8.5%, the cap above.
 
 **Practical consequence:** on real plants, voxel LAD is a lower bound whose bias depends
 on how clumped the foliage is at the voxel scale. Prefer the finest voxel your beam
@@ -180,8 +200,8 @@ others stay within ±2%.
 | Piece | What the benchmark shows |
 |---|---|
 | Misses rebuilt by **Backfill Misses** from timestamps | identical to recorded misses (to 0.1%) on every scan |
-| **Leaf/wood split** (almond with wood) | leaf area −23.4% with the split, −13.3% without it: the extra 10 points are wood counted as leaf. Wood area 3.5 m² against 4.3 m² true (−19%) |
-| **Cropped clouds** (middle tree of the row, neighbors touching) | a tree cropped before import, then backfilled, reads within 4–5 points of the uncropped scan (−45.1% vs −40.9% single-return, −32.2% vs −27.3% multi-return) |
+| **Leaf/wood split** (almond with wood) | leaf area −23.4% with the split, close to the −20.9% the same almond reads without its wood; without the split −13.3%, the wood counted as leaf. Wood area 3.5 m² against 4.3 m² true (−19%) |
+| **Cropped clouds** (middle tree of the row, neighbors touching) | a tree cropped before import, then backfilled, reads 4–5 points lower than the uncropped scan (−45.1% vs −40.9% single-return, −32.2% vs −27.3% multi-return). The gap is no smaller with multiple returns, so this test does not isolate the return-number inference |
 | **Occlusion screen** | flags almost nothing from four positions; from one position, 2–13 voxels per plant, holding up to 7% of the leaf area. Too few to show which way they are biased |
 | **Kriging fill** | filled only those voxels, with errors from −75% to +155%: no conclusion from this test |
 | **Per-voxel 95% intervals** | cover the truth in about half the voxels, not 95% |
@@ -199,14 +219,15 @@ above.
 ## Speed
 
 Each tool was run on the same seven four-position scans (1.4–1.9 million pulses each),
-single-threaded, one at a time, on one computer (Apple M1 Max), 0.5 m voxels. Times are
+single-threaded, one at a time, on one computer (Apple M1 Max; MATLAB R2023a is an Intel build
+running under Rosetta), 0.5 m voxels. Times are
 medians and include reading the input:
 
 | Tool | Time per scene | Of which runtime start-up |
 |---|---|---|
 | Phytograph, prescribed G(θ) | 2.6 s | — (in-process; backend import 1.7 s once) |
 | Phytograph, triangulated G(θ) | 3.5 s | — |
-| AMAPVox (Java voxelisation + R) | 6.8 s | ~3.8 s (JVM 0.3 s, R 3.5 s) |
+| AMAPVox (Java voxelization + R) | 6.8 s | ~3.8 s (JVM 0.3 s, R 3.5 s) |
 | VoxLAD_RT (MATLAB ray tracing + statistics) | 130 s | ~23 s (two MATLAB starts) |
 
 VoxLAD_RT's ray tracing walks one pulse at a time in interpreted MATLAB, about 10 000
@@ -229,5 +250,6 @@ pulses per second here; AMAPVox and Phytograph trace in compiled code.
     scanners inside the plot; here they stand outside.
   - VoxLAD_RT's site-calibrated occlusion and clumping corrections (its File 13) were
     not applied, since they are calibrated to its authors' forest plots.
-- **Two Phytograph limitations** found here, triangulated G and one prescribed G per
-  grid, are open; see the repository's benchmark README for the evidence.
+- **Three Phytograph limitations** found here are open: triangulated G, one prescribed G
+  per grid, and the dense-voxel cap. See the repository's benchmark README for the
+  evidence.
