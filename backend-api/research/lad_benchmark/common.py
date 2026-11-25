@@ -62,7 +62,7 @@ class ScanConfig:
     note: str = ""
 
 
-DIAG_SCANS = ("fine", "noise3")   # run only when asked for by name (Phytograph G diagnostic)
+DIAG_SCANS = ("fine", "noise3", "tls04", "twopos")   # run only when asked for by name (Phytograph G diagnostic)
 
 MAX_RETURNS = 5  # nearest returns kept per pulse: the app's max_returns default, and within
                  # the 7 echoes AMAPVox's shot format holds
@@ -78,6 +78,8 @@ SCAN_CONFIGS: Dict[str, ScanConfig] = {c.name: c for c in [
     ScanConfig("fine", step_deg=0.05, note="twice the angular resolution (G diagnostic)"),
     # Dev-only, post-freeze: a realistic range noise for the triangulated-G work.
     ScanConfig("noise3", range_noise=0.003, note="3 mm range noise (G diagnostic)"),
+    ScanConfig("tls04", step_deg=0.04, note="0.04 deg step, a typical TLS setting (G diagnostic)"),
+    ScanConfig("twopos", n_scanners=2, note="the first two ring positions (G diagnostic)"),
     # RIEGL VZ-400-like beam: 7 mm exit, 0.35 mrad. Multi-return, recorded the way a real
     # instrument records (no partial-miss row for the escaped energy of a partly hit pulse).
     ScanConfig("multi", rays_per_pulse=100, exit_diameter=0.007, divergence_mrad=0.35,
@@ -126,6 +128,24 @@ SCENES: Dict[str, SceneSpec] = {s.name: s for s in [
     # triangulation's meshability scales with leaf width over point spacing.
     SceneSpec("box_sph_w2", "box", dict(lad=1.5, dist="spherical", leaf_w=0.025), dev_only=True),
     SceneSpec("box_sph_w10", "box", dict(lad=1.5, dist="spherical", leaf_w=0.10), dev_only=True),
+    # Dev-only robustness tests of the triangulated-G correction (proto_voxel.py):
+    # viewing geometry (far scanners, scanners under the canopy),
+    SceneSpec("box_plano_far15", "box", dict(lad=1.5, dist="planophile", standoff=15.0), dev_only=True),
+    SceneSpec("box_plano_far30", "box", dict(lad=1.5, dist="planophile", standoff=30.0), dev_only=True),
+    SceneSpec("box_erect", "box", dict(lad=1.5, dist="erectophile"), dev_only=True),
+    SceneSpec("box_erect_far30", "box", dict(lad=1.5, dist="erectophile", standoff=30.0), dev_only=True),
+    SceneSpec("box_plano_under", "box", dict(
+        dist="planophile", blocks=[([-1.0, -1.0, 3.0], [1.0, 1.0, 5.0], 1.5)],
+        grid=((-2.0, -2.0, 0.0), (4.0, 4.0, 6.0)), under=0.7, n_scanners=2), dev_only=True),
+    # preferred leaf azimuth (toward the first ring scanner at compass 45 deg, or the second
+    # at 135 deg; math-convention azimuths 45 and -45),
+    SceneSpec("box_azim_face", "box", dict(lad=1.5, dist="spherical", facing_az_deg=45.0), dev_only=True),
+    SceneSpec("box_azim_edge", "box", dict(lad=1.5, dist="spherical", facing_az_deg=-45.0), dev_only=True),
+    # and mixed surfaces: two leaf-angle layers, a ground plane.
+    SceneSpec("box_layers", "box", dict(dist="planophile", blocks=[
+        ([-1.0, -1.0, 1.0], [1.0, 1.0, 2.0], 1.5, "planophile"),
+        ([-1.0, -1.0, 2.0], [1.0, 1.0, 3.0], 1.5, "erectophile")]), dev_only=True),
+    SceneSpec("box_sph_ground", "box", dict(lad=1.5, dist="spherical", ground=True), dev_only=True),
 ]}
 
 # The full matrix: every scene at the base scan; the OFAT scan departures on every
@@ -202,6 +222,22 @@ def scanner_ring(grid: Grid, n: int, standoff: float = 3.0) -> List[List[float]]
     r = 0.5 * math.hypot(grid.size[0], grid.size[1]) + standoff
     az = [math.radians(45 + 90 * i) for i in range(4)][:n]
     return [[cx + r * math.sin(a), cy + r * math.cos(a), grid.lo[2] + SCANNER_HEIGHT] for a in az]
+
+
+def scene_scanners(spec: "SceneSpec", grid: Grid, n: int) -> List[List[float]]:
+    """Scanner positions for a scene: the standard ring unless the scene's params say
+    otherwise (dev-only geometry tests): ``standoff`` (m beyond the grid corners) or
+    ``under`` = radius (m) of a ring of scanners under the canopy, inside the footprint;
+    ``n_scanners`` caps how many."""
+    p = spec.params
+    n = min(n, p.get("n_scanners", n))
+    if p.get("under"):
+        cx, cy, _ = grid.center
+        r = p["under"]
+        az = [math.radians(45 + 90 * i) for i in range(4)][:n]
+        return [[cx + r * math.sin(a), cy + r * math.cos(a), grid.lo[2] + SCANNER_HEIGHT]
+                for a in az]
+    return scanner_ring(grid, n, p.get("standoff", 3.0))
 
 
 def thread_env(extra: dict | None = None) -> dict:

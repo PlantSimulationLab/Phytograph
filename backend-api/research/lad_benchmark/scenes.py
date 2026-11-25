@@ -80,10 +80,17 @@ def _dewit_inclination(rng, m: int, dist: str) -> np.ndarray:
     return out[:m]
 
 
-def _square_leaves(rng, centers: np.ndarray, dist: str, w: float = LEAF_W) -> np.ndarray:
+def _square_leaves(rng, centers: np.ndarray, dist: str, w: float = LEAF_W,
+                   facing_az_deg=None, facing_kappa: float = 4.0) -> np.ndarray:
+    """Square leaves. ``facing_az_deg`` (math convention, from +x) concentrates the leaf
+    normals' azimuth about that direction (von Mises, kappa), either sign."""
     m = len(centers)
     tl = _dewit_inclination(rng, m, dist)
-    az = rng.uniform(0, 2 * np.pi, m)
+    if facing_az_deg is None:
+        az = rng.uniform(0, 2 * np.pi, m)
+    else:
+        az = np.radians(facing_az_deg) + rng.vonmises(0.0, facing_kappa, m) \
+            + np.pi * rng.integers(0, 2, m)
     n = np.column_stack([np.sin(tl) * np.cos(az), np.sin(tl) * np.sin(az), np.cos(tl)])
     a = rng.normal(size=(m, 3))
     u = np.cross(n, a)
@@ -98,21 +105,41 @@ def _square_leaves(rng, centers: np.ndarray, dist: str, w: float = LEAF_W) -> np
 def build_box(spec: SceneSpec, seed: int) -> Geometry:
     p = spec.params
     rng = np.random.default_rng(seed)
-    grid = Grid((-2.0, -2.0, 0.0), (4.0, 4.0, 4.0))
+    glo, gsz = p.get("grid", ((-2.0, -2.0, 0.0), (4.0, 4.0, 4.0)))
+    grid = Grid(tuple(glo), tuple(gsz))
     blocks = p.get("blocks") or [([-1.0, -1.0, 1.0], [1.0, 1.0, 3.0], p["lad"])]
     tris = []
     w = p.get("leaf_w", LEAF_W)
-    for lo, hi, lad in blocks:
+    for blk in blocks:
+        lo, hi, lad = blk[:3]
+        dist = blk[3] if len(blk) > 3 else p["dist"]       # a block may set its own
         lo, hi = np.asarray(lo, float), np.asarray(hi, float)
         m = int(round(lad * np.prod(hi - lo) / w ** 2))
         # Leaf centers uniform in the block shrunk by a half leaf, so the leaves stay
         # (almost) inside it and the block's true LAD is close to its nominal value.
         c = rng.uniform(lo + w / 2, hi - w / 2, size=(m, 3))
-        tris.append(_square_leaves(rng, c, p["dist"], w))
+        tris.append(_square_leaves(rng, c, dist, w, p.get("facing_az_deg"),
+                                   p.get("facing_kappa", 4.0)))
     leaf = np.concatenate(tris)
-    return Geometry(leaf, np.zeros((0, 3, 3)), grid,
-                    meta=dict(kind="box", blocks=[[list(a), list(b), l] for a, b, l in blocks],
-                              dist=p["dist"], leaf_w=w, seed=seed))
+    other = np.zeros((0, 3, 3))
+    if p.get("ground"):
+        # a flat ground just above the grid floor, in 0.25 m tiles (non-leaf surface)
+        x = np.arange(grid.lo[0], grid.hi[0], 0.25)
+        y = np.arange(grid.lo[1], grid.hi[1], 0.25)
+        z = grid.lo[2] + 0.01
+        q = []
+        for xi in x:
+            for yi in y:
+                a, b = [xi, yi, z], [xi + 0.25, yi, z]
+                c2, d = [xi + 0.25, yi + 0.25, z], [xi, yi + 0.25, z]
+                q += [[a, b, c2], [a, c2, d]]
+        other = np.asarray(q, float)
+    return Geometry(leaf, other, grid,
+                    meta=dict(kind="box", blocks=[[list(b[0]), list(b[1])] + list(b[2:])
+                                                  for b in blocks],
+                              dist=p.get("dist"), leaf_w=w, seed=seed,
+                              facing_az_deg=p.get("facing_az_deg"),
+                              ground=bool(p.get("ground"))))
 
 
 # ---------------------------------------------------------------------------------------

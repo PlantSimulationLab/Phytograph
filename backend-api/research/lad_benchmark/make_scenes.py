@@ -42,7 +42,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import (MAX_PROCS, MAX_RETURNS, SCAN_CONFIGS, SCENES, SCENES_DIR, SPLIT_SEED,
-                    THREAD_ENV, VOXEL_SIZES, Grid, diag_matrix, matrix, scanner_ring,
+                    THREAD_ENV, VOXEL_SIZES, Grid, diag_matrix, matrix, scanner_ring, scene_scanners,
                     scene_dir)
 
 MISS_RANGE = 1000.0
@@ -56,6 +56,13 @@ def scan_window(origin, grid: Grid, step: float):
                         for z in (lo[2], hi[2])]) - np.asarray(origin)
     r = np.linalg.norm(corners, axis=1)
     zen = np.arccos(np.clip(corners[:, 2] / r, -1, 1))
+    o = np.asarray(origin)
+    if lo[0] < o[0] < hi[0] and lo[1] < o[1] < hi[1]:
+        # scanner inside the grid's footprint: the grid surrounds it in azimuth
+        pad = 2 * step
+        th = (0.0, min(math.pi, zen.max() + pad))
+        ph = (0.0, 2 * math.pi - step)
+        return th, ph, max(2, int(round(th[1] / step))), max(2, int(round(ph[1] / step)))
     az = np.arctan2(corners[:, 0], corners[:, 1])
     azc = math.atan2(np.mean(np.sin(az)), np.mean(np.cos(az)))
     daz = np.angle(np.exp(1j * (az - azc)))
@@ -97,7 +104,7 @@ def build_geometry_and_truth(split: str, scene: str) -> dict:
     t0 = time.perf_counter()
     geo = build_geometry(spec, seed)
     g = geo.grid
-    scanners = scanner_ring(g, 4)
+    scanners = scene_scanners(SCENES[scene], g, 4)
     np.savez_compressed(gpath, leaf_tris=geo.leaf_tris, wood_tris=geo.wood_tris,
                         grid_lo=np.asarray(g.lo), grid_size=np.asarray(g.size))
     truth = {}
@@ -140,7 +147,7 @@ def scan_scene(split: str, scene: str, scan: str) -> dict:
     geo = np.load(SCENES_DIR / split / f"{scene}__geometry.npz")
     g = Grid(tuple(geo["grid_lo"]), tuple(geo["grid_size"]))
     leaf, wood = geo["leaf_tris"], geo["wood_tris"]
-    scanners = scanner_ring(g, cfg.n_scanners)
+    scanners = scene_scanners(SCENES[scene], g, cfg.n_scanners)
     step = math.radians(cfg.step_deg)
     t0 = time.perf_counter()
 

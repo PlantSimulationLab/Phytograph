@@ -439,6 +439,41 @@ against the true G, then used as a constant G in the inversion):
 - 1 cm range noise on 5 cm leaves scatters normals and flips the default's sign (-18%); it
   is a separate effect, which no variant fixes (B&M 2017, "noise in position measurements").
 
+### Robustness tests of C (`proto_voxel.py`, `results/dev_proto_voxel_test{1..4}.csv`)
+
+Per-voxel G against the true per-voxel G, LAD from the true-angle run scaled by G_beta / G
+(exact for this inversion). C's fitted distribution is supplied three ways: one per scene
+(`C_scene`), one per horizontal layer (`C_layer`), one per voxel (`C_voxel`, unguarded).
+All dev split; new scenes are `dev_only`.
+
+1. **Per voxel (existing scenes, 0.25 and 0.5 m).** `C_scene` and `C_layer` keep the
+   scene-level gains: weighted-median voxel G error +0-2% on spherical boxes, walnut and row
+   (default +18-32%), almond +5-7% at base (default +45%), planophile box +15-20% at base
+   (default +68-72%). Coarse scans stay worst (planophile +42%, almond +14-21%), and the olive
+   stays worse than the default (+8-12% against -2 to -10%). `C_voxel` is unstable: worst
+   voxels reach -94% (G near zero), which makes per-voxel LAD explode (row 0.25 m: total
+   +5.7% against -36.6% with the true angles, from a few voxels). Rejected.
+2. **Viewing geometry.** Erectophile canopies are fine at 3 m standoff (about 0%) but
+   overshoot at 30 m (G -12%, default +5.5%). Planophile canopies seen from far away remain
+   badly biased: +31-49% at 15-30 m with a 0.04 deg step and +78% at 30 m with 0.1 deg
+   (default +57-88%; at 30 m and 0.1 deg C's LAD is no better than the default's). Under the
+   canopy, looking up at planophile leaves, C fixes the default completely (G 0% against
+   -34%; LAD +2% against +69%).
+3. **Preferred leaf azimuth.** With four or two positions C is fine (+2-4%). From one
+   position, C reads +38% (leaves edge-on to the scanner; default +52%) and -15% (leaves
+   facing it; default +4%). Every uniform-azimuth model fails here, the true-angle beta too
+   (LAD +33% and -38%).
+4. **Mixed surfaces.** A ground plane is catastrophic for `C_scene`: the ground's horizontal
+   triangles dominate the scene fit and every leaf voxel's G goes 74% low (LAD +688%).
+   `C_layer` isolates the ground in its own layer (leaf voxels +1%). Wood on the almond: G
+   +7-10% with C against +45% default. Two leaf-angle layers: `C_layer` +11%, `C_scene` +18%.
+
+Conclusion: C with a per-layer fit is a large improvement in most geometries, including per
+voxel and under the canopy. It is not safe as-is: non-leaf surfaces must be kept out of the
+fit (ground and wood classification exist in Phytograph), planophile canopies seen at grazing
+angles stay 30-80% high, single positions with azimuthally preferred leaves are unsolved by
+any uniform-azimuth model, and per-voxel refitting is unstable.
+
 ## Running
 
 From `backend-api/`, at most four processes in all (each runner's `--jobs` counts children):
