@@ -29,10 +29,13 @@ Plants are Helios PlantArchitecture models with their leaves inserted untextured
 leaf is its tessellated outline without the alpha mask: the scanned and the scored area are
 the same triangles, and the leaf area is larger than the textured model's
 `getPrimitiveArea` (almond 27.0 against 17.2 m²). There is no ground; nothing stands
-between the scanners and the grid.
+between the scanners and the grid, and nothing behind it: a pulse that passes the canopy
+finds nothing to return from. That sets the multi-return results (see "Multi-return scans
+after the test run").
 
 What the truth is not: a field measurement. The scenes are idealized in ways a real canopy
-is not (no wind, no ground, exact positions, a perfect detector), so the benchmark measures
+is not (no wind, no ground, exact positions, an idealized detector whose faintest return is
+one sub-ray, 1/100 of the pulse on the multi-return scans), so the benchmark measures
 the inversions, not the instruments.
 
 ## Scenes
@@ -73,7 +76,11 @@ departures from `base`:
 
 Multi-return scans record what a real instrument records: no "partial miss" row for the
 escaped energy of a partly intercepted pulse (`setScanRecordPartialMisses(False)`, as the
-app's synthetic scan does). They use Helios' limited-return mode keeping the nearest 5
+app's synthetic scan does). What a real scene adds and these do not is a surface behind the
+canopy, which returns that energy as a later echo. Helios takes `beam_divergence` as the
+1/e² half-angle (helios-core `LiDAR.cpp`, `syntheticScan`), although `ScanConfig` calls
+`divergence_mrad` full-angle. At 4-6 m the 7 mm exit dominates, and the footprint is about
+8% wider than a 0.35 mrad full-angle beam's (1/e² radius 3.9 vs 3.6 mm at 5 m). They use Helios' limited-return mode keeping the nearest 5
 returns: its MULTI mode ignores `maxReturns` (helios-core `LiDAR.h`) and wrote up to 26
 returns per pulse here, more than AMAPVox's shot format holds.
 
@@ -315,6 +322,73 @@ a first return just before the grid face (block A touches the face at y = -2 and
 footprint places some returns outside it), so they were dropped from VoxLAD_RT's input by
 design. The README's earlier statement that no first return lies before the grid held on
 dev but not here. Both affect under 0.01% of pulses.
+
+## Multi-return scans after the test run (dev split)
+
+Analysis made after the test run, on the dev split only, outside the frozen protocol; no
+test-split number changed. Scripts and a fuller write-up are in
+`example-datasets/lad_benchmark/drafts/` (`multireturn_findings.md`,
+`footprint_dilation_model.py`, `multireturn_background_dev.py`,
+`real_vs_synthetic_returns.py`). Truth is `leaf_area_in_grid`; errors at 0.5 m with the true
+beta.
+
+**The boxes are Kent & Bailey (2024)'s "upper voxel".** With nothing behind the canopy, a
+pulse that touches a leaf at all is a full interception, so the inversion sees every leaf
+dilated by the footprint. The paper reports the same for every method without partial
+misses, first hits and equal weighting alike: LAD high by roughly 280% x F_r (their
+Fig. 6, read off the plot). A one-parameter model (the Steiner area of each projected leaf
+grown by r = c x r0, r0 the 1/e² radius with aperture and divergence in quadrature) with
+c = 1 predicts the first-return result at 0.35 mrad:
+
+| dev, 0.35 mrad | model c = 1 (0.9-1.1) | Phytograph first | VoxLAD_RT | Phytograph equal |
+|---|---|---|---|---|
+| box_sph | +55 (+49 to +61) | +56 | +57 | +48 |
+| box_plano | +87 (+77 to +96) | +85 | +86 | +85 |
+| asym | +53 (+48 to +59) | +51 | +52 | +50 |
+
+At 3 mrad the model gives +310 / +495 / +242 and VoxLAD_RT +298 / +437 / +273. Checked per
+cell on dev box_sph (`relative_density_index` = 1 − P against the mean-chord Beer-Lambert
+value), Phytograph reads lower for two reasons:
+- **Equal weighting (+150%)**: the LAD > 5 override touches one cell (1% of the estimate).
+  The shortfall is later leaf echoes in downstream voxels counting as transmission.
+- **First returns (+142%)**: the override holds 40% of the estimate; mean-chord
+  Beer-Lambert there gives +200%.
+
+**A background removes most of it.** The dev box rescanned with the multi beam, recorded
+the same way:
+
+| behind the box | leaf-touching pulses with an echo from behind | equal | first |
+|---|---|---|---|
+| nothing (= benchmark) | 0.00 | +48.3 | +56.4 |
+| ground 0.3 m below the grid | 0.06 | +38.7 | +56.0 |
+| ground + 5 m walls 12 m out | 0.26 | +16.9 | +56.0 |
+| the same, every return kept | 0.26 | +16.4 | +56.0 |
+| 3 mrad: ground + walls, nearest 5 / every return | 0.28 / 0.60 | +97.7 / +31.0 | +143.4 |
+
+With partial-miss rows kept as far returns, i.e. a background behind every pulse, the box
+reads +1.6% (0.35 mrad) and +27.1% (3 mrad), from `drafts/partial_miss_repro.py`. Two more
+sweeps, both with nothing behind:
+- 400 rays per pulse (a finer effective detection floor): +53.3 / +64.1.
+- `pulse_distance_threshold` 0.11 m: +47.1 / +56.3.
+
+First returns are no better than equal weighting only because nothing lies behind the
+canopy. With a background they are far worse, as in the paper's lower voxel.
+
+**Returns per pulse are not a real instrument's.** For pulses whose first return lies 2-12 m
+out:
+
+| | 2+ returns | most returns per pulse | spacing within a pulse (p10) | multi-return pulses with an echo > 3 m behind the first |
+|---|---|---|---|---|
+| unregistered RIEGL olive, peach and grape scans | 5-36% | 3 | 0.16-1.3 m | 37-75% |
+| benchmark multi scans | 45-64% | the cap of 5 | 0.01-0.03 m | 0 |
+
+**Earlier verifications used the other recording.** The multi-return LAD tests keep Helios'
+partial-miss rows (its default), which amounts to a background behind every pulse:
+- `tests/fixtures/lad-leafcube-multi` has 2,377 of 9,301 rows as partial misses.
+- `TestEightVoxelIsotropicPatches` scans with `RETURN_MODE_MULTI` defaults.
+
+`multireturn_weighting.py` measured the real-instrument recording, but in a scene with
+nothing behind the canopy.
 
 ## Running
 

@@ -8,7 +8,12 @@ so most pulses produce several returns. Each hit carries the per-pulse columns
 multi-return LAD algorithm (isMultiReturnData() + gapfillMisses()).
 
 The 1x1x1 m voxel at (0,0,0.5) has true LAD=2.0 m^2/m^3 and G(theta)=0.5;
-point-cloud multi-return recovery lands within ~15%.
+point-cloud multi-return recovery lands within ~15%. That holds because the scan
+keeps Helios' default partial-miss rows (target_index 99 on a pulse with returns,
+about 985 m out): the escaped energy of every partly intercepted pulse is recorded,
+as if a surface stood behind every pulse. A real instrument records no such row,
+and with nothing behind the canopy equal weighting then reads high (see
+research/lad_benchmark/README.md, "Multi-return scans after the test run").
 
 Usage (from repo root, with the backend venv active and libhelios built):
     cd pyhelios/helios-core

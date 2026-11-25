@@ -110,8 +110,11 @@ scan's parameters:
   miss information — either imported miss points or a `timestamp` column to
   gapfill from (see [Sky/miss points](#skymiss-points-and-gapfilling) below).
 - **Multi-return (full-waveform):** several returns per pulse. The beams
-  are grouped by pulse and weighted equally, and sky/miss rays are
-  gap-filled before the inversion. This needs per-return metadata —
+  are grouped by pulse and every return of a pulse is weighted equally: a
+  pulse's transmission through a voxel is the share of its returns that lie
+  beyond the voxel, averaged over the pulses that entered it (Eq. 7 of Kent
+  and Bailey, [2024](https://doi.org/10.1016/j.rse.2024.114229)). Sky/miss
+  rays are gap-filled before the inversion. This needs per-return metadata —
   `timestamp`, `target_index`, and `target_count` — preserved from the
   source file.
 
@@ -131,13 +134,19 @@ underestimated and LAD comes out **too high**.
 
 Kent and Bailey ([2024](https://doi.org/10.1016/j.rse.2024.114229)) quantified
 this against simulated scans with known leaf area. First-hits differed most from
-the reference of every method tested, consistently underestimating transmission
-and overestimating LAD — overestimating total leaf area by 149–266% in their
-most demanding case, against 80–122% for the equal-weighting method Phytograph
-uses for multi-return scans. (Their headline result is a separate question:
-intensity-based weighting of echoes did *not* reliably beat equal weighting, so
-equal weighting is "an acceptable choice" — which is why the multi-return path
-above weights each echo equally.)
+their exact reference, consistently underestimating transmission and
+overestimating LAD: total leaf area 149–266% high in their most demanding case
+(leaves spread evenly through each voxel), against 80–109% for equal weighting.
+The gap needs a surface behind the voxel. Where nothing lies behind it, first
+hits and equal weighting read the same (see
+[below](#multi-return-scans-read-high-where-nothing-lies-behind-the-canopy)). In
+clumped trees, first hits sometimes landed closest to the truth only because its
+overestimate offset the underestimate that clumping causes. Their headline
+result is a separate question: intensity-based weighting of echoes did *not*
+reliably beat equal weighting, so equal weighting is "an acceptable choice".
+That is why the multi-return path above weights each echo equally, in the
+simple per-pulse form of their Eq. 7. Their Eq. 8 also weights each pulse by the
+share of its echoes that reached the voxel.
 
 The practical consequence is about **file formats**, since a format that stores
 one point per beam leaves no later echoes to weight. Formats that keep them:
@@ -161,6 +170,54 @@ and no warning fires because nothing is inconsistent. The echoes are gone with
 nothing downstream able to tell you. PTX remains a perfectly good LAD input for
 genuinely single-return instruments, where it retains misses well (see
 [Sky/miss points](#skymiss-points-and-gapfilling)).
+
+### Multi-return scans read high where nothing lies behind the canopy
+
+A laser pulse is not a line: it has a footprint, a few millimeters to a
+centimeter across at the ranges of a terrestrial scan. A leaf often blocks only
+part of it, and the rest travels on. No instrument records that escaped part
+as such. What happens to it decides how equal weighting treats the pulse:
+
+- **Something lies behind the voxel** (ground, a neighboring row, a wall)
+  within range. The escaped energy returns from it as a later echo. Equal
+  weighting counts that echo as transmitted, so the pulse is split between the
+  leaf and the background, close to right.
+- **Nothing lies behind it** (open sky). The leaf echo is the pulse's only
+  return, and the pulse counts as fully intercepted. In effect every leaf
+  grows by the footprint around its edge, and LAD reads **high**.
+
+The second case is not rare. It covers the upper canopy above the scanner,
+and any crown seen against the sky. Kent and Bailey (2024) found every method
+that cannot see the escaped energy, first hits and equal weighting alike, read
+LAD high in a voxel with nothing behind it. The error was roughly
+proportional to the footprint diameter over the leaf size: about +55% when
+the footprint was a fifth of the leaf, more than +200% at four fifths. The
+[LAD benchmark](../reference/lad-benchmark.md#multi-return-scans-read-high)
+found the same: +44% to +56% for all three tools on 5 cm leaves with a
+VZ-400-class beam, in scenes with nothing behind the canopy. Once a ground and
+neighboring walls returned the escaped energy for a quarter of the pulses
+touching leaves, the error dropped to +17%.
+
+What to expect on real data:
+
+- **Voxels whose beams exit to the sky read high, those in front of ground or
+  other canopy much less.** The bias grows with range (wider footprint), with
+  smaller leaves or needles, and with a more sensitive detector, which picks up
+  fainter edge hits.
+- **Clumping pulls the other way**: leaves bunched on shoots inside a voxel make
+  Beer's law read low (see the benchmark's
+  [clumping section](../reference/lad-benchmark.md#why-plants-read-low-clumping)),
+  so a whole-tree total can land near the truth for offsetting reasons.
+- **First returns never help.** With nothing behind the canopy they read the
+  same as equal weighting. With a background they read far higher, because
+  they ignore the later echo that carries the transmitted energy.
+- **Keep the far echoes in the scan.** Returns from the ground and from beyond
+  the grid are what tell the inversion the pulse was not fully blocked. A crop
+  made inside Phytograph keeps them for the inversion
+  ([below](#cropped-and-segmented-clouds)).
+
+Phytograph does not yet flag which voxels are in which case, and it applies no
+correction for this bias.
 
 ### Cropped and segmented clouds
 
@@ -458,6 +515,10 @@ data is the very bias the screening exists to remove.
   probability density function using terrestrial LiDAR scanning. *Remote
   Sensing of Environment* **194**, 63–76. The leaf-angle distribution from
   triangulation.
+- Kent, E. R. & Bailey, B. N. (2024). Does intensity-based weighting of
+  multiple-return terrestrial LiDAR data improve leaf area density estimates?
+  *Remote Sensing of Environment* **311**, 114229. Equal weighting of returns,
+  first hits, and partial misses.
 - Pimont, F. et al. (2018). Estimators and confidence intervals for plant area
   density at voxel scale with T-LiDAR. *Remote Sensing of Environment*
   **215**, 343–370.

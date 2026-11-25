@@ -16,8 +16,12 @@ judged against.
       true leaf area within 1–3% from four positions, and nearly as well from one.
     - On Helios plants all three read **15–42% low** at 0.5 m voxels, because leaves
       clump on shoots inside a voxel. The error grows with voxel size.
-    - Multi-return scans recorded the way real instruments record them read **high**,
-      for every tool, more so with a wider beam.
+    - Multi-return scans read **high** for every tool, +44% to +56% on the leaf boxes
+      with a VZ-400-class beam, more with a wider one. The scenes have nothing behind
+      the canopy, so the part of a pulse that slips past a leaf edge never returns
+      and a grazed pulse counts as fully intercepted. This reproduces Kent & Bailey's
+      (2024) result for a voxel with nothing behind it; a ground or neighboring
+      canopy behind the leaves shrinks it.
     - The leaf angle distribution matters more than the choice of tool: assuming
       spherical leaves on a planophile canopy reads ~43% low. With Phytograph's
       triangulated G(θ), the app default, LAD comes out 19–42% lower than with the
@@ -52,7 +56,7 @@ baseline (0.1° step, exact single ray):
 | One position | a single scanner, so the canopy occludes itself |
 | Coarse | 0.2° step |
 | Noise | 1 cm range noise |
-| Multi-return | a 7 mm, 0.35 mrad beam (like a RIEGL VZ-400), up to 5 returns per pulse |
+| Multi-return | a 7 mm, 0.35 mrad beam (VZ-400 class; Helios reads the divergence as a half-angle, so the footprint is about 8% wider than a VZ-400's at 4–6 m), 100 sub-rays, up to 5 returns per pulse |
 | Wide beam | the same beam at 3 mrad |
 
 Voxels are 0.5 m unless stated (also 0.25 m and 1 m on the baseline scan).
@@ -118,7 +122,12 @@ Voxel by voxel the agreement with truth is close: R² of 1.0 on the boxes and 0.
 on the plants. The tools part ways in four places:
 
 - **The single position.** Phytograph leaves out the voxels its occlusion screen flags.
-- **Multiple returns.** Each tool weights them differently.
+- **Multiple returns.** With the 0.35 mrad beam the two first-return estimates agree
+  (spherical box: Phytograph given first returns +55%, VoxLAD_RT +56%); Phytograph's
+  equal weighting reads +47% and AMAPVox +37%. With the 3 mrad beam the voxels are
+  nearly opaque and the spread is mostly how each inversion handles that: VoxLAD_RT's
+  estimate has no density cap (+292%), while Phytograph's equal weighting counts
+  later leaf echoes inside the box as transmission (+149%).
 - **Fine voxels.** At 0.25 m the plants read −20% (Phytograph), −21% (AMAPVox) and
   −13% (VoxLAD_RT). AMAPVox's default caps plant area density at 5 m²/m³; lifting the
   cap gives −15% to −26% by plant, close to VoxLAD_RT. Phytograph has a cap of its own,
@@ -156,12 +165,50 @@ density supports, and compare canopies scanned and voxelized the same way.
 
 ### Multi-return scans read high
 
-A real instrument records nothing for the part of a pulse that escaped past a leaf
-edge, so a pulse that grazed a leaf counts as fully intercepted. That reads high in every
-method, and more with a wider beam. Taking only the first return (VoxLAD_RT, or
-Phytograph given first returns only) is no better here. On the wide beam it reads highest
-of all. This bias is a property of the recording, not of a tool. See
-[single- vs multi-return scans](../concepts/leaf-area-density.md#single-vs-multi-return-scans).
+The multi-return scans were recorded as a real instrument records them: nothing for
+the part of a pulse that slipped past a leaf edge. The scenes have nothing behind the
+canopy, so that energy never comes back as an echo, and a pulse that grazed a leaf counts
+as fully intercepted. Every leaf is in effect enlarged by the beam footprint. Every tool
+reads high, more so with a wider beam, and taking only the first return (VoxLAD_RT, or
+Phytograph given first returns only) reads the same or higher.
+
+This is Kent and Bailey's ([2024](https://doi.org/10.1016/j.rse.2024.114229)) result for
+a voxel with nothing behind it. There, every method that cannot see the escaped energy
+read LAD high by roughly 280% times the ratio of footprint diameter to leaf size. Here
+that ratio, in their definition (exit diameter plus divergence times range, over leaf
+width), is about 0.18, which predicts about +50%. The size of the bias also follows
+from geometry alone: grow each leaf's outline, as seen from each scanner, by the
+footprint radius, and the area it presents to the beam rises by +55% on the spherical
+box and +87% on the planophile box. The first-return results read +56% and +85% on the
+development scenes. The planophile box reads higher because leaves seen obliquely keep
+their outline while their projected area shrinks.
+
+**It depends on what lies behind the canopy.** After the test run, the spherical box of
+the development set was scanned again with the same beam, recorded the same way, with
+surfaces added behind it. This is not part of the frozen protocol.
+
+| Behind the box | Pulses touching leaves that also echo from behind | Equal weighting | First returns |
+|---|---|---|---|
+| nothing (as benchmarked) | 0% | +48% | +56% |
+| a ground plane | 6% | +39% | +56% |
+| ground and 5 m walls 12 m out | 26% | +17% | +56% |
+| every pulse (Helios' partial-miss rows kept as far returns) | all | +2% | — |
+
+With the 3 mrad beam, ground and walls gave +98%. Keeping every return instead of the
+nearest five gave +31%: five closely spaced leaf echoes had filled the cap before the
+wall's echo arrived.
+
+So on real data, voxels whose beams exit to the sky read high by about this much, and
+voxels in front of ground or other canopy much less. First returns never help: with a
+background they read far higher than equal weighting, since they ignore the echo that
+carries the transmitted energy. See
+[multi-return scans read high where nothing lies behind the canopy](../concepts/leaf-area-density.md#multi-return-scans-read-high-where-nothing-lies-behind-the-canopy).
+
+The synthetic multi-return scans also make more returns than a terrestrial instrument
+does. With returns resolved 2 cm apart, 45–64% of pulses touching the canopy carried two
+or more returns, up to the cap of five. In RIEGL olive, peach and grape scans, 5–36% of
+pulses whose first return was 2–12 m away carried two or more, never more than three,
+and fewer than one in ten consecutive returns of a pulse were closer than 0.16 m.
 
 ### Leaf angles matter more than the tool
 
@@ -235,9 +282,10 @@ pulses per second here; AMAPVox and Phytograph trace in compiled code.
 
 ## Caveats
 
-- **Synthetic scenes.** No wind, no ground, exact positions, a perfect detector. The
-  benchmark measures the inversions, not the instruments. Real canopies add every one of
-  those.
+- **Synthetic scenes.** No wind, no ground, exact positions, an idealized detector (any
+  sub-ray that hits makes a return, so at 100 sub-rays the faintest return is 1% of the
+  pulse). The benchmark measures the inversions, not the instruments. Real canopies add
+  every one of those. Having no ground matters most for multi-return scans (above).
 - **The plants are Helios models**, with leaves taken as their full outline (without
   the texture's transparency). They are clumped the way Helios grows them, which may not
   match a given real species.

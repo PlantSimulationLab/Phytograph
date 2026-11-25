@@ -412,11 +412,28 @@ remembered and pre-filled next time:
 
         As on a real instrument, a pulse that a leaf only partly blocks
         records just its detected returns, with no miss point for the part
-        of the beam that escaped. The detection floor is 0.001 of the pulse
-        energy, near what terrestrial RIEGL scans detect. Leaf area density
-        computed from a multi-return synthetic scan therefore carries the
-        same beam-footprint bias as one from real data: it reads high when
-        the footprint is not small next to the leaves.
+        of the beam that escaped. A return is kept when it carries at least
+        0.001 of the pulse energy, near what terrestrial RIEGL scans detect.
+        Each sub-ray carries 1/**rays per pulse** of the energy, though, so at
+        the default 100 sub-rays the faintest return is 1% of the pulse.
+
+        Leaf area density computed from a multi-return synthetic scan reads
+        high wherever nothing behind the canopy returns the escaped energy,
+        as it would on real data
+        ([why](../concepts/leaf-area-density.md#multi-return-scans-read-high-where-nothing-lies-behind-the-canopy)).
+        A scene of plants alone, with no ground or neighbors, has nothing
+        behind the canopy at all, so it shows the largest bias a real site
+        could. Include the ground and the surrounding canopy to see what a
+        real site would show.
+
+        Two settings make more returns than a terrestrial instrument does:
+
+        - The default **pulse distance threshold** of 0.02 m resolves echoes
+          2 cm apart; real scans rarely separate echoes closer than about
+          0.2 m.
+        - Under a **max returns** cap the nearest returns are kept, so a wide
+          beam can fill its cap with leaf echoes and lose the echo from the
+          ground behind them.
 
     One setting applies to every scan position in the run, so a scene mixing
     instruments is simulated with the same optics.
@@ -425,7 +442,10 @@ remembered and pre-filled next time:
   pulse's beam cone), **pulse distance threshold** (m, how close sub-ray
   hits must be to merge into one return), and the cone's geometry: **beam
   exit diameter** (m — note the unit; default `0.01`, i.e. 1 cm) and **beam
-  divergence** (mrad). Set **rays per pulse** to 1 for an idealized exact
+  divergence** (mrad), the half-angle of the cone to the beam's 1/e² edge.
+  Datasheets usually quote the full angle (RIEGL at 1/e², Leica as FWHM), so
+  enter half of a RIEGL figure, or 0.85 × a FWHM figure. A scanner model's
+  datasheet optics are not used here (see above). Set **rays per pulse** to 1 for an idealized exact
   scan — the cone collapses to one exact ray and the two beam-geometry
   fields stop mattering.
 - **Retained per-hit fields** — which auto-generated per-hit scalars are

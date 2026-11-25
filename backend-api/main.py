@@ -17704,10 +17704,13 @@ def _apply_return_mode(lidar, scan_id: int, s: "LidarScanScanner",
     multi-return.
 
     Every scan also records what a real instrument records: no miss point for the
-    escaped part of a partly intercepted pulse (Helios writes one by default). With
-    that point, multi-return LAD on a synthetic scan reads close to truth while the
-    same inversion on real data reads high (+15-57% in
-    research/multireturn_weighting.py), so a synthetic check would hide the bias.
+    escaped part of a partly intercepted pulse (Helios writes one by default). That
+    point acts like a surface behind every pulse, so with it multi-return LAD reads
+    close to truth. Without it, equal weighting reads high wherever nothing behind
+    the canopy returns the escaped energy (+15-57% in
+    research/multireturn_weighting.py, a scene with nothing behind it; much less
+    with a ground and neighbors behind, research/lad_benchmark/README.md). Keeping
+    it would hide a bias that real data show.
 
     For an idealized exact scan the caller sends rays_per_pulse=1, which the engine
     reduces to one exact return per pulse regardless of the stored mode — so there
