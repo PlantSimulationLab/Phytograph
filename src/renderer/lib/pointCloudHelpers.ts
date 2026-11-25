@@ -1401,6 +1401,8 @@ export function buildLADRequest(
     // Direct G(theta) / leaf-angle-distribution override (the third triangulation
     // source). When set, selects the supplied-G(theta) path and wins over gtheta.
     gthetaSpec?: GThetaOverrideSpec;
+    // How a triangulated G(θ) is estimated from the mesh; omit for the backend default.
+    gthetaEstimator?: 'liad' | 'own_beam';
     // Terrain following: when `dem` is supplied, each voxel column rides the DEM
     // surface. `safetyFraction` is the clearance (fraction of a cell's height)
     // between the surface and the lowest cell.
@@ -1528,6 +1530,7 @@ export function buildLADRequest(
     ...(params.gtheta !== undefined ? { gtheta: params.gtheta } : {}),
     // Direct G(theta) override (constant or vertical profile, value/de Wit/Beta).
     ...(params.gthetaSpec !== undefined ? { gtheta_spec: params.gthetaSpec } : {}),
+    ...(params.gthetaEstimator !== undefined ? { gtheta_estimator: params.gthetaEstimator } : {}),
     // Terrain following: only sent when a DEM is supplied. The backend requires a
     // DEM whenever terrain_follow is true, so the two travel together.
     ...(params.dem !== undefined

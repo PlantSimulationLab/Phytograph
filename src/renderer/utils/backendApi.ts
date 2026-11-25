@@ -1919,6 +1919,8 @@ export interface LADRequest {
   // Direct G(theta) override (the third triangulation source). When set, it
   // selects the supplied-G(theta) inversion path and wins over `gtheta`.
   gtheta_spec?: GThetaOverrideSpec;
+  // How a triangulated G(θ) is estimated from the mesh (backend default "liad").
+  gtheta_estimator?: 'liad' | 'own_beam' | 'fit';
   // Terrain following: when true (with a DEM), each voxel column rides the DEM
   // surface. `safety_fraction` is the clearance between the surface and the lowest
   // cell, as a fraction of one cell's height. `dem` is required when enabled.
@@ -1947,6 +1949,12 @@ export interface LADVoxelResult {
   lad: number;         // m²/m³
   gtheta: number;      // G(theta)
   hit_count: number;
+  // LIAD estimator: triangles behind this voxel's own leaf-angle histogram (0 = its
+  // G(θ) comes from its layer's distribution alone).
+  gtheta_mesh_triangles?: number | null;
+  // With a leaf/wood split: the leaf G(θ) the leaf LAD was divided by (`gtheta` is the
+  // wood-blended coefficient the inversion used).
+  leaf_gtheta?: number | null;
   // Pimont et al. (2018) per-voxel sampling uncertainty. null/absent when
   // undefined for the cell (unsolved voxel, or outside the validity range).
   beam_count?: number | null;
@@ -2021,6 +2029,16 @@ export interface LADResponse {
   // Resolved G(theta) per z-level when a vertical-profile override was used
   // (index 0 = lowest band). null/absent otherwise.
   gtheta_profile?: number[] | null;
+  // Which G(θ) the run used ('liad' | 'own_beam' | 'fit' | 'supplied') and, for a
+  // mesh-derived estimate, its per-layer leaf-angle summary.
+  gtheta_estimator?: string;
+  gtheta_estimate?: {
+    method: string;
+    voxels_with_returns: number;
+    layers: { layer: number; kept_triangles: number; source: string; at_bound: boolean;
+              mean_inclination_deg?: number | null }[];
+    [key: string]: unknown;
+  } | null;
   // Terrain following: when true the voxel columns ride the DEM, so the grid is
   // NOT a regular lattice and cannot be written as a raster. dropped_columns
   // counts (x,y) columns whose footprint fell outside the DEM and were excluded.

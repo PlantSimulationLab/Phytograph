@@ -140,6 +140,19 @@ surface.
             and choose **Reuse: \<that mesh\>** to recompute on the corrected
             surface. If a reused mesh's source scans are no longer all present,
             the tool blocks the run rather than silently changing the result.
+    - **G(θ) from the mesh.** *(Derive-from-triangulation only.)* How *G(θ)* is
+      read off the triangles:
+        - **Leaf-angle distribution** *(default)*: each voxel's distribution of leaf
+          inclinations, with triangles that bridge gaps between leaves dropped, turned
+          into *G(θ)* for the beams that reach the voxel.
+        - **Per-beam average** *(the previous default)*: each triangle's orientation
+          against its own scan's beam. It reads high, because a leaf seen nearly
+          edge-on is too sparsely sampled to be triangulated.
+
+      Both read high for flat-leaved canopies scanned only from the side; scan from
+      below or above as well, or prescribe the distribution. See
+      [Leaf-angle distributions and G(θ)](../concepts/leaf-area-density.md#leaf-angle-distributions-and-g)
+      and the [benchmark](../reference/lad-benchmark.md#triangulated-g-from-the-leaf-angle-distribution).
     - Pick the **voxel grid** to use (required — no auto-grid). *(New
       triangulation only.)*
     - **Max Edge Length (Lmax)** and **Max Aspect Ratio** control the

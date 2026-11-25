@@ -259,6 +259,25 @@ def test_lad_recovers_the_leaf_cube(backend):
             assert res.lad[ix, iy, iz] == pytest.approx(cell["lad"])
 
 
+def test_lad_estimates_g_from_the_leaf_angle_distribution_by_default(backend):
+    """The leaf cube's leaves are spherical, so G(θ) is 0.5: the default (LIAD) estimate
+    recovers it, the older per-beam average reads low here, and both are reported."""
+    path = E2E_FIXTURES / "lad-leafcube" / "leafcube.xyz"
+    with backend.open(path, ascii_format="x y z is_miss", origin=[-5, 0, 0.5]) as c:
+        scan = pg.Scan(c, origin=[-5, 0, 0.5], n_theta=2600, n_phi=5200)
+        grid = pg.Grid(center=[0, 0, 0.5], size=[1, 1, 1], n=[2, 2, 2])
+        kw = dict(lmax=0.04, max_aspect_ratio=10, min_voxel_hits=1)
+        liad = backend.lad([scan], grid, **kw)
+        own = backend.lad([scan], grid, gtheta_estimator="own_beam", **kw)
+        assert liad.raw["gtheta_estimator"] == "liad" and own.raw["gtheta_estimator"] == "own_beam"
+        g_liad = [cell["gtheta"] for cell in liad.cells if cell["hit_count"] > 0]
+        g_own = [cell["gtheta"] for cell in own.cells if cell["hit_count"] > 0]
+        assert np.mean(g_liad) == pytest.approx(0.5, abs=0.05)
+        assert abs(np.mean(g_liad) - 0.5) < abs(np.mean(g_own) - 0.5)
+        assert all(cell["gtheta_mesh_triangles"] >= 0 for cell in liad.cells if cell["hit_count"] > 0)
+        assert liad.total_leaf_area == pytest.approx(2.0, rel=0.15)
+
+
 def test_lad_gives_the_same_answer_under_a_world_shift(backend):
     """The inversion runs on the session's STORED positions, so the client must
     move the world origin, grid and DEM into that frame and the cell centers

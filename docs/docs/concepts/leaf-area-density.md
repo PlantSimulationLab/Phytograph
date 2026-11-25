@@ -73,8 +73,33 @@ Lemeur). Three common cases:
   rises toward the horizon.
 
 Phytograph normally **estimates `G(θ)` per voxel from a triangulation** of the hit
-points (the surface normals give the leaf orientations). But you can also
-**prescribe it directly** — see
+points. Each triangle's normal gives the inclination of a piece of leaf. From those
+inclinations Phytograph builds each voxel's leaf-angle distribution:
+
+- Triangles that bridge the gap between two leaves are dropped.
+- Each triangle is weighted by its area and by the sine of its beam's zenith (Bailey &
+  Mahaffee 2017).
+- A voxel with few triangles leans on its horizontal layer's distribution.
+
+It then computes `G(θ)` with the formula above for the beams that actually reach the
+voxel. Leaf inclination is what the triangulation recovers well across canopies (Murithi
+et al. 2025).
+
+The older **per-beam average** is still selectable. It takes each triangle's orientation
+against its own scan's beam, and it reads high: a leaf seen nearly edge-on is sampled too
+sparsely to be triangulated, so the mesh keeps mostly the leaves each scan saw face on. On
+the [LAD benchmark](../reference/lad-benchmark.md#triangulated-g-from-the-leaf-angle-distribution)
+the median per-voxel G(θ) error was 11% with the leaf-angle distribution against 33% with
+the per-beam average.
+
+!!! tip "Flat-leaved canopies: scan from below or above too"
+    From beams that travel close to horizontal, near-horizontal leaves are edge-on and
+    are never triangulated. A planophile canopy scanned only from the side therefore
+    loses the flat end of its leaf-angle distribution, and `G(θ)` still reads 35–65%
+    high. Scanning from beneath the canopy or from above recovers those leaves. When you
+    know the distribution, prescribe it.
+
+You can also **prescribe `G(θ)` directly**; see
 [Override G(θ) directly](../workflows/estimate-leaf-area-density.md#override-g-directly).
 Three ways to specify it:
 
@@ -510,6 +535,9 @@ data is the very bias the screening exists to remove.
   of leaf area and leaf orientation using terrestrial LiDAR scanning data.
   *Measurement Science and Technology* **28**, 064006. The voxel inversion and
   per-voxel G(θ) from triangulation.
+- Murithi, C. M., Pisek, J., Schraik, D., Bailey, B. N., et al. (2025).
+  Intercomparison of methods for estimating leaf inclination angle distribution with
+  terrestrial lidar for broadleaf tree species. *New Phytologist* **248**, 415–430.
 - Bailey, B. N. & Mahaffee, W. F. (2017). Rapid measurement of the
   three-dimensional distribution of leaf orientation and the leaf angle
   probability density function using terrestrial LiDAR scanning. *Remote

@@ -241,3 +241,16 @@ describe('buildLADRequest occlusion screening', () => {
       .fill_occluded).toBe(true);
   });
 });
+
+describe('buildLADRequest G(θ) estimator', () => {
+  it('omits gtheta_estimator unless chosen, so the backend default applies', () => {
+    expect('gtheta_estimator' in buildLADRequest([makeScan()], GRID, PARAMS)).toBe(false);
+  });
+
+  it('sends the chosen estimator', () => {
+    expect(buildLADRequest([makeScan()], GRID, { ...PARAMS, gthetaEstimator: 'own_beam' })
+      .gtheta_estimator).toBe('own_beam');
+    expect(buildLADRequest([makeScan()], GRID, { ...PARAMS, gthetaEstimator: 'liad' })
+      .gtheta_estimator).toBe('liad');
+  });
+});

@@ -70,6 +70,12 @@ test('Computes per-voxel leaf area density for the leaf-cube fixture', async () 
     // to the Meshes panel) and reuses it for the inversion. Lmax defaults to Auto
     // (Otsu); force the C++ self-test value 0.04 so the hollow leaf cube isn't
     // bridged by long triangles that inflate G(theta) and bias the LAD.
+    // G(θ) is read off the mesh's leaf-angle distribution by default (the older
+    // per-beam average is the alternative).
+    const estimator = page.getByTestId('lad-gtheta-estimator');
+    await expect(estimator).toHaveValue('liad');
+    await expect(estimator.locator('option')).toHaveCount(2);
+
     await page.getByTestId('lad-input-lmax').fill('0.04');
     await page.getByTestId('lad-input-aspect').fill('10');
     await page.getByTestId('lad-input-min-hits').fill('1');
@@ -144,6 +150,13 @@ test('Computes per-voxel leaf area density for the leaf-cube fixture', async () 
     expect(sawTooltip, 'LAD voxel grid did not render on first completion (no toggle)').toBe(true);
     // The readout reflects the real voxel value (~2.0 m²/m³), not just presence.
     await expect(ladTooltip).toContainText(/LAD \d/);
+    // The leaf cube's leaves are spherical, so the true G(θ) is 0.5. The leaf-angle
+    // estimate recovers it (the per-beam average read ~0.44 here).
+    const gMatch = (await ladTooltip.textContent())!.match(/G\(θ\)\s*([\d.]+)/);
+    expect(gMatch, 'tooltip shows G(θ)').not.toBeNull();
+    const g = parseFloat(gMatch![1]);
+    expect(g).toBeGreaterThan(0.45);
+    expect(g).toBeLessThan(0.55);
     await page.mouse.move(cbox.x + 2, cbox.y + 2); // move off so the tooltip clears
     await expect(ladTooltip).toHaveCount(0);
 

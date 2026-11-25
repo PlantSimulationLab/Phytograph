@@ -372,9 +372,13 @@ def test_endpoint_fit_estimator_reports_fitted_share():
             assert 0.0 <= c["gtheta_fitted_share"] <= 1.0
 
 
-def test_endpoint_off_by_default_changes_nothing():
+def test_endpoint_defaults_to_liad():
+    assert main.LADComputeRequest.model_fields["gtheta_estimator"].default == "liad"
+
+
+def test_endpoint_own_beam_is_helios_unchanged():
     pytest.importorskip("pyhelios")
-    r = main._do_lad_computation(_request())
+    r = main._do_lad_computation(_request(gtheta_estimator="own_beam"))
     assert r["success"] is True and r["gtheta_estimate"] is None
     assert r["gtheta_estimator"] == "own_beam"
     assert all("gtheta_fitted_share" not in c and "gtheta_mesh_triangles" not in c
@@ -383,7 +387,7 @@ def test_endpoint_off_by_default_changes_nothing():
 
 def test_endpoint_correction_differs_from_helios_g(corrected):
     pytest.importorskip("pyhelios")
-    plain = main._do_lad_computation(_request())
+    plain = main._do_lad_computation(_request(gtheta_estimator="own_beam"))
     by_idx = {c["index"]: c for c in plain["cells"]}
     diffs = [abs(c["gtheta"] - by_idx[c["index"]]["gtheta"]) for c in corrected["cells"]
              if c["hit_count"] > 0 and by_idx[c["index"]]["gtheta"] > 0]
@@ -410,7 +414,7 @@ def test_reused_mesh_is_corrected_too(corrected, monkeypatch):
         captured["scan"] = np.asarray(scan, np.int32)
     monkeypatch.setattr(LiDARCloud, "triangulateHitPoints", spy)
     monkeypatch.setenv("PHYTOGRAPH_LAD_TRI_STREAM", "0")
-    main._do_lad_computation(_request())
+    main._do_lad_computation(_request(gtheta_estimator="own_beam"))
     monkeypatch.undo()
     verts = captured["flat"]
     idx = np.arange(len(verts), dtype=np.uint32).reshape(-1, 3)

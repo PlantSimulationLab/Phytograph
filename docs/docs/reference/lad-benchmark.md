@@ -23,9 +23,12 @@ judged against.
       (2024) result for a voxel with nothing behind it; a ground or neighboring
       canopy behind the leaves shrinks it.
     - The leaf angle distribution matters more than the choice of tool: assuming
-      spherical leaves on a planophile canopy reads ~43% low. With Phytograph's
-      triangulated G(θ), the app default, LAD comes out 19–42% lower than with the
-      true leaf angles on six of seven scenes. This is a known limitation, below.
+      spherical leaves on a planophile canopy reads ~43% low.
+    - Phytograph's triangulated G(θ) used to be a per-beam average that reads high,
+      so LAD came out 19–42% lower than with the true leaf angles on six of seven
+      scenes. It is now computed from the mesh's leaf angle distribution: median
+      per-voxel G error 11% against 33% on the held-out test scenes. Flat-leaved
+      canopies scanned from the side still read high.
     - AMAPVox 2.4.2's R step evaluates G(θ) at the wrong angle for non-spherical leaf
       angle distributions, a units defect found here. Corrected, it agrees with the
       others.
@@ -215,26 +218,65 @@ and fewer than one in ten consecutive returns of a pulse were closer than 0.16 m
 The inversion divides by G(θ), the leaf projection coefficient, so an error in G is an
 error in LAD of the opposite sign. Baseline scan, 0.5 m:
 
-| Scene | True leaf angles | Spherical assumed | Phytograph triangulated G |
-|---|---|---|---|
-| Spherical box | −1.6% | −1.6% | −20.8% |
-| Planophile box | −1.3% | −42.5% | −42.4% |
-| Almond | −20.9% | −43.8% | −45.2% |
-| Olive | −14.9% | −22.2% | −7.7% |
-| Walnut | −26.8% | −25.0% | −42.4% |
-| Row | −41.6% | −43.7% | −54.0% |
+| Scene | True leaf angles | Spherical assumed | Triangulated G, leaf angle distribution (default) | Triangulated G, per-beam average (former default) |
+|---|---|---|---|---|
+| Spherical box | −1.6% | −1.6% | −7.3% | −20.8% |
+| Planophile box | −1.3% | −42.5% | −29.6% | −42.4% |
+| Almond | −20.9% | −43.8% | −36.1% | −45.2% |
+| Olive | −14.9% | −22.2% | −26.5% | −7.7% |
+| Walnut | −26.8% | −25.0% | −29.8% | −42.4% |
+| Row | −41.6% | −43.7% | −46.0% | −54.0% |
 
 AMAPVox and VoxLAD_RT do not estimate G; they need a distribution from you, and with
 the spherical one they read exactly as Phytograph does in the middle column.
 
-**Known limitation: triangulated G reads high.** Phytograph estimates G per voxel from a
-triangulation of the scan, and the triangulation keeps a leaf only if its points are
-close enough together (Lmax). A leaf seen obliquely is sampled sparsely and drops out,
-so the mesh over-represents leaves seen face on and G comes out high: +24% on the
-spherical box, +73% on the planophile box, +27–47% on the trees. A finer scan does not
-cure it, because the automatic Lmax shrinks with the point spacing (at 0.05°, G was still
-20–58% high). Until this is addressed, prescribe G from a known or measured leaf angle
-distribution when you have one ([Override G(θ)](../workflows/estimate-leaf-area-density.md#override-g-directly)).
+### Triangulated G from the leaf angle distribution
+
+**Why the per-beam average read high.** Phytograph estimates G per voxel from a
+triangulation of the scan. The former method averaged each triangle's orientation against
+its own scan's beam. A leaf seen nearly edge-on is sampled too sparsely to be
+triangulated, so the mesh over-represents leaves seen face on, and that average read
+high:
+- +24% on the spherical box;
+- +73% on the planophile box;
+- +27–47% on the trees.
+
+A finer scan did not cure it, because the automatic Lmax shrinks with the point spacing.
+
+**What the default does now.** The triangulation still recovers each leaf's
+*inclination* well, which is what Murithi et al. ([2025](https://doi.org/10.1111/nph.70379)) found across synthetic and real
+trees. G is therefore computed from each voxel's leaf inclination distribution:
+- triangles that bridge gaps between leaves are dropped;
+- the projection kernel is evaluated for the beams that reach the voxel.
+
+The method was chosen on the development scenes and run once on the held-out test scenes
+(50 scene and scan combinations, 0.5 m voxels):
+
+| Median per-voxel G error | Leaf angle distribution | Per-beam average | True leaf angles |
+|---|---|---|---|
+| typical voxel (weighted median, median over cases) | 11.4% | 33.1% | 0.5% |
+| 95th percentile (median over cases) | 22.8% | 47.2% | 9.2% |
+
+**Where it is worse than the per-beam average** (6 of the 50 combinations):
+- the olive, whose leaves are much fuller on one face than the other;
+- 1 cm range noise on flat-leaved canopies;
+- the almond at half resolution.
+
+**Flat-leaved canopies seen from the side still read high**: the planophile box +37% to
++64%, against +57% to +87% with the per-beam average. From near-horizontal beams,
+near-horizontal leaves are edge-on and never triangulated. Scanning from beneath or
+above recovers them: on a development scene scanned from under the canopy, G was within
+3%. Prescribe the distribution when you know it
+([Override G(θ)](../workflows/estimate-leaf-area-density.md#override-g-directly)).
+
+**Total LAD.** The more accurate G moves single-return LAD toward the true-angle result
+(median error 29% against 35%). On multi-return scans the per-beam average's high G had
+partly cancelled the multi-return overestimate described above, so with the accurate G
+that overestimate shows (median 35% against 24%).
+
+The test numbers are from the method as frozen before the run. It has since been changed
+to weight each voxel's scanners by the triangles they meshed there; on the development
+scenes that moved no case by more than 1.8 points.
 
 **Prescribed G is one value per grid.** When you prescribe a distribution, Phytograph
 applies one G, averaged over all the beams, to every voxel. AMAPVox and VoxLAD_RT use each

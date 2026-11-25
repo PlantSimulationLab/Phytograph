@@ -2451,13 +2451,25 @@ class TestLADGthetaOverride:
         assert cla[3] == pytest.approx(0.5)   # (name, min_hits, element_width, Gtheta)
 
     def test_static_without_override_still_triangulates(self, tmp_path, stub_pyhelios):
-        result = main._do_lad_computation(self._static_request(tmp_path))
+        req = self._static_request(tmp_path)
+        req.gtheta_estimator = "own_beam"
+        result = main._do_lad_computation(req)
         assert result["success"] is True
         cloud = stub_pyhelios.instances[-1]
         names = [c[0] for c in cloud.calls]
         assert "triangulate" in names
         cla = [c for c in cloud.calls if c[0] == "calculateLeafArea"][-1]
-        assert cla[3] is None   # no supplied G(theta) on the triangulated path
+        assert cla[3] is None   # Helios's own triangulated G(theta): nothing supplied
+
+    def test_static_default_triangulates_and_supplies_the_liad_g(self, tmp_path, stub_pyhelios):
+        result = main._do_lad_computation(self._static_request(tmp_path))
+        assert result["success"] is True and result["gtheta_estimator"] == "liad"
+        cloud = stub_pyhelios.instances[-1]
+        assert "triangulate" in [c[0] for c in cloud.calls]
+        cla = [c for c in cloud.calls if c[0] == "calculateLeafArea"][-1]
+        assert isinstance(cla[3], list) and all(0 < g <= 1 for g in cla[3])
+        assert result["warnings"] == [] or not any("gtheta_estimator" in w
+                                                   for w in result["warnings"])
 
     def test_override_defaults_gtheta_to_half_with_warning(self, tmp_path, stub_pyhelios):
         # Override on but no gtheta supplied -> default 0.5 + a warning.

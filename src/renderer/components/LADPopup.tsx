@@ -167,6 +167,9 @@ export function LADPopup({
   // G(θ) source (declared early so reuseTri can fold to null in supplied mode).
   // 'triangulation' = derive G(θ) from a mesh; 'supplied' = prescribe it directly.
   const [gthetaSource, setGthetaSource] = useState<'triangulation' | 'supplied'>('triangulation');
+  // How the triangulated G(θ) is read off the mesh (backend `gtheta_estimator`):
+  // the mesh's leaf-inclination distribution (default), or Helios's per-beam average.
+  const [gthetaEstimator, setGthetaEstimator] = useState<'liad' | 'own_beam'>('liad');
   // A reused triangulation is meaningful only on the triangulation path; in
   // supplied-G(θ) mode no mesh is used, so fold it to null for all UI gating.
   const reuseTri = useMemo(
@@ -509,6 +512,7 @@ export function LADPopup({
       occlusionThresholdM,
       fillOccluded,
       gthetaSpec,
+      gthetaEstimator: useSuppliedGtheta ? undefined : gthetaEstimator,
       woodSplit: wood.split,
     });
 
@@ -679,6 +683,23 @@ export function LADPopup({
                 you set it.
               </p>
             )}
+            <label className="text-[10px] text-neutral-400 mt-2 mb-1 flex items-center gap-1">
+              G(θ) from the mesh
+              <InfoHint
+                data-testid="lad-gtheta-estimator-help"
+                label="G(θ) from the mesh"
+                text="'Leaf-angle distribution' takes the inclination of every leaf triangle (dropping triangles that bridge gaps between leaves), builds each voxel's leaf-angle distribution, and computes G(θ) from it for the beams that reach the voxel. 'Per-beam average' is the older method: each triangle's orientation against its own scan's beam. It reads high, because a leaf seen nearly edge-on is too sparsely sampled to be triangulated, so the mesh keeps mostly leaves seen face-on (about +20–30% on a canopy with random leaf angles). Both read high for flat-leaved canopies scanned only from the side; scanning from below or above as well helps."
+              />
+            </label>
+            <select
+              data-testid="lad-gtheta-estimator"
+              value={gthetaEstimator}
+              onChange={(e) => setGthetaEstimator(e.target.value as 'liad' | 'own_beam')}
+              className="w-full px-2 py-1.5 bg-neutral-700 border border-neutral-600 rounded text-xs text-white focus:outline-none focus:ring-1 focus:ring-green-500/50"
+            >
+              <option value="liad">Leaf-angle distribution (recommended)</option>
+              <option value="own_beam">Per-beam average (previous default)</option>
+            </select>
           </div>
           )}
 

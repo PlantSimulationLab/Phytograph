@@ -712,6 +712,7 @@ class Backend:
             max_aspect_ratio: float = 4.0, min_voxel_hits: Optional[int] = None,
             element_width: float = 0.05, gtheta: Optional[float] = None,
             gtheta_override: bool = False, gtheta_spec: Optional[Mapping[str, Any]] = None,
+            gtheta_estimator: Optional[str] = None,
             occlusion_threshold_m: Optional[float] = None, fill_occluded: bool = False,
             wood_split: Optional[Mapping[str, Any]] = None, terrain_follow: bool = False,
             safety_fraction: float = 0.1, dem: Optional[DEM] = None,
@@ -759,6 +760,15 @@ class Backend:
             "dewit", "dewit": "spherical"}}``, or ``"spatial": "profile"`` with
             ``"profile": [spec per z-level]``. ``kind`` is ``constant``
             (``value``), ``dewit`` or ``beta`` (``beta_mu``, ``beta_nu``).
+        gtheta_estimator : {"liad", "own_beam"}, optional
+            How a triangulated G(theta) is read off the mesh. ``None`` = the
+            backend default, ``"liad"``: each voxel's leaf inclination
+            distribution (gap-bridging triangles dropped) turned into G for the
+            beams that reach it. ``"own_beam"`` is the older per-beam average,
+            which reads high (the mesh keeps mostly leaves seen face on). Both
+            read high for flat-leaved canopies scanned only from the side. Cells
+            then carry ``gtheta_mesh_triangles`` and ``raw["gtheta_estimate"]``
+            the per-layer summary. Ignored when G(theta) is supplied.
         occlusion_threshold_m : float, optional
             Total probed path length (m) below which a voxel is flagged
             ``under_sampled``; ``None`` = 100 x the mean voxel side.
@@ -814,6 +824,7 @@ class Backend:
             lmax=lmax, max_aspect_ratio=max_aspect_ratio, min_voxel_hits=min_voxel_hits,
             element_width=element_width, gtheta=gtheta, gtheta_override=gtheta_override,
             gtheta_spec=None if gtheta_spec is None else dict(gtheta_spec),
+            gtheta_estimator=gtheta_estimator,
             occlusion_threshold_m=occlusion_threshold_m, fill_occluded=fill_occluded,
             wood_split=None if wood_split is None else dict(wood_split),
             terrain_follow=terrain_follow, safety_fraction=safety_fraction).items()

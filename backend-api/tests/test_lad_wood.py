@@ -251,14 +251,14 @@ def _wood_labeled_fixture(tmp_path, wood_prob=0.5, seed=0):
     return str(out)
 
 
-def _run(path, fmt, *, override=False, **grid_over):
+def _run(path, fmt, *, override=False, estimator="own_beam", **grid_over):
     scan = main.HeliosScanEntry(
         file_path=path, ascii_format=fmt, origin=_FIXTURE_ORIGIN,
         n_theta=2600, n_phi=5200, theta_min=0, theta_max=180,
         phi_min=0, phi_max=360, return_type="single")
     grid = main.HeliosGrid(center=[0, 0, 0.5], size=[1, 1, 1],
                            **({"nx": 1, "ny": 1, "nz": 1} | grid_over))
-    kw = dict(gtheta=0.5, gtheta_override=True) if override else {}
+    kw = dict(gtheta=0.5, gtheta_override=True) if override else {"gtheta_estimator": estimator}
     return main._do_lad_computation(main.LADComputeRequest(
         scans=[scan], grid=grid, lmax=0.04, max_aspect_ratio=10,
         min_voxel_hits=1, **kw))
@@ -376,6 +376,17 @@ class TestWoodSplitRealPath:
         c = r["cells"][0]
         f, g_w = c["wood_fraction"], r["wood_gtheta"]
         assert c["gtheta"] == pytest.approx(f * g_w + (1 - f) * 0.5, rel=1e-6)
+
+    def test_liad_path_also_conserves_interception(self, tmp_path):
+        """The LIAD G is leaf-only and blended with wood like a supplied G, so the split
+        divides the leaf share by `leaf_gtheta`, not the blended `gtheta`."""
+        pytest.importorskip("pyhelios")
+        base = _run(_FIXTURE_XYZ, "x y z is_miss", estimator="liad")
+        wood = _run(_wood_labeled_fixture(tmp_path), "x y z is_miss wood_class", estimator="liad")
+        b, c = base["cells"][0], wood["cells"][0]
+        assert c["gtheta"] != pytest.approx(c["leaf_gtheta"])      # the blend happened
+        assert (c["lad"] * c["leaf_gtheta"] + c["wad"] * wood["wood_gtheta"]
+                == pytest.approx(b["lad"] * b["gtheta"], rel=1e-5))
 
     def test_supplied_gtheta_path_also_conserves_interception(self, tmp_path):
         pytest.importorskip("pyhelios")

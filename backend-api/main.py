@@ -10146,17 +10146,18 @@ class LADComputeRequest(BaseModel):
     gtheta_spec: Optional[GThetaOverrideSpec] = None
     # How a TRIANGULATED G(theta) is estimated from the mesh (static scans, new or
     # reused triangulation; ignored on the supplied-G(theta) path):
-    #   "own_beam"  Helios's computeGtheta: each triangle's |n.d| against its own scan's
-    #               beam. Reads high, because the mesh keeps mostly the leaves each scan
-    #               saw face on (+18-26% on spherical dev canopies).
-    #   "liad"      the mesh's leaf INCLINATION distribution (Bailey & Mahaffee 2017
+    #   "liad"      (default) the mesh's leaf INCLINATION distribution (Bailey & Mahaffee 2017
     #               weighting), per voxel shrunk toward its horizontal layer, turned into
     #               G with the standard projection kernel at each scanner's beam
     #               (lad_tri_gtheta.py). The inclination distribution is what Murithi et
-    #               al. (2025) validated the mesh for.
+    #               al. (2025) validated the mesh for. Median per-voxel G error 11.4% on
+    #               the benchmark's test split, against 33.1% for "own_beam".
+    #   "own_beam"  Helios's computeGtheta, the default before 2026-11: each triangle's
+    #               |n.d| against its own scan's beam. Reads high, because the mesh keeps
+    #               mostly the leaves each scan saw face on.
     #   "fit"       EXPERIMENTAL: pooled mesh plus a truncated beta fit per layer. Fails
     #               on narrow leaves (lad_tri_gtheta.py, KNOWN LIMITS).
-    gtheta_estimator: Literal["own_beam", "liad", "fit"] = "own_beam"
+    gtheta_estimator: Literal["own_beam", "liad", "fit"] = "liad"
     # ---- Occlusion screening (Soma, Pimont & Dupuy 2021) --------------------
     # A voxel's TOTAL probed path length (sum over beams of the chord each one cut
     # through the voxel = beam_count * mean_path_length) is the established measure of
@@ -14294,7 +14295,8 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
         want_tri_correction = request.gtheta_estimator != "own_beam" and not use_supplied_gtheta
         tri_corr = None
         tri_gtheta_result = None
-        if request.gtheta_estimator != "own_beam" and use_supplied_gtheta:
+        if ("gtheta_estimator" in request.model_fields_set
+                and request.gtheta_estimator != "own_beam" and use_supplied_gtheta):
             warnings.append(
                 f"gtheta_estimator={request.gtheta_estimator!r} applies to a triangulated "
                 "G(theta) only; it was ignored because this run inverts with a supplied "
@@ -14620,8 +14622,12 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
                 and (use_supplied_gtheta or tri_gtheta_result is not None)):
             g_wood = wood_split["g_wood"]
             f_wood = wood_split["wood_fraction"]
-            base_gleaf = (list(gtheta_arg) if isinstance(gtheta_arg, (list, tuple))
-                          else [float(gtheta_arg)] * n_cells)
+            # Rounded to float32, the precision Helios inverts with, so the split's
+            # interception / G_leaf divides by the very G that produced it (an all-leaf
+            # voxel then reproduces the unclassified LAD exactly, not to 1e-8).
+            base_gleaf = [float(np.float32(g)) for g in
+                          (list(gtheta_arg) if isinstance(gtheta_arg, (list, tuple))
+                           else [float(gtheta_arg)] * n_cells)]
             if len(base_gleaf) == n_cells:
                 gtheta_blended_per_cell = [
                     float(min(1.0, max(1e-4,
@@ -14848,6 +14854,10 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
                 cell["wood_hit_count"] = int(wood_split["wood_counts"][i])
                 cell["leaf_hit_count"] = int(wood_split["leaf_counts"][i])
                 cell["wood_gtheta"] = g_w
+                # The leaf coefficient the leaf LAD was divided by (`gtheta` is the
+                # wood-blended one the inversion used), so lad * leaf_gtheta +
+                # wad * wood_gtheta reproduces the measured interception.
+                cell["leaf_gtheta"] = g_leaf
 
             # --- Occlusion screening ------------------------------------------
             # Total probed path length = sum over beams of the chord each cut through
