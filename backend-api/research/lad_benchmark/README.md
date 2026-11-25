@@ -738,7 +738,19 @@ version it measured):**
    but not in a 13- or 26-scan project. A voxel's scanners are now weighted by the triangles
    each meshed there (equal where it has none). Pinned by
    `test_liad_g_follows_the_scanners_that_see_the_voxel`; dev rerun in
-   `results/dev_tri_correction_liad_weights.csv`.
+   `results/dev_tri_correction_liad_weights.csv`. As expected with four scanners all seeing
+   the grid, the change is at most 1.8 points in any of the 59 dev cases (median 0.0), and
+   the median absolute error stays 14.2%.
+
+**Total LAD on the test split, by return type.**
+
+| | cases | Helios own beam | LIAD | true angles | LIAD further from truth |
+|---|---|---|---|---|---|
+| single-return | 36 | 34.8% | 29.2% | 15.4% | 8 (olive, 1 cm noise, almond coarse) |
+| multi-return | 14 | 23.6% | 34.9% | 53.7% | 10 |
+
+On multi-return scans Helios's high G partly cancels the separate multi-return
+overestimate; with LIAD the G is close and that defect shows.
 
 Status: the backend code is in, opt-in and off by default. The UI checkbox and client
 parameter are held (`example-datasets/lad_benchmark/drafts/gtheta_correction_ui_client.patch`),

@@ -1,7 +1,28 @@
-"""Corrected triangulated G(theta): pooled mesh orientations plus a per-layer fit.
+"""Triangulated G(theta) estimated from the mesh's leaf orientations (``gtheta_estimator``).
 
-EXPERIMENTAL: opt-in (``gtheta_correction``) and not exposed in the app. It fails when leaves
-are narrow relative to the point spacing (see KNOWN LIMITS).
+Two estimators share the streaming machinery here:
+
+* ``"liad"``: the mesh's leaf INCLINATION distribution, turned into G with the standard
+  projection kernel. It uses the mesh for the quantity Murithi et al. (2025, New Phytol.
+  248:415) validated it for. Dev and test results are in research/lad_benchmark/README.md
+  ("LIAD-based G").
+* ``"fit"``: EXPERIMENTAL. The pooled mesh plus a truncated beta fit per layer. More accurate
+  where leaves are wide relative to the point spacing, but it fails silently on narrow leaves
+  (KNOWN LIMITS below).
+
+LIAD-BASED G. Per voxel, the area x sin(own beam zenith) weighted (Bailey & Mahaffee 2017)
+inclination histogram of its triangles, in 5 deg bins, with bridges dropped (the rule
+below). It is shrunk toward its horizontal layer's histogram as
+g_v = (n_v h_v + K g_layer) / (n_v + K), so a voxel with few triangles leans on its layer.
+G(v) = sum over scanners w_s sum_b g_v[b] A(theta_beam(s, v), theta_L[b]), with the
+Warren-Wilson kernel A, beams to the voxel center, and w_s the share of the voxel's
+triangles that scan s meshed. A layer with under 30 triangles uses the spherical
+distribution; a layer whose mean inclination is under 15 deg (a ground plane) is flagged.
+Residual bias: from near-horizontal beams, near-horizontal leaves are edge-on and are not
+meshed, so planophile canopies seen from the side read high (+37% to +64% on the test
+split, Helios's own-beam G +57% to +87%).
+
+THE FIT ("fit") is described from here on.
 
 WHY THE DEFAULT IS BIASED. Helios's ``computeGtheta`` averages |n.d| over each voxel's
 mesh triangles, every triangle paired with the beam of the scan that made it. Two things
