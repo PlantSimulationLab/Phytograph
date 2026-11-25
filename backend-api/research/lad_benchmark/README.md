@@ -647,6 +647,29 @@ keeps 23%, because each scanner sees mostly its own side and the two meshes bare
 A single scan has nothing to repeat against. So C would trade the bridge problem for a
 coverage problem in exactly the cases (coarse, dense, few positions) where it is needed.
 
+**G from the mesh's inclination distribution** (`diag_liad_g.py`, `results/dev_liad_g.csv`,
+27 dev cases, scene level). Murithi et al. (2025, New Phytol. 248:415) found that the Bailey
+& Mahaffee mesh recovers the leaf inclination distribution (LIAD) well. computeGtheta does not
+use the LIAD; it averages |n.d| against each triangle's own beam. Here the LIAD is the
+area x sin(own beam zenith) weighted inclination histogram of every triangle (no bridge
+rule, no fit), turned into G with the standard kernel and uniform leaf azimuth:
+
+| | default | LIAD-based G | C |
+|---|---|---|---|
+| median abs G error, all 27 | 24.0% | 10.1% | 2.4% |
+| median abs, non-spherical scenes | 43.1% | 25.9% | 13.2% |
+| spherical box / asym / walnut, any scan | +18% to +26% | +1.5% to +5.5% | -5% to +6% |
+| 2.5 cm leaves, coarse | -23.8% | -4.6% | -13.3% |
+| leaf cube (1 cm leaves, one scanner) | -9% (0.456) | -4% (0.478) | -41% (0.297) |
+| planophile box, base / coarse / onepos | +68% to +88% | +38% to +59% | +18% to +44% |
+| planophile from below | -35.4% | -23.7% | -2.1% |
+| olive, base | +1.2% | +14.1% | +11.8% |
+
+The LIAD-based G has no fit and no cutoff, so it does not break on narrow leaves or one
+scanner. Its residual bias is the inclination selection Murithi et al. also show at the
+horizontal end of their uniform tree: from near-horizontal beams, near-horizontal leaves are
+edge-on and are not meshed, so planophile canopies seen from the side stay high.
+
 Status: the backend code is in, opt-in and off by default. The UI checkbox and client
 parameter are held (`example-datasets/lad_benchmark/drafts/gtheta_correction_ui_client.patch`),
 and the test-split run is unspent, pending a decision on the narrow-leaf regime.
