@@ -13,7 +13,7 @@ reference is exact by construction:
 * leaf inclination distribution of the whole scene (area weighted), from which the
   prescribed-G configuration fits a two-parameter beta;
 * per-voxel true G(theta): area-weighted mean |n . d| of the voxel's leaves, averaged over
-  the directions from each scanner to the voxel centre.
+  the directions from each scanner to the voxel center.
 
 Plants come from Helios PlantArchitecture. Their leaves are inserted UNTEXTURED (each leaf
 is its tessellated outline, without the alpha mask), so the scanned and the scored area
@@ -104,7 +104,7 @@ def build_box(spec: SceneSpec, seed: int) -> Geometry:
     for lo, hi, lad in blocks:
         lo, hi = np.asarray(lo, float), np.asarray(hi, float)
         m = int(round(lad * np.prod(hi - lo) / LEAF_W ** 2))
-        # Leaf centres uniform in the block shrunk by a half leaf, so the leaves stay
+        # Leaf centers uniform in the block shrunk by a half leaf, so the leaves stay
         # (almost) inside it and the block's true LAD is close to its nominal value.
         c = rng.uniform(lo + LEAF_W / 2, hi - LEAF_W / 2, size=(m, 3))
         tris.append(_square_leaves(rng, c, p["dist"]))
@@ -312,7 +312,7 @@ def beta_moments(theta_l: np.ndarray, w: np.ndarray) -> Tuple[float, float]:
 
 def true_g_per_voxel(tris: np.ndarray, grid: Grid, voxel: float, scanners) -> np.ndarray:
     """Area-weighted mean |n.d| of the leaves in each voxel (assigned by triangle
-    centroid), averaged over the beam directions from each scanner to the voxel centre.
+    centroid), averaged over the beam directions from each scanner to the voxel center.
     NaN for voxels without leaves."""
     nx, ny, nz = grid.dims(voxel)
     lo = np.asarray(grid.lo)

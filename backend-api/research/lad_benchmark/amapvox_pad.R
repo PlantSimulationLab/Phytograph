@@ -3,7 +3,7 @@
 # beam angle for the given leaf angle distribution. Package defaults kept:
 # pad.max = 5, pulse.min = 5.
 #
-# Units correction (disclosed in the README): the Java voxeliser writes angleMean in
+# Units correction (disclosed in the README): the Java voxelizer writes angleMean in
 # DEGREES (Shot.java: Math.toDegrees(acos(dz)); OutputVariable unit "degree"), while
 # computeG() takes RADIANS (theta %% pi) and plantAreaDensity() passes angleMean to it
 # unconverted. For any non-spherical distribution G is then evaluated at a wrong angle

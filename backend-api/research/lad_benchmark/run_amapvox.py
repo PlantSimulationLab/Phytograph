@@ -6,7 +6,7 @@
    (0 everywhere: the leaf-only scenes need none, and AMAPVox has no leaf/wood split).
    A pulse that returned nothing is a row with nbEchoes = 0. Every scanner's pulses go
    in one file, so one voxel space accumulates all positions.
-2. Voxelisation job (XML in AMAPVox's own schema, written field for field as its
+2. Voxelization job (XML in AMAPVox's own schema, written field for field as its
    VoxelizationCfg.writeProcessElements does): the scene grid; laser specification =
    the scan's exit diameter and divergence (0, 0 for the exact single-ray scans, which
    AMAPVox treats as a constant unit beam section); echo weighting = EqualEchoWeight,
@@ -151,7 +151,7 @@ def write_cfg(path: Path, shots: Path, vox: Path, grid: Grid, voxel: float, exit
 
 
 def run_one(split: str, scene: str, scan: str, voxel: float, force=False) -> dict:
-    """Voxelise once per (scan, voxel); PAD for every leaf-angle configuration."""
+    """Voxelize once per (scan, voxel); PAD for every leaf-angle configuration."""
     rd = run_dir("amapvox", split, scene, scan)
     js = OUT / "amapvox" / split / f"{scene}__{scan}__v{voxel:g}.json"
     csvs = {c: rd / f"amapvox_{c}_v{voxel:g}.csv" for c in CONFIGS}

@@ -1,6 +1,6 @@
 """Score every tool's voxel LAD against the exact truth.
 
-Each tool's output is mapped onto the truth grid by voxel centre (never by linear index:
+Each tool's output is mapped onto the truth grid by voxel center (never by linear index:
 Helios is k-major, VoxLAD_RT y-first, AMAPVox i/j/k). For each run:
 
     est       LAD per voxel, NaN where the tool gives no estimate

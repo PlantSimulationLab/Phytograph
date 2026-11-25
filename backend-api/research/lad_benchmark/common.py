@@ -26,7 +26,12 @@ RESULTS = HERE / "results"        # committed scored tables
 # timings must be comparable across tools.
 THREAD_ENV = {"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1",
               "VECLIB_MAXIMUM_THREADS": "1", "NUMBA_NUM_THREADS": "1",
-              "MKL_NUM_THREADS": "1"}
+              "MKL_NUM_THREADS": "1",
+              # Backfill Misses builds a miss octree; keep it out of the desktop app's
+              # octree cache (an over-cap cache makes the app's next trim evict its own).
+              # Outside Dropbox too: miss octrees are throwaway and run to gigabytes.
+              "PHYTOGRAPH_OCTREE_CACHE_ROOT": str(Path.home() / "Library" / "Caches"
+                                                  / "phytograph-lad-benchmark" / "octrees")}
 MAX_PROCS = 4
 
 LEAF_W = 0.05          # side of the square leaves of the synthetic leaf boxes (m)
@@ -92,7 +97,7 @@ SCENES: Dict[str, SceneSpec] = {s.name: s for s in [
     SceneSpec("box_sph", "box", dict(lad=1.5, dist="spherical")),
     # Same, planophile (de Wit): a G(theta) or zenith error cannot hide behind G = 0.5.
     SceneSpec("box_plano", "box", dict(lad=1.5, dist="planophile")),
-    # Two off-centre blocks of different density at different heights: catches axis,
+    # Two off-center blocks of different density at different heights: catches axis,
     # index-order and coordinate-offset errors that a centred uniform box cannot.
     SceneSpec("asym", "box", dict(blocks=[([0.0, -2.0, 2.0], [1.0, -1.0, 3.0], 2.0),
                                           ([-1.0, 0.5, 0.5], [0.0, 1.0, 1.5], 0.75)],
@@ -164,11 +169,11 @@ class Grid:
 
 
 def grid_around(lo_xyz, hi_xyz, z_floor: float = 0.0, pad: float = 0.25) -> Grid:
-    """Smallest square-floored, whole-metre grid enclosing a bounding box (+pad)."""
+    """Smallest square-floored, whole-meter grid enclosing a bounding box (+pad)."""
     lo = [math.floor(lo_xyz[0] - pad), math.floor(lo_xyz[1] - pad), math.floor(z_floor)]
     hi = [math.ceil(hi_xyz[0] + pad), math.ceil(hi_xyz[1] + pad), math.ceil(hi_xyz[2] + pad)]
     side = max(hi[0] - lo[0], hi[1] - lo[1])
-    # widen the shorter horizontal axis symmetrically (whole metres) to make it square
+    # widen the shorter horizontal axis symmetrically (whole meters) to make it square
     for ax in (0, 1):
         extra = side - (hi[ax] - lo[ax])
         lo[ax] -= extra // 2

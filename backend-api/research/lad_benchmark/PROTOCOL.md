@@ -11,7 +11,7 @@ scored once.
 | Tool | Version | How it is run |
 |---|---|---|
 | Phytograph | this repository at the protocol commit | `main._do_lad_computation` (the function behind Compute LAD and `pg.Backend.lad`), request defaults |
-| AMAPVox | 2.4.2, git 95b7d2e (tag v2.4.2), built from source on macOS arm64 with Liberica JDK 21.0.13.1 full and Maven 3.9.16, tests skipped; R package AMAPVox 2.4.2 (CRAN) | Java voxelisation headless (`org.amapvox.Main cfg.xml --T=1 --TT=1`), then `plantAreaDensity()` in R |
+| AMAPVox | 2.4.2, git 95b7d2e (tag v2.4.2), built from source on macOS arm64 with Liberica JDK 21.0.13.1 full and Maven 3.9.16, tests skipped; R package AMAPVox 2.4.2 (CRAN) | Java voxelization headless (`org.amapvox.Main cfg.xml --T=1 --TT=1`), then `plantAreaDensity()` in R |
 | VoxLAD_RT | V1, git f505e66 (Zenodo 10.5281/zenodo.21537175); MATLAB R2023a (Intel, Rosetta); `wooRaytrace.cpp` compiled with `mex -R2017b` and the classic linker | user-guide File 11 (ray tracing) and File 12 (LAD statistics), parameters substituted at run time |
 
 ## Data

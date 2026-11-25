@@ -5,7 +5,7 @@ angles. Inputs are already converted (the conversion is not timed). Wall time of
 
     phytograph_beta   _do_lad_computation with the prescribed G (in-process call)
     phytograph_tri    the app default: auto-Lmax triangulation + inversion
-    amapvox           Java voxelisation (JVM start included) + R plantAreaDensity
+    amapvox           Java voxelization (JVM start included) + R plantAreaDensity
     voxladrt          MATLAB File 11 ray tracing + File 12 statistics (MATLAB start
                       included, once per step)
 

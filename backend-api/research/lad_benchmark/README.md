@@ -23,7 +23,7 @@ ray-traced:
 * **Leaf angles**: area-weighted inclination of every leaf triangle; the head-to-head gives
   every tool the two-parameter beta fitted to them by moments.
 * **True G per voxel**: area-weighted mean |n . d| of the voxel's leaves, averaged over the
-  directions from each scanner to the voxel centre.
+  directions from each scanner to the voxel center.
 
 Plants are Helios PlantArchitecture models with their leaves inserted untextured, so each
 leaf is its tessellated outline without the alpha mask: the scanned and the scored area are
@@ -44,7 +44,7 @@ plants grown, never the scene type.
 |---|---|---|
 | `box_sph` | 5 cm square leaves, uniform in a 2 x 2 x 2 m box, LAD 1.5, spherical angles | the inversion's own assumptions hold |
 | `box_plano` | the same, planophile (de Wit) | a G or zenith error cannot hide behind G = 0.5 |
-| `asym` | two off-centre blocks of different LAD (2.0, 0.75) at different heights | catches axis, index-order and offset errors |
+| `asym` | two off-center blocks of different LAD (2.0, 0.75) at different heights | catches axis, index-order and offset errors |
 | `almond` | Helios almond, 1300 days | broadleaf tree |
 | `olive` | Helios olive, 1600 days | small narrow leaves, dense shoots |
 | `walnut` | Helios walnut, 1000 days | compound leaves |
@@ -52,7 +52,7 @@ plants grown, never the scene type.
 | `almond_wood` | the almond with its wood | leaf/wood split (second tier) |
 | `almond_shuf`, `olive_shuf` | every leaf moved to a random position inside its own 0.25 m cell | diagnostic: removes within-cell clumping |
 
-Grids are square-floored, whole-metre boxes around the geometry (VoxLAD_RT needs a square
+Grids are square-floored, whole-meter boxes around the geometry (VoxLAD_RT needs a square
 floor and a box that is a whole number of voxels); voxel sizes 0.25, 0.5 and 1 m.
 
 ## Scans
@@ -112,7 +112,7 @@ Sources and builds live in `example-datasets/lad_benchmark/tools/`.
 
 ### AMAPVox settings
 
-* Voxelisation job written in AMAPVox's own XML schema, element for element as
+* Voxelization job written in AMAPVox's own XML schema, element for element as
   `VoxelizationCfg.writeProcessElements` writes it; default output variables; laser
   specification = the scan's exit diameter and divergence (0, 0 for exact single rays, which
   AMAPVox treats as a constant unit beam section); echo weighting `EqualEchoWeight`, the GUI
@@ -190,8 +190,9 @@ split existed.
 **AMAPVox angle units** (above): as shipped, -34.6% on the planophile box; -0.4% with the
 angle in radians. An upstream issue is drafted (`example-datasets/lad_benchmark/drafts/`); not yet filed.
 
-**The three single-return estimators agree.** With the same G, the three tools were within
-about one percentage point of each other on every single-return dev scan, boxes and plants.
+**The three single-return estimators agree at 0.5 m.** With the same G, the three tools were
+within about one percentage point of each other on every four-position single-return dev scan
+at 0.5 m, boxes and plants (at 0.25 m and 1 m see Test results).
 
 **One prescribed G per grid.** Phytograph's prescribed-G path applies one G, integrated over
 all beam zeniths, to every voxel; AMAPVox and VoxLAD_RT evaluate G at each voxel's beam
@@ -201,10 +202,10 @@ stays within +-2%. A per-voxel G from each voxel's own beam zeniths would remove
 
 **Clumping.** With the true leaf angles every tool read the plants 15-40% low at 0.5 m (olive
 -15%, almond -20%, walnut -23%, row -40%), more at 1 m, less at 0.25 m. Moving each leaf to a
-random position inside its own 0.25 m cell halved the error (almond -20% to -10%, olive -15%
-to -6%, the same for all three tools). What remains is
-concentrated in dense voxels: estimate/true 0.94-0.99 below LAD 4, 0.88 at 4-8 and 0.70
-above 8 (0.25 m voxels), where few beams pass; the boxes read within 1-2% at LAD 0.5-4.
+random position inside its own 0.25 m cell halved the error at 0.5 m (almond -20% to -10%,
+olive -15% to -6%, the same for all three tools). In Phytograph the remainder at 0.25 m sat in
+dense voxels (estimate/true 0.94-0.99 below LAD 4, 0.88 at 4-8, 0.70 above 8); the test set
+traced that to the inversion's LAD > 5 override (Test results).
 
 **Triangulated G (the app default).** At the auto Lmax the triangulation over-represents
 leaves seen face on: obliquely viewed leaves are sampled too sparsely for their triangles to
@@ -258,8 +259,29 @@ base: olive -14.9 / -15.5 / -15.1, almond -20.9 / -20.2 / -19.6, walnut -26.8 / 
 planophile box -34.6 and the almond -46.9. Voxel size (plants, P / A / V): 0.25 m -20.4 /
 -21.1 / -12.9; 1 m -37.5 / -37.3 / -31.0.
 
-**Clumping diagnostic**: almond -20.9 -> -11.3 shuffled, olive -14.9 -> -5.6 (Phytograph;
-the others alike).
+**Clumping diagnostic**: at 0.5 m almond -20.9 -> -11.3 shuffled, olive -14.9 -> -5.6
+(Phytograph; the others alike); the remainder is the unevenness between 0.25 m cells inside
+each 0.5 m voxel. At 0.25 m, where the shuffle removes clumping completely, the shuffled
+almond reads P -8.5 / A -10.7 / A uncapped -2.9 / V -1.1.
+
+**The tools part ways at 0.25 m and 1 m** (plants, P / A / A uncapped / V): 0.25 m almond
+-17.6 / -18.9 / -15.1 / -13.6, walnut -23.2 / -23.2 / -13.8 / -12.3, row -35.0 / -36.3 / -25.6 /
+-24.2; 1 m row -50.2 / -50.7 / -50.7 / -31.9, olive -33.9 / -33.9 / -33.9 / -24.6. At 0.25 m
+AMAPVox's `pad.max = 5` binds (36-93 capped voxels per plant) and lifting it brings AMAPVox
+to VoxLAD_RT. Why VoxLAD_RT's contact-frequency estimate reads clumped plants higher at 1 m
+was not investigated.
+
+**Dense-voxel override in the Helios inversion (a Phytograph defect, found on test).**
+helios-core `invertLAD` (`plugins/lidar/src/LiDAR.cpp`, after the secant solve) has an
+"additional constraint for high LAD values": if the solution a > 5 it is replaced by
+`fmin((1-P)/dr_bar/G, -log(P)/dr_bar/G)`, which is always the linear term, (1 - P)/(dr_bar G),
+since 1 - P < -ln P. At low transmission that reads far low (P = 0.1: 39% of -ln P). Stage by
+stage on the shuffled almond at 0.25 m (rerun in-process, reading each cell's relative density
+index, mean path and G): 52 voxels, 23% of the true leaf area, carry exactly the linear value
+with a Beer-Lambert value above 5; they read 0.77 of truth where the mean-chord Beer-Lambert
+value from the same cell reads 0.95; substituting it moves the total from -8.5% to -4.3%. Per
+true-LAD bin at 0.25 m, est/true for P / A uncapped / V: 4-8 0.86 / 1.00 / 1.01, above 8
+0.71 / 1.06 / 1.08. Not fixed: it is in the helios-core submodule and is the user's call.
 
 **Leaf angles** (Phytograph, base): spherical assumed -42.5 (planophile box), -43.8
 (almond); triangulated G: box_sph -20.8, box_plano -42.4, asym -21.3, almond -45.2, olive
@@ -267,8 +289,10 @@ the others alike).
 +20% to +58% on every scene.
 
 **Phytograph ablations**: `gapfill_beta` = `beta` on every scan; wood scene leaf -23.4 with
-the split, -13.3 without it, wood 3.5 vs 4.3 m^2; crop (row middle tree): single-return
-full -40.9 / precrop -45.1, multi-return -27.3 / -32.2; `first_beta` vs `beta` on
+the split (the leaf-only almond reads -20.9), -13.3 without it, wood 3.5 vs 4.3 m^2; crop
+(row middle tree): single-return full -40.9 / precrop -45.1, multi-return -27.3 / -32.2 (the
+gap is no smaller with multiple returns, so the return-number inference is not isolated by
+this test); `first_beta` vs `beta` on
 multi-return scans within a few points either way (first returns higher on 5 of 7 scenes
 with the wide beam). Occlusion: from one position 3, 2 and 13 voxels flagged on almond,
 walnut and row (up to 7% of the leaf area), bias of flagged voxels -47%, +38%, -37%; kriging
@@ -276,7 +300,8 @@ filled those voxels with errors +155%, -75%, -28% (too few to conclude). Per-vox
 interval coverage: median 49% (boxes) and 41% (plants); group interval (+-1.2-1.4%) covered 5 of 18 single-return box
 runs and 0 of 33 plant runs.
 
-**Timing** (Apple M1 Max, single-threaded, serial, base scan, 0.5 m, medians over 7
+**Timing** (Apple M1 Max; MATLAB R2023a is an Intel build under Rosetta; single-threaded,
+serial, base scan, 0.5 m, medians over 7
 scenes): Phytograph 2.6 s (prescribed G) / 3.5 s (triangulated), AMAPVox 6.8 s (Java 4.5 s
 + R 2.3 s, of which ~3.8 s JVM and R start-up), VoxLAD_RT 130 s (trace 117 s + stats 13 s,
 of which ~23 s two MATLAB starts). Startup costs are in `test_timing.csv`.
@@ -296,14 +321,25 @@ From `backend-api/`, at most four processes in all (each runner's `--jobs` count
 
 ```bash
 venv/bin/python research/lad_benchmark/make_scenes.py --split test --jobs 3
+venv/bin/python research/lad_benchmark/make_scenes.py --split test --scans fine --jobs 3
 venv/bin/python research/lad_benchmark/run_phytograph.py --split test --jobs 3 \
     --configs tri beta sph fill first_beta nowood_beta gapfill_beta
+venv/bin/python research/lad_benchmark/run_phytograph.py --split test --scans fine --configs tri --jobs 3
 venv/bin/python research/lad_benchmark/run_amapvox.py --split test --jobs 3
 venv/bin/python research/lad_benchmark/run_voxladrt.py --split test --jobs 3
+venv/bin/python research/lad_benchmark/run_crop.py --split test
 venv/bin/python research/lad_benchmark/score.py --split test
 venv/bin/python research/lad_benchmark/summarize.py --split test
 venv/bin/python research/lad_benchmark/time_tools.py --split test     # nothing else running
 ```
+
+Backfill Misses builds a miss octree for every gap-filled scan. `common.THREAD_ENV` pins
+`PHYTOGRAPH_OCTREE_CACHE_ROOT` to `~/Library/Caches/phytograph-lad-benchmark/octrees`, out of
+the desktop app's cache and out of Dropbox. (The first runs predate the pin and left 300 miss
+octrees, 3.4 GB, in the app's cache, taking it over its 20 GB cap; they were removed by id.)
+
+The agreed return-cap fix to the app's synthetic scan does not touch this benchmark: the
+generator calls Helios directly, in limited-return mode.
 
 Tool installation (once): see "Tools"; the exact commands are in the session log summarized
 there (`git clone`, `mvn -Dmaven.repo.local=tools/m2 clean install -DskipTests`,
