@@ -1,0 +1,8 @@
+split,scene,scan,voxel,phytograph_beta_s,phytograph_tri_s,n_pulses,amapvox_vox_s,amapvox_pad_s,voxladrt_trace_s,voxladrt_stats_s,amapvox_s,voxladrt_s,startup_python_backend_import_s,startup_jvm_s,startup_rscript_s,startup_matlab_s
+test,box_sph,base,0.50,2.61,3.54,1394784,4.50,2.47,116.92,12.73,6.97,129.66,1.69,0.31,3.52,11.67
+test,box_plano,base,0.50,2.06,3.24,1394784,3.58,2.41,112.56,12.59,5.99,125.15,1.69,0.31,3.52,11.67
+test,asym,base,0.50,1.97,2.79,1394784,3.45,2.35,113.63,12.86,5.80,126.49,1.69,0.31,3.52,11.67
+test,almond,base,0.50,2.76,4.21,1867216,4.97,2.31,142.15,13.07,7.28,155.22,1.69,0.31,3.52,11.67
+test,olive,base,0.50,1.97,2.87,1394784,3.49,2.41,110.39,14.18,5.90,124.57,1.69,0.31,3.52,11.67
+test,walnut,base,0.50,2.63,4.02,1748032,4.46,2.30,135.69,13.91,6.76,149.59,1.69,0.31,3.52,11.67
+test,row,base,0.50,2.88,4.18,1883760,5.38,2.46,130.72,14.93,7.84,145.65,1.69,0.31,3.52,11.67

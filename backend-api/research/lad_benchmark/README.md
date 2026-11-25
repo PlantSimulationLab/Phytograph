@@ -142,7 +142,9 @@ Sources and builds live in `example-datasets/lad_benchmark/tools/`.
 * Only pulses that enter the grid are written: its miss branch traces a missing pulse to the
   box exit found by a slab test along the reversed direction, which assumes a scanner inside
   the plot (its protocol); for a pulse that never enters the box it would trace to a clamped
-  point on the surface. No first return lies before the grid in any scene (counted).
+  point on the surface. A first return before the grid would be traced as transmitted; it
+  happens only for 80 of 1.07 M pulses on the test `asym` wide-beam scan (counted, see the
+  input-check deviations).
 * File 12's voxel LAD is the contact-frequency estimate sum(1/G) / total path (hit path +
   gap path). Its printed "total leaf area" is the sum of voxel LADs (File 13 multiplies by
   the voxel volume); every tool's total here is LAD x voxel volume summed by `score.py`.
@@ -229,6 +231,64 @@ sampling error.
 
 **Occlusion screen and kriging.** No voxel was flagged on the four-position scans; the screen
 and the fill act only on `onepos`.
+
+## Test results
+
+Protocol frozen at commit `a42ee245` (PROTOCOL.md), before `make_scenes.py --split test`
+first ran; the test split (seed 2) was generated, run and scored once. Tables:
+`results/test_runs.csv` (one row per run) and `results/test_summary_*.csv`
+(`summarize.py`); crop ablation `results/test_crop.csv`; timing `results/test_timing.csv`.
+
+**Head-to-head** (true leaf-angle beta for every tool, 0.5 m, error in total leaf area, median
+over the 3 boxes / 4 plants):
+
+| Scan | Boxes P / A / V | Plants P / A / V |
+|---|---|---|
+| base | -1.6 / -1.7 / -1.1 | -23.8 / -23.6 / -23.1 |
+| onepos | -1.9 / -1.4 / -1.0 | -26.1 / -22.5 / -21.3 |
+| coarse | -1.7 / -1.8 / -1.2 | -23.2 / -23.3 / -22.9 |
+| noise | -1.6 / -1.7 / -1.2 | -23.9 / -23.6 / -23.1 |
+| multi | +52 / +44 / +56 | +6 / -2 / +11 |
+| multiwide | +149 / +167 / +292 | +66 / +58 / +135 |
+
+(P Phytograph, A AMAPVox with the angle in radians, V VoxLAD_RT File 12.) Per plant at
+base: olive -14.9 / -15.5 / -15.1, almond -20.9 / -20.2 / -19.6, walnut -26.8 / -26.9 /
+-26.6, row -41.6 / -40.3 / -39.1. Per-voxel R^2 1.0 on the boxes, 0.6-1.0 on the plants.
+`voxladrt30` equals `voxladrt` except on `onepos` (plants -22.4); `amapvox_asis` reads the
+planophile box -34.6 and the almond -46.9. Voxel size (plants, P / A / V): 0.25 m -20.4 /
+-21.1 / -12.9; 1 m -37.5 / -37.3 / -31.0.
+
+**Clumping diagnostic**: almond -20.9 -> -11.3 shuffled, olive -14.9 -> -5.6 (Phytograph;
+the others alike).
+
+**Leaf angles** (Phytograph, base): spherical assumed -42.5 (planophile box), -43.8
+(almond); triangulated G: box_sph -20.8, box_plano -42.4, asym -21.3, almond -45.2, olive
+-7.7, walnut -42.4, row -54.0 (G +24%, +73%, +24%, +47%, -6%, +27%, +30%). `fine` scan: G
++20% to +58% on every scene.
+
+**Phytograph ablations**: `gapfill_beta` = `beta` on every scan; wood scene leaf -23.4 with
+the split, -13.3 without it, wood 3.5 vs 4.3 m^2; crop (row middle tree): single-return
+full -40.9 / precrop -45.1, multi-return -27.3 / -32.2; `first_beta` vs `beta` on
+multi-return scans within a few points either way (first returns higher on 5 of 7 scenes
+with the wide beam). Occlusion: from one position 3, 2 and 13 voxels flagged on almond,
+walnut and row (up to 7% of the leaf area), bias of flagged voxels -47%, +38%, -37%; kriging
+filled those voxels with errors +155%, -75%, -28% (too few to conclude). Per-voxel 95%
+interval coverage: median 49% (boxes) and 41% (plants); group interval (+-1.2-1.4%) covered 5 of 18 single-return box
+runs and 0 of 33 plant runs.
+
+**Timing** (Apple M1 Max, single-threaded, serial, base scan, 0.5 m, medians over 7
+scenes): Phytograph 2.6 s (prescribed G) / 3.5 s (triangulated), AMAPVox 6.8 s (Java 4.5 s
++ R 2.3 s, of which ~3.8 s JVM and R start-up), VoxLAD_RT 130 s (trace 117 s + stats 13 s,
+of which ~23 s two MATLAB starts). Startup costs are in `test_timing.csv`.
+
+**Deviations of the per-scan input check** (`pulse_counts_match`, PROTOCOL.md): 258 of 302
+comparisons equal; the rest are two cases. (1) walnut (every scan) and almond `coarse`:
+VoxLAD_RT received one pulse more than AMAPVox processed, a single beam grazing a box edge
+where the two slab tests round differently. (2) asym `multiwide`: 80 of 1,070,316 pulses have
+a first return just before the grid face (block A touches the face at y = -2 and the 3 mrad
+footprint places some returns outside it), so they were dropped from VoxLAD_RT's input by
+design. The README's earlier statement that no first return lies before the grid held on
+dev but not here. Both affect under 0.01% of pulses.
 
 ## Running
 

@@ -1,0 +1,8 @@
+scene,config,total_err_pct,g_mean_est,g_mean_true,g_err_pct
+box_sph,tri,-27.79,0.6808,0.5002,36.1
+box_plano,tri,-36.99,0.4549,0.2882,57.84
+asym,tri,-18.66,0.5976,0.4983,19.92
+almond,tri,-43.29,0.4956,0.3476,42.57
+olive,tri,-29.21,0.547,0.4563,19.87
+walnut,tri,-45.52,0.687,0.5116,34.3
+row,tri,-55.75,0.6457,0.4703,37.28
