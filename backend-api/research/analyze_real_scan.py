@@ -30,6 +30,11 @@ import tempfile
 
 import numpy as np
 
+# Keep backend octrees out of the desktop app's cache (research_env.py).
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from research_env import pin_octree_cache  # noqa: E402
+pin_octree_cache("analyze_real_scan")
+
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 _BACKEND_DIR = os.path.dirname(_THIS_DIR)
 if _BACKEND_DIR not in sys.path:

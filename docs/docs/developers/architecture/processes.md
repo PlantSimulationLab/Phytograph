@@ -134,6 +134,15 @@ agreement at runtime; the Python fallback above only applies to a standalone
 `backend_wrapper.py` launch. `scripts/dev.mjs` and the E2E launcher set the
 same variable to per-session temp dirs.
 
+Anything else that imports `main` in-process must pin it too, because unpinned
+it falls through to the table above, which is the desktop app's own cache. Its
+octrees then push that cache over its cap, and a trim it runs protects only its
+own sessions, so it can evict the octree of a cloud the app has open and edited.
+`backend-api/tests/conftest.py` pins a throwaway root for the whole pytest suite.
+Research harnesses call `pin_octree_cache()` from
+`backend-api/research/research_env.py` at the top of the module, enforced by
+`tests/test_research_harness_isolation.py`.
+
 !!! warning "Never derive this from `app.getPath('userData')`"
 
     That's what shipped, and it broke every import on Windows (issue #4).

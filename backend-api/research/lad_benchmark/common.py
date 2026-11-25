@@ -8,9 +8,15 @@ from __future__ import annotations
 
 import math
 import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Tuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # research/
+from research_env import pin_octree_cache, research_octree_root  # noqa: E402
+
+pin_octree_cache("lad_benchmark")
 
 HERE = Path(__file__).resolve().parent
 BACKEND = HERE.parents[1]
@@ -27,11 +33,9 @@ RESULTS = HERE / "results"        # committed scored tables
 THREAD_ENV = {"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1",
               "VECLIB_MAXIMUM_THREADS": "1", "NUMBA_NUM_THREADS": "1",
               "MKL_NUM_THREADS": "1",
-              # Backfill Misses builds a miss octree; keep it out of the desktop app's
-              # octree cache (an over-cap cache makes the app's next trim evict its own).
-              # Outside Dropbox too: miss octrees are throwaway and run to gigabytes.
-              "PHYTOGRAPH_OCTREE_CACHE_ROOT": str(Path.home() / "Library" / "Caches"
-                                                  / "phytograph-lad-benchmark" / "octrees")}
+              # Backfill Misses builds a miss octree: keep it out of the desktop app's
+              # cache and out of Dropbox (research_env.py).
+              "PHYTOGRAPH_OCTREE_CACHE_ROOT": str(research_octree_root("lad_benchmark"))}
 MAX_PROCS = 4
 
 LEAF_W = 0.05          # side of the square leaves of the synthetic leaf boxes (m)

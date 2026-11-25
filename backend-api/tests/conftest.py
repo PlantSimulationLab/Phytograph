@@ -16,6 +16,24 @@ import pytest
 os.environ["PHYTOGRAPH_EXTRA_ALLOWED_HOSTS"] = "testserver"
 os.environ.pop("PHYTOGRAPH_BACKEND_TOKEN", None)
 
+# Octrees built by tests (import, bake, Backfill Misses' miss octree, ...) go to a
+# throwaway root, never the OS default. That default IS the desktop app's cache
+# (~/Library/Caches/Phytograph/octrees on macOS): test octrees pushed it over its
+# 20 GB cap, and a test that trims the cache knows nothing of the app's live
+# sessions, so it could evict an edited cloud's octree, the only copy of those
+# edits. Set at import, not in a function fixture, so module- and session-scoped
+# fixtures that build octrees are covered too. Always overridden: a developer shell
+# that pins it for `npm run dev` must not route tests into that cache either. A test
+# that needs another root still monkeypatches it (test_octree_cache_root.py clears
+# it to exercise the default).
+import atexit  # noqa: E402
+import shutil  # noqa: E402
+import tempfile  # noqa: E402
+
+_TEST_OCTREE_ROOT = tempfile.mkdtemp(prefix="phytograph-pytest-octrees-")
+os.environ["PHYTOGRAPH_OCTREE_CACHE_ROOT"] = _TEST_OCTREE_ROOT
+atexit.register(shutil.rmtree, _TEST_OCTREE_ROOT, ignore_errors=True)
+
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))

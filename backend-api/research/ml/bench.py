@@ -29,6 +29,12 @@ from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
+import os as _os_pin  # noqa: E402
+
+# Keep backend octrees out of the desktop app's cache (research_env.py).
+sys.path.insert(0, _os_pin.path.dirname(_os_pin.path.dirname(_os_pin.path.abspath(__file__))))
+from research_env import pin_octree_cache  # noqa: E402
+pin_octree_cache("ml_bench")
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))

@@ -55,6 +55,11 @@ from typing import List, Optional, Tuple
 
 import numpy as np
 
+# Keep backend octrees out of the desktop app's cache (research_env.py).
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from research_env import pin_octree_cache  # noqa: E402
+pin_octree_cache("leaf_triangulation_separation")
+
 # Make backend-api importable so we triangulate through the real product path,
 # and let main.py put the vendored pyhelios submodule on sys.path at import time.
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))

@@ -36,6 +36,11 @@ from pathlib import Path
 
 import numpy as np
 
+# Keep backend octrees out of the desktop app's cache (research_env.py).
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from research_env import pin_octree_cache  # noqa: E402
+pin_octree_cache("qsm_compete")
+
 HERE = Path(__file__).resolve().parent
 BACKEND = HERE.parents[1]
 REPO = BACKEND.parent
