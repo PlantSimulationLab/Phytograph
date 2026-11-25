@@ -1,0 +1,13 @@
+scene,scan,scans,leafy_voxels,tri_total_kept,tri_total_rep,kept_med,kept_p10,rep_med,rep_p10,leaf_area_in_voxels_under_30_rep,leaf_area_in_voxels_under_30_kept
+box_sph,base,4,64,114264,84829,1862,880,1379,564,0,0
+box_sph,coarse,4,64,13655,5057,222,76,78,20,0.1881,0
+box_plano,base,4,64,64730,46207,1046,548,712,380,0,0
+box_plano,coarse,4,64,6621,2175,111,45,34,10,0.3732,0.01254
+box_sph_w2,base,4,64,48173,18636,778,298,260,70,0,0
+box_sph_w2,coarse,4,64,3173,152,39,8,0,0,1,0.3775
+box_sph_dense,twopos,2,64,74622,17367,958,69,11,0,0.609,0
+almond,base,4,128,66570,33457,553,276,238,73,0.00698,0
+almond,coarse,4,128,9450,1882,80,28,10,1,0.8184,0.1167
+walnut,base,4,82,95977,53425,1113,613,534,167,0.004328,0
+olive,base,4,44,22734,5807,540,283,75,32,0.08787,0
+row,coarse,4,119,11840,3352,115,54,23,9,0.6466,0.02346

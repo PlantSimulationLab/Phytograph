@@ -622,6 +622,31 @@ leaves no scanner sees. None of the three guards (flag, bound, fallback) fired.
   +29%). It is worse only on the olive (+11.8% against +1.2%, repeat 0.27). A single scan
   (the leaf cube) has no repeat signal at all.
 
+**Option C's cost: what a repeat filter leaves per voxel** (`diag_repeat_counts.py`,
+`results/dev_repeat_counts.csv`). Filtering the kept mesh to triangles with a twin from
+another scan, in 0.5 m voxels that hold leaf area:
+
+| case | triangles kept | of which repeat | median per voxel, repeat | leaf area in voxels with < 30 repeat |
+|---|---|---|---|---|
+| box_sph base | 114k | 74% | 1379 | 0% |
+| box_plano base | 65k | 71% | 712 | 0% |
+| walnut base | 96k | 56% | 534 | 0.4% |
+| almond base | 67k | 50% | 238 | 0.7% |
+| box_sph_w2 base | 48k | 39% | 260 | 0% |
+| olive base | 23k | 26% | 75 | 9% |
+| box_sph coarse | 14k | 37% | 78 | 19% |
+| box_plano coarse | 6.6k | 33% | 34 | 37% |
+| row coarse | 12k | 28% | 23 | 65% |
+| almond coarse | 9.5k | 20% | 10 | 82% |
+| box_sph_w2 coarse | 3.2k | 5% | 0 | 100% |
+| box_sph_dense, two positions | 75k | 23% | 11 | 61% |
+
+At base resolution with four positions the filter keeps plenty. On coarse scans it leaves most
+voxels with tens of triangles or none. A dense canopy seen from two positions 90 deg apart
+keeps 23%, because each scanner sees mostly its own side and the two meshes barely overlap.
+A single scan has nothing to repeat against. So C would trade the bridge problem for a
+coverage problem in exactly the cases (coarse, dense, few positions) where it is needed.
+
 Status: the backend code is in, opt-in and off by default. The UI checkbox and client
 parameter are held (`example-datasets/lad_benchmark/drafts/gtheta_correction_ui_client.patch`),
 and the test-split run is unspent, pending a decision on the narrow-leaf regime.
