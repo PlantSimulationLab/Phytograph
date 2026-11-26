@@ -864,6 +864,81 @@ class TestOcclusionScreening:
         assert model.cells[0].path_length_total == pytest.approx(800.0)
 
 
+class TestPrescribedGthetaPerCellBranches:
+    """`_prescribed_gtheta_per_cell` on fabricated scans (no pyhelios): the multi-return
+    and moving-platform branches, which the end-to-end fixtures do not reach."""
+
+    NDIV = (2, 1, 2)
+
+    def _cells(self):
+        # k-major, as Helios orders them: index = (k * ny + j) * nx + i.
+        centers, sizes = [], []
+        for k in range(2):
+            for i in range(2):
+                centers.append(_Vec(0.5 + i, 0.0, 0.5 + k))
+                sizes.append(_Vec(1.0, 2.0, 1.0))
+        return centers, sizes
+
+    def _beams(self, n=3000, seed=2):
+        rng = np.random.default_rng(seed)
+        origin = np.array([-3.0, 0.2, 0.1])
+        tgt = np.column_stack([rng.uniform(0, 2, n), rng.uniform(-1, 1, n), rng.uniform(0, 2, n)])
+        u = (tgt - origin) / np.linalg.norm(tgt - origin, axis=1)[:, None]
+        near = tgt                                              # a return inside the grid
+        far = origin + ((4.0 - origin[0]) / u[:, 0])[:, None] * u  # one on a wall at x = 4
+        return origin, near, far
+
+    def _run(self, scans):
+        import lad_gtheta
+        centers, sizes = self._cells()
+        g, levels, path = main._prescribed_gtheta_per_cell(
+            scans, [lad_gtheta.dewit_table("planophile")], centers, sizes, 0.0, None, self.NDIV)
+        return np.asarray(g), path
+
+    def test_a_multi_return_pulse_is_marched_once_to_its_farthest_return(self):
+        """Pulses with a return in the grid and one on a wall behind it give exactly the
+        G of the wall returns alone: one line per pulse, to its last return."""
+        origin, near, far = self._beams()
+        n = len(near)
+        ts = np.arange(n, dtype=float)
+        rows = np.vstack([near, far])
+        vals = np.column_stack([np.r_[ts, ts]])
+        multi = {"origin": origin, "xyz": rows, "labels": ["timestamp"], "vals": vals,
+                 "multi": True}
+        single = {"origin": origin, "xyz": far, "labels": [], "vals": None, "multi": False}
+        g_multi, p_multi = self._run([multi])
+        g_single, p_single = self._run([single])
+        np.testing.assert_allclose(p_multi, p_single, rtol=1e-12)
+        np.testing.assert_allclose(g_multi, g_single, rtol=1e-12)
+        # Marching every row instead would have counted the near segments twice.
+        g_rows, _ = self._run([{**multi, "multi": False}])
+        assert np.abs(g_rows - g_single).max() > 1e-4
+
+    def test_per_row_origins_match_a_static_origin(self):
+        """A moving scan's rows carry `origin_x/y/z`; set to the static origin, they
+        must reproduce the static result."""
+        origin, near, far = self._beams()
+        static = {"origin": origin, "xyz": far, "labels": [], "vals": None, "multi": False}
+        moving = {"origin": np.zeros(3), "xyz": far,
+                  "labels": ["origin_x", "origin_y", "origin_z"],
+                  "vals": np.tile(origin, (len(far), 1)), "multi": False}
+        g_s, p_s = self._run([static])
+        g_m, p_m = self._run([moving])
+        np.testing.assert_allclose(p_m, p_s, rtol=1e-12)
+        np.testing.assert_allclose(g_m, g_s, rtol=1e-12)
+
+    def test_the_beam_cap_subsamples_without_starving_a_voxel(self, monkeypatch):
+        """Capped far below the beam count, every voxel is still crossed and its G
+        stays close to the uncapped one."""
+        origin, near, far = self._beams(n=20000)
+        scan = {"origin": origin, "xyz": far, "labels": [], "vals": None, "multi": False}
+        g_all, _ = self._run([scan])
+        monkeypatch.setattr(main, "_PRESCRIBED_G_MAX_BEAMS", 500)
+        g_cap, p_cap = self._run([scan])
+        assert np.all(p_cap > 0)
+        np.testing.assert_allclose(g_cap, g_all, atol=5e-3)
+
+
 class TestLeafCubeLAD:
     """Adapts the C++ 'LiDAR Single/Eight Voxel Isotropic Patches' tests. The
     fixture is a synthetic scan of the LAI=2 spherical leaf cube; the 1x1x1 m
@@ -1071,7 +1146,7 @@ class TestLeafCubeLAD:
         pytest.importorskip("pyhelios")
         grid = main.HeliosGrid(center=[1.0, 0.0, 1.0], size=[2.0, 2.0, 2.0], nx=2, ny=1, nz=2)
         spec = main.GThetaOverrideSpec(spatial="profile", profile=[
-            main.GThetaValueSpec(kind="dewit", dewit="erectophile"),
+            main.GThetaValueSpec(kind="dewit", dewit="planophile"),
             main.GThetaValueSpec(kind="constant", value=0.42)])
         req = main.LADComputeRequest(
             scans=[self._side_scan(tmp_path, "side_prof", False)], grid=grid,
@@ -1084,9 +1159,11 @@ class TestLeafCubeLAD:
         bottom = [c["gtheta"] for c in cells if c["center"][2] < 1.0]
         top = [c["gtheta"] for c in cells if c["center"][2] > 1.0]
         assert all(g == pytest.approx(0.42, abs=1e-6) for g in top)
-        # Erectophile under near-horizontal beams: G above spherical's 0.5, and the
-        # level mean lies between its voxels.
-        assert min(bottom) > 0.5
+        # Planophile under near-horizontal beams: G below spherical's 0.5. The near
+        # and far voxels are crossed at different angles, so they differ (one G per
+        # level would make them equal), and the level mean lies between them.
+        assert max(bottom) < 0.5
+        assert abs(bottom[0] - bottom[1]) > 0.004, bottom
         assert min(bottom) - 1e-9 <= prof[0] <= max(bottom) + 1e-9
 
     def test_profile_length_mismatch_errors(self):

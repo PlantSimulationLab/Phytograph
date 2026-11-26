@@ -361,9 +361,12 @@ class VoxelPathGtheta:
         self.path = np.zeros(self.n_cells)
         self.zen_hist = np.zeros(_TABLE_BINS)  # path inside the grid per zenith bin
 
-    def add(self, origins, ends, checkpoint=None) -> None:
+    def add(self, origins, ends, checkpoint=None, step=None) -> None:
         """March the beams origin -> end (rows of two (N, 3) arrays; an origin may be
-        one (3,) point shared by every beam). A miss's end is its far placeholder."""
+        one (3,) point shared by every beam). A miss's end is its far placeholder.
+        `step` overrides the marching step for these beams (a finer one resolves a
+        return lying just inside a voxel face)."""
+        step = self.step if step is None else float(step)
         e = np.asarray(ends, dtype=np.float64).reshape(-1, 3)
         o = np.broadcast_to(np.asarray(origins, dtype=np.float64), e.shape)
         d = e - o
@@ -385,7 +388,7 @@ class VoxelPathGtheta:
             return
         o, u, t_in, t_out = o[keep], u[keep], t_in[keep], t_out[keep]
         zbin, zfrac = _zenith_position(u)
-        n_samp = np.ceil((t_out - t_in) / self.step).astype(np.int64)
+        n_samp = np.ceil((t_out - t_in) / step).astype(np.int64)
         n_samp = np.maximum(n_samp, 1)
         csum = np.cumsum(n_samp)
         start = 0
@@ -398,8 +401,8 @@ class VoxelPathGtheta:
             beam = np.repeat(np.arange(start, stop), ns)
             first = np.repeat(np.cumsum(ns) - ns, ns)
             k = np.arange(len(beam)) - first
-            seg_a = t_in[beam] + k * self.step
-            seg_b = np.minimum(seg_a + self.step, t_out[beam])
+            seg_a = t_in[beam] + k * step
+            seg_b = np.minimum(seg_a + step, t_out[beam])
             w = seg_b - seg_a
             t_mid = 0.5 * (seg_a + seg_b)
             cell = self.locate(o[beam] + t_mid[:, None] * u[beam])

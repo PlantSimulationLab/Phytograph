@@ -10092,7 +10092,8 @@ def _prescribed_gtheta_per_cell(scans_arrays, levels, cell_centers, cell_sizes,
                                 grid_rotation_rad, column_offsets, ndiv,
                                 checkpoint=None):
     """G(theta) per cell (Helios cell order) for a prescribed leaf-angle distribution,
-    and the path-weighted mean of each z-level.
+    the path-weighted mean of each z-level, and each cell's marched path (None when
+    every level is a constant and nothing was marched).
 
     `levels` holds one `_gtheta_spec_table` result per z-level (or a single one for
     every voxel). A constant is used as given. A distribution is averaged over each
@@ -10114,7 +10115,7 @@ def _prescribed_gtheta_per_cell(scans_arrays, levels, cell_centers, cell_sizes,
     is_const = [not isinstance(lv, np.ndarray) for lv in levels]
     if all(is_const):
         vals = [float(v) for v in levels]
-        return [vals[k] for k in cell_level], vals
+        return [vals[k] for k in cell_level], vals, None
 
     # One table row per distinct level (profiles often repeat a distribution).
     rows, row_of_level = [], []
@@ -10165,10 +10166,29 @@ def _prescribed_gtheta_per_cell(scans_arrays, levels, cell_centers, cell_sizes,
             idx = order[np.r_[ts_sorted[1:] != ts_sorted[:-1], True]]
         pulses.append((xyz, origin, idx))
     total = sum(len(p[2]) for p in pulses)
-    stride = max(1, -(-total // _PRESCRIBED_G_MAX_BEAMS))
+    # A seeded random subsample, not a stride: rows come in raster order, and a stride
+    # sharing a factor with the column length would skip whole bands of the scan.
+    keep_frac = min(1.0, _PRESCRIBED_G_MAX_BEAMS / max(total, 1))
+    rng = np.random.default_rng(0)
     for xyz, origin, idx in pulses:
-        idx = idx[::stride]
-        acc.add(origin if origin.ndim == 1 else origin[idx], xyz[idx], checkpoint=checkpoint)
+        sub = idx
+        if keep_frac < 1.0:
+            sub = np.sort(rng.choice(idx, size=max(1, int(round(len(idx) * keep_frac))), replace=False))
+        acc.add(origin if origin.ndim == 1 else origin[sub], xyz[sub], checkpoint=checkpoint)
+    if keep_frac < 1.0:
+        # A voxel holding a pulse's last return that no sampled beam crossed (fine
+        # grids, sparse edges) gets its own returns' beams, so it is never left on
+        # the grid-wide fallback while it has a measurement of its own.
+        for xyz, origin, idx in pulses:
+            for c0 in range(0, len(idx), lad_gtheta._MARCH_MAX_POINTS):
+                part = idx[c0:c0 + lad_gtheta._MARCH_MAX_POINTS]
+                cell = locate(xyz[part])
+                need = part[(cell >= 0) & (acc.path[np.maximum(cell, 0)] <= 0)]
+                if len(need):
+                    # Finer steps: such a return often lies just inside the voxel's
+                    # face, closer than half a coarse step.
+                    acc.add(origin if origin.ndim == 1 else origin[need], xyz[need],
+                            checkpoint=checkpoint, step=step / 16)
 
     g = acc.finalize()
     fallback = acc.table_fallback()
@@ -10184,7 +10204,7 @@ def _prescribed_gtheta_per_cell(scans_arrays, levels, cell_centers, cell_sizes,
     for k, lv in enumerate(levels):
         if is_const[k]:
             g[cell_level == k] = float(lv)
-    return [float(x) for x in g], level_mean
+    return [float(x) for x in g], level_mean, acc.path
 
 
 class LADWoodSplit(BaseModel):
@@ -14755,10 +14775,17 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
         if gspec_levels is not None:
             _ckpt()
             _report(0.78, "Resolving G(theta) per voxel")
-            gtheta_per_cell, _level_g = _prescribed_gtheta_per_cell(
+            gtheta_per_cell, _level_g, _g_path = _prescribed_gtheta_per_cell(
                 scans_arrays, gspec_levels, cell_centers, cell_sizes,
                 grid_rotation_rad, column_offsets, (grid_nx, grid_ny, grid_nz),
                 checkpoint=_ckpt)
+            if _g_path is not None:
+                _unprobed = int(np.count_nonzero((np.asarray(hit_counts) > 0) & (_g_path <= 0)))
+                if _unprobed:
+                    warnings.append(
+                        f"G(theta): {_unprobed} voxel(s) holding returns were crossed by none "
+                        "of the beams sampled to resolve the prescribed distribution, so they "
+                        "used the grid-wide mean G(theta) instead of their own.")
             if gspec.spatial == "profile":
                 gtheta_profile_out = _level_g
             elif all(not isinstance(v, np.ndarray) for v in gspec_levels):

@@ -438,7 +438,8 @@ leaf-angle distribution / *G(θ)* yourself. Choose **Supply G(θ) directly** und
 **G(θ) source**, then pick:
 
 - **Vary with height?**
-    - **Constant** — one *G(θ)* applied to every voxel.
+    - **Constant** — one value or distribution for every voxel. A constant value is
+      used as is; a distribution still gives each voxel its own *G(θ)* (see below).
     - **Vertical profile** — *G(θ)* varies with height. You pick the method once,
       then enter its value for each z-level of the grid (level 1 = lowest band).
       Use this when leaf inclination differs between the lower and upper canopy.
