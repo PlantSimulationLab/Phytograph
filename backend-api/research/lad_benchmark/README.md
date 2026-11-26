@@ -377,10 +377,17 @@ canopy. With a background they are far worse, as in the paper's lower voxel.
 **Returns per pulse are not a real instrument's.** For pulses whose first return lies 2-12 m
 out:
 
-| | 2+ returns | most returns per pulse | spacing within a pulse (p10) | multi-return pulses with an echo > 3 m behind the first |
+| | 2+ returns | most returns per pulse | spacing within a pulse (p1 / p10) | multi-return pulses with an echo > 3 m behind the first |
 |---|---|---|---|---|
-| unregistered RIEGL olive, peach and grape scans | 5-36% | 3 | 0.16-1.3 m | 37-75% |
-| benchmark multi scans | 45-64% | the cap of 5 | 0.01-0.03 m | 0 |
+| RIEGL olive hedgerow, 5 positions (registered, from each scanner's true position) | 4-11% | 3 (4 in under 1 in 10^6) | 0.57-0.68 / 1.0-1.5 m | 53-71% |
+| benchmark multi scans | 45-64% | the cap of 5 | 0.01 / 0.01-0.03 m | 0 |
+
+The real row was first computed from one unregistered export each of olive, peach and grape,
+measuring from (0, 0, 0). Those exports are not centered on the scanner: the lines through
+each multi-return pulse's returns meet 2.1-3.1 m from it. The peach project is leaf-off, and
+the grape's leaf state could not be verified. The corrected row uses only the evergreen olive,
+with scanner positions recovered from those lines (`drafts/olive_origins.py`,
+`drafts/real_stats_v2.py`).
 
 **Earlier verifications used the other recording.** The multi-return LAD tests keep Helios'
 partial-miss rows (its default), which amounts to a background behind every pulse:

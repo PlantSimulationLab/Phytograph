@@ -429,8 +429,8 @@ remembered and pre-filled next time:
         Two settings make more returns than a terrestrial instrument does:
 
         - The default **pulse distance threshold** of 0.02 m resolves echoes
-          2 cm apart; real scans rarely separate echoes closer than about
-          0.2 m.
+          2 cm apart; in terrestrial RIEGL scans of an olive hedgerow, fewer
+          than one in a hundred echoes of a pulse were closer than 0.55 m.
         - Under a **max returns** cap the nearest returns are kept, so a wide
           beam can fill its cap with leaf echoes and lose the echo from the
           ground behind them.

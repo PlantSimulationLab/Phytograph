@@ -209,9 +209,10 @@ carries the transmitted energy. See
 
 The synthetic multi-return scans also make more returns than a terrestrial instrument
 does. With returns resolved 2 cm apart, 45–64% of pulses touching the canopy carried two
-or more returns, up to the cap of five. In RIEGL olive, peach and grape scans, 5–36% of
-pulses whose first return was 2–12 m away carried two or more, never more than three,
-and fewer than one in ten consecutive returns of a pulse were closer than 0.16 m.
+or more returns, up to the cap of five. In RIEGL scans of an olive hedgerow (five
+positions), 4–11% of pulses whose first return was 2–12 m away carried two or more,
+almost never more than three, and fewer than one in a hundred consecutive returns of a
+pulse were closer than 0.55 m.
 
 ### Leaf angles matter more than the tool
 
