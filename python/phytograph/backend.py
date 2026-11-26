@@ -760,6 +760,8 @@ class Backend:
             "dewit", "dewit": "spherical"}}``, or ``"spatial": "profile"`` with
             ``"profile": [spec per z-level]``. ``kind`` is ``constant``
             (``value``), ``dewit`` or ``beta`` (``beta_mu``, ``beta_nu``).
+            A distribution's G is resolved per voxel, from the beams crossing
+            it weighted by their path there; cells carry it as ``gtheta``.
         gtheta_estimator : {"liad", "own_beam"}, optional
             How a triangulated G(theta) is read off the mesh. ``None`` = the
             backend default, ``"liad"``: each voxel's leaf inclination

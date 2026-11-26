@@ -30,11 +30,11 @@ zenith, which is the canonical correctness check.
 
 Beam zenith
 -----------
-G(theta) depends on the beam zenith. A LiDAR acquisition fires beams over a range of
-zenith angles, so we integrate G over the *actual* distribution of beam zeniths in the
-contributing scan(s): G_eff = mean over the fired beams of G(theta_beam). The inversion
-pipeline already reconstructs a per-beam direction for every scan (static and moving
-alike), so the beam zeniths are taken straight from those directions.
+G(theta) depends on the beam zenith, and the beams cross each voxel at their own
+angles. The LAD inversion therefore uses a G per voxel (`VoxelPathGtheta`): the mean
+of G over the beams crossing that voxel, weighted by their path through it, read from
+a G-by-zenith table (`gtheta_table`). `gtheta_from_dewit` / `gtheta_from_beta` give
+the mean over an arbitrary set of beam zeniths, for callers that want one number.
 
 Beta convention
 ---------------
@@ -279,3 +279,156 @@ def gtheta_from_beta(mu: float, nu: float,
     tl = _theta_L_grid()
     dens = beta_density(mu, nu, tl)
     return _gtheta_eff(dens, np.asarray(beam_zenith, dtype=float))
+
+
+# ---------------------------------------------------------------------------
+# Per-voxel G(theta): each voxel's G from the beams that cross it
+# ---------------------------------------------------------------------------
+
+# Zenith bins of a G table, read by linear interpolation. G is smooth in the beam
+# zenith, so 1024 bins (0.09 deg) interpolate to within ~1e-6 of the integral while
+# keeping each table to a ~2 M-element kernel integral.
+_TABLE_BINS = 1024
+# Sample points per marching chunk: each holds three float64 coordinates plus a few
+# per-sample arrays, so 2 M points is ~150 MB at peak.
+_MARCH_MAX_POINTS = 2_000_000
+
+
+def gtheta_table(g_L_density: np.ndarray) -> np.ndarray:
+    """G(theta) at the centers of `_TABLE_BINS` folded beam-zenith bins over
+    [0, pi/2], for a leaf-inclination density sampled on `_theta_L_grid()`."""
+    centers = (np.arange(_TABLE_BINS) + 0.5) * (0.5 * math.pi / _TABLE_BINS)
+    return np.clip(g_of_theta(g_L_density, _theta_L_grid(), centers), 1e-4, 1.0)
+
+
+def dewit_table(name: str) -> np.ndarray:
+    """`gtheta_table` for a named de Wit distribution (raises on an unknown name)."""
+    return gtheta_table(dewit_density(name, _theta_L_grid()))
+
+
+def beta_table(mu: float, nu: float) -> np.ndarray:
+    """`gtheta_table` for a Goel-Strebel Beta(mu, nu) (raises on invalid parameters)."""
+    if not (math.isfinite(mu) and math.isfinite(nu)) or mu <= 0 or nu <= 0:
+        raise ValueError(f"Beta parameters must be finite and > 0, got mu={mu}, nu={nu}.")
+    return gtheta_table(beta_density(mu, nu, _theta_L_grid()))
+
+
+def _zenith_position(unit_dirs: np.ndarray):
+    """For each (N, 3) unit direction (up and down beams folded together), the table
+    bin below its zenith and the fraction of the way to the next bin center, for
+    linear interpolation between the two."""
+    zen = np.arccos(np.clip(np.abs(unit_dirs[:, 2]), 0.0, 1.0))
+    pos = zen * (_TABLE_BINS / (0.5 * math.pi)) - 0.5
+    lo = np.clip(np.floor(pos).astype(np.int64), 0, _TABLE_BINS - 2)
+    return lo, np.clip(pos - lo, 0.0, 1.0)
+
+
+class VoxelPathGtheta:
+    """Path-weighted G(theta) per voxel for a prescribed leaf-angle distribution.
+
+    Beer's law attenuates a beam crossing a voxel by exp(-G(theta) * LAD * s), with s
+    its path through the voxel, so the G that turns a voxel's measured attenuation into
+    leaf area is the mean of G over the beams crossing it, each weighted by its path
+    there. Every beam that crosses counts, hit or miss: a transmitted beam is as much a
+    part of the voxel's measurement as an intercepted one. A beam stops at its last
+    return, so a voxel behind it is not counted as probed by it.
+
+    One G for the whole grid cannot do this. The grid's beams change angle with height
+    and position, so one G is right on average and wrong per layer; and whichever beam
+    population it is averaged over leaks in what lies beyond the canopy (returns from
+    ground behind the grid, beams through its empty corners), which no voxel's leaves
+    see.
+
+    Beams are marched in steps of `step` (a fraction of the smallest voxel edge), each
+    sample standing for the path between it and the next; `locate` maps sample points
+    to cell indices (-1 outside), so rotated and terrain-following grids are handled by
+    whoever built it. `cell_table[i]` names which row of `tables` (one G table per
+    prescribed distribution, from `gtheta_table`) cell `i` uses.
+    """
+
+    def __init__(self, locate, n_cells: int, box_lo, box_hi, step: float,
+                 cell_table: np.ndarray, tables: np.ndarray):
+        if step <= 0:
+            raise ValueError("The marching step must be positive.")
+        self.locate = locate
+        self.n_cells = int(n_cells)
+        self.box_lo = np.asarray(box_lo, dtype=np.float64)
+        self.box_hi = np.asarray(box_hi, dtype=np.float64)
+        self.step = float(step)
+        self.cell_table = np.asarray(cell_table, dtype=np.int64)
+        self.tables = np.atleast_2d(np.asarray(tables, dtype=np.float64))
+        self.num = np.zeros(self.n_cells)
+        self.path = np.zeros(self.n_cells)
+        self.zen_hist = np.zeros(_TABLE_BINS)  # path inside the grid per zenith bin
+
+    def add(self, origins, ends, checkpoint=None) -> None:
+        """March the beams origin -> end (rows of two (N, 3) arrays; an origin may be
+        one (3,) point shared by every beam). A miss's end is its far placeholder."""
+        e = np.asarray(ends, dtype=np.float64).reshape(-1, 3)
+        o = np.broadcast_to(np.asarray(origins, dtype=np.float64), e.shape)
+        d = e - o
+        length = np.linalg.norm(d, axis=1)
+        good = length > 0
+        o, d, length = o[good], d[good], length[good]
+        u = d / length[:, None]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            t1 = (self.box_lo - o) / u
+            t2 = (self.box_hi - o) / u
+        # An axis the beam runs parallel to gives +-inf (or nan on a face): ignore it
+        # there, and require the origin inside that slab instead.
+        tlo = np.where(np.isnan(t1) | np.isnan(t2), -np.inf, np.minimum(t1, t2))
+        thi = np.where(np.isnan(t1) | np.isnan(t2), np.inf, np.maximum(t1, t2))
+        t_in = np.maximum(tlo.max(axis=1), 0.0)
+        t_out = np.minimum(thi.min(axis=1), length)
+        keep = t_out > t_in
+        if not keep.any():
+            return
+        o, u, t_in, t_out = o[keep], u[keep], t_in[keep], t_out[keep]
+        zbin, zfrac = _zenith_position(u)
+        n_samp = np.ceil((t_out - t_in) / self.step).astype(np.int64)
+        n_samp = np.maximum(n_samp, 1)
+        csum = np.cumsum(n_samp)
+        start = 0
+        while start < len(n_samp):
+            # Beams [start, stop) whose samples fit one chunk (always at least one beam).
+            base = csum[start - 1] if start > 0 else 0
+            stop = int(np.searchsorted(csum, base + _MARCH_MAX_POINTS, side="right"))
+            stop = max(stop, start + 1)
+            ns = n_samp[start:stop]
+            beam = np.repeat(np.arange(start, stop), ns)
+            first = np.repeat(np.cumsum(ns) - ns, ns)
+            k = np.arange(len(beam)) - first
+            seg_a = t_in[beam] + k * self.step
+            seg_b = np.minimum(seg_a + self.step, t_out[beam])
+            w = seg_b - seg_a
+            t_mid = 0.5 * (seg_a + seg_b)
+            cell = self.locate(o[beam] + t_mid[:, None] * u[beam])
+            ok = (cell >= 0) & (w > 0)
+            cell, w, zb, zf = cell[ok], w[ok], zbin[beam[ok]], zfrac[beam[ok]]
+            row = self.cell_table[cell]
+            g = self.tables[row, zb] * (1.0 - zf) + self.tables[row, zb + 1] * zf
+            self.num += np.bincount(cell, weights=w * g, minlength=self.n_cells)
+            self.path += np.bincount(cell, weights=w, minlength=self.n_cells)
+            self.zen_hist += np.bincount(zb, weights=w, minlength=_TABLE_BINS)
+            start = stop
+            if checkpoint is not None:
+                checkpoint()
+
+    def table_fallback(self) -> np.ndarray:
+        """Per table: G averaged over every beam's path inside the grid, the value a
+        voxel no sampled beam crossed gets (it measured nothing, so its leaf area does
+        not depend on it). With no path at all, the table's value at 57.3 deg, where G
+        depends least on leaf inclination."""
+        total = self.zen_hist.sum()
+        if total > 0:
+            return self.tables @ self.zen_hist / total
+        ref = int(math.radians(57.3) * _TABLE_BINS / (0.5 * math.pi))
+        return self.tables[:, ref].copy()
+
+    def finalize(self) -> np.ndarray:
+        """G per cell, in (0, 1]: the path-weighted mean over the beams that crossed
+        it, or its table's grid-wide fallback where none did."""
+        fb = self.table_fallback()[self.cell_table]
+        crossed = self.path > 0
+        g = np.where(crossed, self.num / np.where(crossed, self.path, 1.0), fb)
+        return np.clip(g, 1e-4, 1.0)

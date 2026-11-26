@@ -10059,10 +10059,11 @@ class GThetaOverrideSpec(BaseModel):
     profile: Optional[List[GThetaValueSpec]] = None
 
 
-def _resolve_gtheta_value_spec(spec: "GThetaValueSpec", beam_zenith) -> float:
-    """Resolve a single GThetaValueSpec to a scalar G(theta) in (0,1], deriving from a
-    distribution (de Wit / Beta) over the supplied beam-zenith samples (radians) when
-    needed. Raises ValueError on a malformed spec."""
+def _gtheta_spec_table(spec: "GThetaValueSpec"):
+    """Validate one GThetaValueSpec and return what a voxel needs from it: a float for
+    a constant G(theta), or a `lad_gtheta.gtheta_table` (G per beam-zenith bin) for a
+    de Wit or Beta distribution, which each voxel then averages over its own beams.
+    Raises ValueError on a malformed spec."""
     import lad_gtheta
     if spec is None:
         raise ValueError("A G(theta) override needs a value spec (constant/dewit/beta).")
@@ -10073,12 +10074,117 @@ def _resolve_gtheta_value_spec(spec: "GThetaValueSpec", beam_zenith) -> float:
     if spec.kind == "dewit":
         if not spec.dewit:
             raise ValueError("A de Wit G(theta) spec needs a 'dewit' distribution name.")
-        return lad_gtheta.gtheta_from_dewit(spec.dewit, beam_zenith)
+        return lad_gtheta.dewit_table(spec.dewit)
     if spec.kind == "beta":
         if spec.beta_mu is None or spec.beta_nu is None:
             raise ValueError("A Beta G(theta) spec needs both 'beta_mu' and 'beta_nu'.")
-        return lad_gtheta.gtheta_from_beta(spec.beta_mu, spec.beta_nu, beam_zenith)
+        return lad_gtheta.beta_table(spec.beta_mu, spec.beta_nu)
     raise ValueError(f"Unknown G(theta) spec kind '{spec.kind}'.")
+
+
+# Beams marched for a prescribed distribution's per-voxel G. A voxel's beams share
+# nearly one direction, so its G needs few of them: at this cap a voxel of a
+# 40 x 40 x 20 grid is still crossed a few hundred times.
+_PRESCRIBED_G_MAX_BEAMS = 200_000
+
+
+def _prescribed_gtheta_per_cell(scans_arrays, levels, cell_centers, cell_sizes,
+                                grid_rotation_rad, column_offsets, ndiv,
+                                checkpoint=None):
+    """G(theta) per cell (Helios cell order) for a prescribed leaf-angle distribution,
+    and the path-weighted mean of each z-level.
+
+    `levels` holds one `_gtheta_spec_table` result per z-level (or a single one for
+    every voxel). A constant is used as given. A distribution is averaged over each
+    voxel's own beams, weighted by their path through it (`lad_gtheta.VoxelPathGtheta`):
+    every beam crossing the voxel, transmitted or intercepted, up to its last return.
+
+    One row per pulse is marched: a multi-return pulse's returns lie on one line, so it
+    is marched once, to its farthest return, and a pulse that also struck the ground
+    counts no more than one that went to the sky. Every array is in the frame the grid
+    was built in (`lad_shift` already applied); a moving scan's rows carry their own
+    `origin_x/y/z`.
+    """
+    import numpy as np
+    import lad_gtheta
+    nx, ny, nz = (int(v) for v in ndiv)
+    n_cells = len(cell_centers)
+    cpl = max(nx * ny, 1)
+    cell_level = np.minimum(np.arange(n_cells) // cpl, len(levels) - 1)
+    is_const = [not isinstance(lv, np.ndarray) for lv in levels]
+    if all(is_const):
+        vals = [float(v) for v in levels]
+        return [vals[k] for k in cell_level], vals
+
+    # One table row per distinct level (profiles often repeat a distribution).
+    rows, row_of_level = [], []
+    for lv in levels:
+        t = np.full(lad_gtheta._TABLE_BINS, float(lv)) if not isinstance(lv, np.ndarray) else lv
+        for r, existing in enumerate(rows):
+            if np.array_equal(existing, t):
+                row_of_level.append(r)
+                break
+        else:
+            rows.append(t)
+            row_of_level.append(len(rows) - 1)
+    tables = np.vstack(rows)
+    cell_table = np.asarray(row_of_level, dtype=np.int64)[cell_level]
+
+    centers = np.array([[c.x, c.y, c.z] for c in cell_centers], dtype=np.float64)
+    sizes = np.array([[c.x, c.y, c.z] for c in cell_sizes], dtype=np.float64)
+    lo = (centers - sizes / 2).min(axis=0)
+    hi = (centers + sizes / 2).max(axis=0)
+    if abs(grid_rotation_rad) > 1e-9:
+        # The cells are the UNROTATED lattice (terrain offsets included, in z); the
+        # grid turns about its center, so bound the turned footprint by its circle.
+        pivot = centers.mean(axis=0)
+        r = float(np.hypot(*np.maximum(np.abs(lo[:2] - pivot[:2]), np.abs(hi[:2] - pivot[:2]))))
+        lo[:2], hi[:2] = pivot[:2] - r, pivot[:2] + r
+    locate = _make_cell_locator(cell_centers, cell_sizes, grid_rotation_rad,
+                                column_z_offsets=column_offsets, ndiv=(nx, ny, nz))
+    step = 0.5 * float(sizes.min())
+    acc = lad_gtheta.VoxelPathGtheta(locate, n_cells, lo, hi, step, cell_table, tables)
+
+    pulses = []
+    for s in scans_arrays:
+        xyz = np.asarray(s["xyz"], dtype=np.float64)
+        if len(xyz) == 0:
+            continue
+        labels, vals = s.get("labels") or [], s.get("vals")
+        if "origin_x" in labels and vals is not None:
+            v = np.asarray(vals)
+            origin = v[:, [labels.index(f"origin_{a}") for a in "xyz"]].astype(np.float64)
+        else:
+            origin = np.asarray(s["origin"], dtype=np.float64)
+        idx = np.arange(len(xyz))
+        if s.get("multi") and "timestamp" in labels and vals is not None:
+            ts = np.asarray(vals)[:, labels.index("timestamp")]
+            rng = np.linalg.norm(xyz - origin, axis=1)
+            order = np.lexsort((rng, ts))
+            ts_sorted = ts[order]
+            idx = order[np.r_[ts_sorted[1:] != ts_sorted[:-1], True]]
+        pulses.append((xyz, origin, idx))
+    total = sum(len(p[2]) for p in pulses)
+    stride = max(1, -(-total // _PRESCRIBED_G_MAX_BEAMS))
+    for xyz, origin, idx in pulses:
+        idx = idx[::stride]
+        acc.add(origin if origin.ndim == 1 else origin[idx], xyz[idx], checkpoint=checkpoint)
+
+    g = acc.finalize()
+    fallback = acc.table_fallback()
+    level_mean = []
+    for k, lv in enumerate(levels):
+        if is_const[k]:
+            level_mean.append(float(lv))
+            continue
+        m = cell_level == k
+        p = acc.path[m].sum()
+        level_mean.append(float(acc.num[m].sum() / p) if p > 0 else float(fallback[row_of_level[k]]))
+    # A constant level is exact, not the table's rounding of it.
+    for k, lv in enumerate(levels):
+        if is_const[k]:
+            g[cell_level == k] = float(lv)
+    return [float(x) for x in g], level_mean
 
 
 class LADWoodSplit(BaseModel):
@@ -14421,6 +14527,7 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
         # Resolved G(theta): exactly one of these is set on the supplied path.
         supplied_gtheta = None      # scalar, broadcast to every voxel
         gtheta_per_cell = None      # per-voxel list (vertical-profile override)
+        gspec_levels = None         # per z-level prescribed G (float or zenith table)
         gtheta_profile_out = None   # per z-level G(theta), echoed to the response
         # Branch-axis accumulator for G_wood, set on every path that HAS a mesh:
         # the fresh triangulation (via its streaming sink) and the reused mesh
@@ -14448,53 +14555,10 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
                     "scan or a G(theta) override (both invert from a supplied G(theta), "
                     "not a mesh).")
             if gspec is not None:
-                # Derive G(theta) from the prescribed distribution(s). Pool the per-beam
-                # zeniths across all scans (works for static and moving scans alike) so
-                # de Wit / Beta derivations reflect the actual acquisition geometry.
-                # `s["dirs"]` comes from `_directions_from_origin`, which returns
-                # SPHERICAL [radius, elevation, azimuth] (Helios cart2sphere), so the
-                # zenith must come from the elevation column — feeding this array to the
-                # Cartesian `beam_zenith_samples` divides an angle by a range in meters
-                # and collapses every beam toward 90 degrees (~-29% G error, and hence
-                # LAD error, on a planophile canopy; spherical G is 0.5 at every zenith
-                # so it alone cannot reveal the mistake).
-                # HITS ONLY. `dirs` is the vstack of hit beams AND sky/miss beams
-                # (see the miss append above, which stacks m_dirs onto dirs), but
-                # G(theta) is a LEAF-projection term: it weights the leaf-normal
-                # kernel by the zenith distribution of beams that actually met
-                # foliage. A miss hit no leaf and contributes no projection, and
-                # misses concentrate at the angles that see sky, so pooling them
-                # tilts the distribution and biases G. The size is GEOMETRY-
-                # dependent, not fixed: on the leaf-cube fixture (47% misses,
-                # but misses sharing the hits' angular spread) planophile G moves
-                # only 0.28%, while on a sweep where the sky beams are angularly
-                # distinct (25% misses above 60 deg zenith) it reaches ~12%.
-                # This is the SAME line as the spherical-vs-Cartesian bug above,
-                # from a different cause, and it shares that bug's blind spot: spherical
-                # G is 0.5 at every zenith, so a spherical-only fixture reads
-                # EXACTLY 0.0% error and cannot reveal either mistake. Any
-                # regression test here must use planophile/erectophile.
-                # Misses are legitimately present for the Beer's-law transmission
-                # denominator (LAD is the one tool that needs them) — they just
-                # must not reach this term.
-                beam_dirs = []
-                for s in scans_arrays:
-                    d = s.get("dirs")
-                    if d is None or len(d) == 0:
-                        continue
-                    s_labels, s_vals = s.get("labels"), s.get("vals")
-                    if (s_labels is not None and s_vals is not None
-                            and _MISS_SLUG in s_labels
-                            and np.asarray(s_vals).shape[0] == len(d)):
-                        hit = np.asarray(s_vals)[:, s_labels.index(_MISS_SLUG)] == 0
-                        d = np.asarray(d)[hit]
-                    if len(d) > 0:
-                        beam_dirs.append(d)
-                if beam_dirs:
-                    pooled_dirs = np.vstack(beam_dirs)
-                    beam_zen = lad_gtheta.beam_zenith_from_spherical(pooled_dirs)
-                else:
-                    beam_zen = np.array([])
+                # A prescribed leaf-angle distribution: G(theta) per voxel, from the
+                # beams that cross it (`_prescribed_gtheta_per_cell`, run once the cell
+                # geometry is known, before the inversion). Validated here so a
+                # malformed spec fails before the expensive steps.
                 if gspec.spatial == "profile":
                     if not gspec.profile:
                         raise ValueError(
@@ -14504,17 +14568,9 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
                         raise ValueError(
                             f"The G(theta) profile has {len(gspec.profile)} levels but the "
                             f"grid has {grid_nz} (nz). Supply exactly one spec per z-level.")
-                    gtheta_profile_out = [
-                        _resolve_gtheta_value_spec(lvl, beam_zen) for lvl in gspec.profile]
-                    # Expand per-z values to per-cell, using Helios's k-major cell order
-                    # (cell i -> z-level i // (nx*ny)); robust to terrain column offsets.
-                    n_cells_grid = cloud.getGridCellCount()
-                    cells_per_level = grid_nx * grid_ny
-                    gtheta_per_cell = [
-                        gtheta_profile_out[min(i // cells_per_level, grid_nz - 1)]
-                        for i in range(n_cells_grid)]
-                else:  # constant spatial mode -> one scalar
-                    supplied_gtheta = _resolve_gtheta_value_spec(gspec.spec, beam_zen)
+                    gspec_levels = [_gtheta_spec_table(lvl) for lvl in gspec.profile]
+                else:  # constant spatial mode: one distribution for every voxel
+                    gspec_levels = [_gtheta_spec_table(gspec.spec)]
             else:
                 supplied_gtheta = request.gtheta if request.gtheta is not None else 0.5
                 if request.gtheta is None:
@@ -14696,6 +14752,18 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
             cell_centers, cell_sizes, grid_rotation_rad, column_offsets,
             (grid_nx, grid_ny, grid_nz), warnings, wood_axis=wood_axis)
 
+        if gspec_levels is not None:
+            _ckpt()
+            _report(0.78, "Resolving G(theta) per voxel")
+            gtheta_per_cell, _level_g = _prescribed_gtheta_per_cell(
+                scans_arrays, gspec_levels, cell_centers, cell_sizes,
+                grid_rotation_rad, column_offsets, (grid_nx, grid_ny, grid_nz),
+                checkpoint=_ckpt)
+            if gspec.spatial == "profile":
+                gtheta_profile_out = _level_g
+            elif all(not isinstance(v, np.ndarray) for v in gspec_levels):
+                # A constant needs no per-voxel list.
+                supplied_gtheta, gtheta_per_cell = float(gspec_levels[0]), None
         _ckpt()
         _report(0.80, "Inverting Beer's law")
         gtheta_arg = None
@@ -14703,8 +14771,9 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
             # Beam-based inversion: traverses each beam from its own origin
             # (getHitOrigin), uses the supplied G(theta), no triangulation.
             # Works for moving-platform scans and static scans with a G(theta)
-            # override. A per-cell vector (vertical-profile override) is passed
-            # straight through; otherwise a single scalar is broadcast.
+            # override. A per-cell vector (a prescribed distribution, or a
+            # vertical profile of constants) is passed straight through;
+            # otherwise a single scalar is broadcast.
             gtheta_arg = gtheta_per_cell if gtheta_per_cell is not None else supplied_gtheta
         elif tri_corr is not None:
             import lad_tri_gtheta

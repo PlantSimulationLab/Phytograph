@@ -976,45 +976,118 @@ class TestLeafCubeLAD:
         assert cells[0]["gtheta"] == pytest.approx(0.30, abs=1e-4)
         assert cells[1]["gtheta"] == pytest.approx(0.70, abs=1e-4)
 
-    def test_gtheta_pools_hit_beams_only(self):
-        """G(theta) is a LEAF-projection term, so only beams that met foliage
-        may weight it. `dirs` is the vstack of hit AND sky/miss beams (LAD is
-        the one tool that legitimately carries misses, for the Beer's-law
-        transmission denominator), and this fixture is 47% misses — pooling
-        them tilts the beam-zenith distribution and biases G.
+    _SIDE_ORIGIN = (-3.0, -1.1, 0.0)
 
-        Asserted against the SHIPPED pooling, by driving the real endpoint and
-        comparing its reported G(theta) to de Wit evaluated over the hit beams
-        only. Planophile, deliberately: spherical G is 0.5 at every zenith, so
-        the suite's other override test (constant_dewit_spherical) reads an
-        exact 0.0% error whether or not misses are pooled and is mathematically
-        incapable of detecting this. Same blind spot that hid the
-        spherical-vs-Cartesian bug on this very line.
+    def _side_scan(self, tmp_path, name, wall):
+        """A fabricated single-return scan from (-3, -1.1, 0) of the grid x 0..2,
+        y -1..1, z 0..2: a 2 x 1 x 2 grid whose layers the beams cross at very
+        different zeniths (the bottom one near 90, the top one near 65). A beam
+        that crosses the grid is intercepted somewhere along its chord with
+        probability 0.35; otherwise it goes on as a miss 1 km out, or, with
+        `wall`, every other one ends on a wall at x = 4, beyond the grid."""
+        rng = np.random.default_rng(11)
+        origin = np.array(self._SIDE_ORIGIN)
+        zen = np.radians(np.linspace(55.0, 92.0, 120))
+        az = np.radians(np.linspace(0.0, 40.0, 120))
+        Z, A = np.meshgrid(zen, az, indexing="ij")
+        u = np.column_stack([(np.sin(Z) * np.cos(A)).ravel(), (np.sin(Z) * np.sin(A)).ravel(),
+                             np.cos(Z).ravel()])
+        lo, hi = np.array([0.0, -1.0, 0.0]), np.array([2.0, 1.0, 2.0])
+        with np.errstate(divide="ignore"):
+            t1, t2 = (lo - origin) / u, (hi - origin) / u
+        t_in = np.maximum(np.minimum(t1, t2).max(axis=1), 0)
+        t_out = np.maximum(t1, t2).min(axis=1)
+        crosses = t_out > t_in
+        hit = crosses & (rng.random(len(u)) < 0.35)
+        t_hit = t_in + rng.random(len(u)) * (t_out - t_in)
+        rows = []
+        n_wall = 0
+        for i in range(len(u)):
+            if hit[i]:
+                rows.append([*(origin + t_hit[i] * u[i]), 0])
+            elif wall and crosses[i] and (n_wall := n_wall + 1) % 2 == 0:
+                rows.append([*(origin + ((4.0 - origin[0]) / u[i, 0]) * u[i]), 0])
+            else:
+                rows.append([*(origin + 1000.0 * u[i]), 1])
+        path = tmp_path / f"{name}.xyz"
+        np.savetxt(path, np.asarray(rows), fmt="%.6f %.6f %.6f %d")
+        return main.HeliosScanEntry(
+            file_path=str(path), ascii_format="x y z is_miss", origin=origin.tolist(),
+            n_theta=120, n_phi=120, theta_min=55.0, theta_max=92.0,
+            phi_min=0.0, phi_max=40.0, return_type="single")
+
+    def test_prescribed_gtheta_is_per_voxel_and_ignores_the_background(self, tmp_path):
+        """A prescribed distribution's G is each voxel's own: the mean of G over the
+        beams that cross it, weighted by their path there, misses included.
+
+        This reverses an earlier rule that pooled every HIT's zenith into one G for
+        the whole grid (and excluded misses as "beams that met no leaf"). That rule
+        made G depend on what lay behind the canopy: a beam that crossed the grid
+        and struck a wall counted, the same beam going to the sky did not. On the
+        benchmark's planophile box it moved the total from -0.5% (nothing behind)
+        to -8.8% (ground behind). And one G for every voxel was wrong per layer
+        (-8% to +10% on that box), since the beams cross each layer at a
+        different angle.
+
+        Planophile, deliberately: spherical G is 0.5 at every zenith, so a
+        spherical fixture cannot see any of this.
         """
         pytest.importorskip("pyhelios")
         import lad_gtheta
-
-        d = np.loadtxt(_FIXTURE_XYZ)
-        miss = d[:, 3]
-        assert (miss != 0).any(), "fixture must carry misses for this to mean anything"
-        dirs = main._directions_from_origin(d[:, :3], np.asarray(_FIXTURE_ORIGIN, float))
-        hits_only = lad_gtheta.gtheta_from_dewit(
-            "planophile", lad_gtheta.beam_zenith_from_spherical(dirs[miss == 0]))
-        pooled = lad_gtheta.gtheta_from_dewit(
-            "planophile", lad_gtheta.beam_zenith_from_spherical(dirs))
-        # The two must be distinguishable, or this test proves nothing.
-        assert abs(hits_only - pooled) > 1e-4, (
-            "fixture geometry cannot separate the two poolings; pick another")
-
+        grid = main.HeliosGrid(center=[1.0, 0.0, 1.0], size=[2.0, 2.0, 2.0], nx=2, ny=1, nz=2)
         spec = main.GThetaOverrideSpec(
-            spatial="constant",
-            spec=main.GThetaValueSpec(kind="dewit", dewit="planophile"))
-        result = main._do_lad_computation(self._request_spec(spec))
-        assert result["success"] is True, result.get("error")
-        got = result["cells"][0]["gtheta"]
-        assert got == pytest.approx(hits_only, abs=1e-5), (
-            f"G(theta)={got} matches the miss-polluted pooling {pooled}, "
-            f"not the hits-only {hits_only}")
+            spatial="constant", spec=main.GThetaValueSpec(kind="dewit", dewit="planophile"))
+        got = {}
+        for wall in (False, True):
+            req = main.LADComputeRequest(
+                scans=[self._side_scan(tmp_path, f"side_{wall}", wall)], grid=grid,
+                lmax=0.04, max_aspect_ratio=10, min_voxel_hits=1, gtheta_spec=spec)
+            res = main._do_lad_computation(req)
+            assert res["success"] is True, res.get("error")
+            assert len(res["cells"]) == 4
+            got[wall] = {tuple(np.round(c["center"], 3)): c["gtheta"] for c in res["cells"]}
+        # 1. The wall beyond the grid changes nothing.
+        for k, g in got[False].items():
+            assert got[True][k] == pytest.approx(g, abs=1e-6), (
+                f"voxel {k}: G {got[True][k]} with a wall behind vs {g} without")
+        # 2. Each voxel's G is its own: near G at the zenith from the scanner to
+        #    its center (an independent geometric estimate), and the layers differ.
+        table = lad_gtheta.dewit_table("planophile")
+        for (x, y, z), g in got[False].items():
+            d = np.array([x, y, z]) - np.array(self._SIDE_ORIGIN)
+            zc = math.degrees(math.acos(abs(d[2]) / np.linalg.norm(d)))
+            u = np.array([[math.sin(math.radians(zc)), 0.0, math.cos(math.radians(zc))]])
+            lo_b, f = lad_gtheta._zenith_position(u)
+            g_center = table[lo_b[0]] * (1 - f[0]) + table[lo_b[0] + 1] * f[0]
+            assert g == pytest.approx(g_center, abs=0.02), (
+                f"voxel {(x, y, z)}: G {g} vs {g_center} toward its center")
+        bottom = [g for (x, y, z), g in got[False].items() if z < 1.0]
+        top = [g for (x, y, z), g in got[False].items() if z > 1.0]
+        assert min(top) - max(bottom) > 0.04, (bottom, top)
+
+    def test_prescribed_gtheta_profile_echoes_each_levels_mean(self, tmp_path):
+        """A profile of distributions: each level's voxels use their own spec, and
+        `gtheta_profile` reports each level's path-weighted mean G."""
+        pytest.importorskip("pyhelios")
+        grid = main.HeliosGrid(center=[1.0, 0.0, 1.0], size=[2.0, 2.0, 2.0], nx=2, ny=1, nz=2)
+        spec = main.GThetaOverrideSpec(spatial="profile", profile=[
+            main.GThetaValueSpec(kind="dewit", dewit="erectophile"),
+            main.GThetaValueSpec(kind="constant", value=0.42)])
+        req = main.LADComputeRequest(
+            scans=[self._side_scan(tmp_path, "side_prof", False)], grid=grid,
+            lmax=0.04, max_aspect_ratio=10, min_voxel_hits=1, gtheta_spec=spec)
+        res = main._do_lad_computation(req)
+        assert res["success"] is True, res.get("error")
+        prof = res["gtheta_profile"]
+        assert len(prof) == 2 and prof[1] == pytest.approx(0.42, abs=1e-9)
+        cells = res["cells"]
+        bottom = [c["gtheta"] for c in cells if c["center"][2] < 1.0]
+        top = [c["gtheta"] for c in cells if c["center"][2] > 1.0]
+        assert all(g == pytest.approx(0.42, abs=1e-6) for g in top)
+        # Erectophile under near-horizontal beams: G above spherical's 0.5, and the
+        # level mean lies between its voxels.
+        assert min(bottom) > 0.5
+        assert min(bottom) - 1e-9 <= prof[0] <= max(bottom) + 1e-9
 
     def test_profile_length_mismatch_errors(self):
         pytest.importorskip("pyhelios")

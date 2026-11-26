@@ -105,12 +105,20 @@ Three ways to specify it:
 
 1. **Constant value** — e.g. `G(θ) = 0.42`.
 2. **de Wit classical distribution** — pick a named family (spherical, planophile,
-   erectophile, plagiophile, extremophile, uniform); `G(θ)` is derived by
-   integrating the kernel over the **actual beam zenith angles** in your scan.
+   erectophile, plagiophile, extremophile, uniform); `G(θ)` is derived **per
+   voxel**, by integrating the kernel over the beams that cross that voxel.
 3. **Beta (μ, ν)** — Goel–Strebel parameters (the same convention used by
    [Adjust leaf angles](../workflows/adjust-leaf-angles.md) and the
    [leaf-angle de Wit fitting](../workflows/triangulate.md) on the triangulation
    side); `G(θ)` is derived as for de Wit.
+
+A voxel's *G(θ)* is the mean over every beam that crosses it, intercepted or not, each
+weighted by its path through the voxel, up to its last return. That is the *G(θ)*
+Beer's law needs for that voxel's attenuation. The beams cross each part of the canopy
+at a different angle, so voxels at different heights get different values, and nothing
+beyond the canopy (ground, walls, sky) changes them. One *G(θ)* for the whole grid,
+as earlier versions used, was right on average but off by up to ±10% per layer on a
+planophile canopy, and it shifted with what lay behind the canopy.
 
 Each can be applied **uniformly** across the grid or as a **vertical profile** (one
 method, with the parameter varying by z-level) when leaf inclination changes with

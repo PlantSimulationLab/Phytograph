@@ -448,9 +448,10 @@ leaf-angle distribution / *G(θ)* yourself. Choose **Supply G(θ) directly** und
       **Spherical (0.5)** preset is provided.
     - **de Wit** — choose a classical leaf-inclination distribution (spherical,
       planophile, erectophile, plagiophile, extremophile, uniform). *G(θ)* is
-      **derived** by integrating the Ross projection kernel over the actual
-      distribution of beam zenith angles in your scan(s) — so it reflects your
-      acquisition geometry, not a single nominal angle.
+      **derived for each voxel** by integrating the Ross projection kernel over
+      the beams that cross it, weighted by their path through it. It follows your
+      acquisition geometry voxel by voxel, so it varies across the grid even with
+      the **Constant** option, which here means one *distribution* everywhere.
     - **Beta (μ, ν)** — Goel–Strebel parameters (ν = toward-vertical weight,
       μ = toward-horizontal; mean inclination fraction ν/(ν+μ)), the same
       convention used by [Adjust leaf angles](adjust-leaf-angles.md). *G(θ)* is
@@ -458,9 +459,10 @@ leaf-angle distribution / *G(θ)* yourself. Choose **Supply G(θ) directly** und
       [Leaf-angle distributions and G(θ)](../concepts/leaf-area-density.md#leaf-angle-distributions-and-g)
       for the math.
 
-This path skips triangulation, so the **Lmax / aspect** fields are hidden. When you
-use a vertical profile, the result reports the resolved **G(θ) per level**, and the
-per-voxel *G(θ)* you read on hover varies by height accordingly.
+This path skips triangulation, so the **Lmax / aspect** fields are hidden. Hover a
+voxel to read the *G(θ)* it was inverted with. When you use a vertical profile, the
+result also reports each level's **G(θ)**: the level's constant, or for a distribution
+the mean over the level's voxels, weighted by the beams' path through them.
 
 ## Moving-platform scans
 

@@ -265,3 +265,123 @@ def test_g_eff_on_millions_of_beams_takes_well_under_a_second():
     t = time.perf_counter()
     L.gtheta_from_dewit("planophile", zen)
     assert time.perf_counter() - t < 2.0   # per-beam: ~105 s
+
+
+# ---------------------------------------------------------------------------
+# Per-voxel path-weighted G (VoxelPathGtheta)
+# ---------------------------------------------------------------------------
+
+def _two_cell_locator(lo, hi, nx):
+    """Cells split along x: index = floor((x - lo) / dx), -1 outside the box."""
+    lo, hi = np.asarray(lo, float), np.asarray(hi, float)
+    dx = (hi[0] - lo[0]) / nx
+
+    def locate(p):
+        p = np.asarray(p, float)
+        inside = np.all((p >= lo) & (p < hi), axis=1)
+        out = np.full(len(p), -1, dtype=np.int64)
+        out[inside] = np.floor((p[inside, 0] - lo[0]) / dx).astype(np.int64)
+        return out
+    return locate
+
+
+def _acc(nx=2, step=0.01, tables=None, cell_table=None):
+    lo, hi = (0.0, 0.0, 0.0), (2.0, 1.0, 1.0)
+    if tables is None:
+        tables = L.dewit_table("planophile")[None, :]
+    if cell_table is None:
+        cell_table = np.zeros(nx, dtype=np.int64)
+    return L.VoxelPathGtheta(_two_cell_locator(lo, hi, nx), nx, lo, hi, step,
+                             cell_table, tables)
+
+
+def _table_at(table, zen_deg):
+    u = np.array([[math.sin(math.radians(zen_deg)), 0.0, math.cos(math.radians(zen_deg))]])
+    lo, f = L._zenith_position(u)
+    return float(table[lo[0]] * (1 - f[0]) + table[lo[0] + 1] * f[0])
+
+
+def test_voxel_path_g_weights_each_beam_by_its_path_in_the_voxel():
+    """Two beams cross cell 0: a horizontal one (zenith 90) that returns 0.3 m in,
+    and a steep one (zenith ~7.6) that crosses its full 1 m height (~1.009 m). The
+    voxel's G is their path-weighted mean, well away from the plain mean."""
+    t = L.dewit_table("planophile")
+    acc = _acc()
+    acc.add((-1.0, 0.5, 0.5), (0.3, 0.5, 0.5))
+    acc.add((0.5, 0.5, -1.0), (0.9, 0.5, 2.0))      # rises 3 m per 0.4 m in x
+    g = acc.finalize()
+    g90, gst = _table_at(t, 90.0), _table_at(t, math.degrees(math.atan2(0.4, 3.0)))
+    s_steep = math.hypot(0.4 / 3.0, 1.0)
+    want = (0.3 * g90 + s_steep * gst) / (0.3 + s_steep)
+    assert abs(want - 0.5 * (g90 + gst)) > 0.05, "fixture cannot tell the two means apart"
+    assert acc.path[0] == pytest.approx(0.3 + s_steep, abs=0.02)
+    assert g[0] == pytest.approx(want, abs=3e-3)
+
+
+def test_voxel_path_g_stops_a_beam_at_its_return():
+    """A beam whose last return lies in cell 0 never probed cell 1 behind it."""
+    acc = _acc()
+    acc.add((-1.0, 0.5, 0.5), (0.5, 0.5, 0.5))   # ends halfway into cell 0
+    assert acc.path[0] == pytest.approx(0.5, abs=0.011)
+    assert acc.path[1] == 0.0
+
+
+def test_voxel_path_g_ignores_what_lies_beyond_the_grid():
+    """Ending at a wall 3 m past the grid or at a miss 1 km out marches the same
+    path through the grid, so the voxel G cannot depend on the background."""
+    rng = np.random.default_rng(3)
+    o = np.array([-2.0, 0.5, 2.5])
+    targets = np.column_stack([rng.uniform(0, 2, 400), rng.uniform(0, 1, 400), rng.uniform(0, 1, 400)])
+    u = (targets - o) / np.linalg.norm(targets - o, axis=1)[:, None]
+    wall = o + u * ((5.0 - o[0]) / u[:, 0])[:, None]   # plane x = 5
+    sky = o + u * 1000.0
+    a, b = _acc(), _acc()
+    a.add(o, wall)
+    b.add(o, sky)
+    np.testing.assert_allclose(a.finalize(), b.finalize(), rtol=0, atol=1e-12)
+
+
+def test_voxel_path_g_chunking_does_not_change_the_result(monkeypatch):
+    rng = np.random.default_rng(5)
+    o = np.array([-2.0, 0.5, 2.5])
+    ends = np.column_stack([rng.uniform(3, 6, 300), rng.uniform(-1, 2, 300), rng.uniform(-2, 0, 300)])
+    whole = _acc()
+    whole.add(o, ends)
+    monkeypatch.setattr(L, "_MARCH_MAX_POINTS", 50)
+    chunked = _acc()
+    chunked.add(o, ends)
+    np.testing.assert_allclose(chunked.num, whole.num, rtol=1e-12)
+    np.testing.assert_allclose(chunked.path, whole.path, rtol=1e-12)
+
+
+def test_voxel_path_g_axis_parallel_beam_and_uncrossed_cell():
+    """A beam running exactly along y (parallel to two slab pairs) is still marched;
+    a cell nothing crosses gets the grid-wide path-weighted fallback, finite."""
+    t = L.dewit_table("erectophile")
+    acc = _acc(nx=4, tables=t[None, :], cell_table=np.zeros(4, dtype=np.int64))
+    acc.add((0.25, -1.0, 0.5), (0.25, 3.0, 0.5))   # cell 0 only, zenith 90
+    g = acc.finalize()
+    assert acc.path[0] == pytest.approx(1.0, abs=0.011)
+    assert np.all(np.isfinite(g)) and np.all((g > 0) & (g <= 1))
+    assert g[3] == pytest.approx(_table_at(t, 90.0), abs=1e-3)   # fallback = the only path's G
+
+
+def test_voxel_path_g_uses_each_cells_own_table():
+    """A profile: cell 0 planophile, cell 1 erectophile, same horizontal beam."""
+    tp, te = L.dewit_table("planophile"), L.dewit_table("erectophile")
+    acc = _acc(tables=np.vstack([tp, te]), cell_table=np.array([0, 1]))
+    acc.add((-1.0, 0.5, 0.5), (5.0, 0.5, 0.5))
+    g = acc.finalize()
+    assert g[0] == pytest.approx(_table_at(tp, 90.0), abs=1e-6)
+    assert g[1] == pytest.approx(_table_at(te, 90.0), abs=1e-6)
+
+
+def test_gtheta_table_interpolates_the_integral():
+    tl = L._theta_L_grid()
+    z = np.linspace(0.02, math.pi / 2 - 0.02, 500)
+    u = np.column_stack([np.sin(z), np.zeros_like(z), np.cos(z)])
+    lo, f = L._zenith_position(u)
+    for name in ("planophile", "erectophile", "plagiophile"):
+        t = L.dewit_table(name)
+        exact = L.g_of_theta(L.dewit_density(name, tl), tl, z)
+        np.testing.assert_allclose(t[lo] * (1 - f) + t[lo + 1] * f, exact, atol=1e-5)

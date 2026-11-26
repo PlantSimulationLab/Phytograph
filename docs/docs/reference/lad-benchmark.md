@@ -282,11 +282,14 @@ The test numbers are from the method as frozen before the run. Since then, each 
 averages only the scanners with returns in that voxel (on the 59 development cases this
 moved no result by more than 0.07 points).
 
-**Prescribed G is one value per grid.** When you prescribe a distribution, Phytograph
-applies one G, averaged over all the beams, to every voxel. AMAPVox and VoxLAD_RT use each
-voxel's own beam angle. Totals agree, but on a strongly non-spherical canopy
-Phytograph's vertical profile is off by up to ±10% per layer (planophile box), where the
-others stay within ±2%.
+**Prescribed G was one value per grid (fixed since).** In the test run, a prescribed
+distribution gave one G, averaged over the beams' returns, for every voxel. AMAPVox and
+VoxLAD_RT use each voxel's own beam angle. Totals agreed, but on a strongly non-spherical
+canopy Phytograph's vertical profile was off by up to ±10% per layer (planophile box), where
+the others stayed within ±2%. That G also shifted with what lay behind the canopy: a ground
+plane moved the box from −0.5% to −8.8%. Phytograph now resolves a prescribed distribution
+per voxel. On the dev split, the box reads −0.3% with every layer within ±2%, with or
+without ground. The frozen results above are from the one-G version.
 
 ### Phytograph's own pieces
 
@@ -344,6 +347,6 @@ pulses per second here; AMAPVox and Phytograph trace in compiled code.
     scanners inside the plot; here they stand outside.
   - VoxLAD_RT's site-calibrated occlusion and clumping corrections (its File 13) were
     not applied, since they are calibrated to its authors' forest plots.
-- **Three Phytograph limitations** found here are open: triangulated G, one prescribed G
-  per grid, and the dense-voxel cap. See the repository's benchmark README for the
-  evidence.
+- **Three Phytograph limitations** were found here. One prescribed G per grid has since
+  been fixed. Triangulated G and the dense-voxel cap are open. See the repository's
+  benchmark README for the evidence.

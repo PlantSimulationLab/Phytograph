@@ -206,6 +206,8 @@ all beam zeniths, to every voxel; AMAPVox and VoxLAD_RT evaluate G at each voxel
 angle. On the planophile box the totals agree (-0.5% vs -0.4%), but Phytograph's layers run
 from -8% (bottom, true G 0.269 vs 0.292 applied) to +10% (top, true G 0.319), where AMAPVox
 stays within +-2%. A per-voxel G from each voxel's own beam zeniths would remove it.
+(Since built into the backend: see "Post-freeze: per-voxel prescribed G" below. The frozen
+results describe the one-G version.)
 
 **Clumping.** With the true leaf angles every tool read the plants 15-40% low at 0.5 m (olive
 -15%, almond -20%, walnut -23%, row -40%), more at 1 m, less at 0.25 m. Moving each leaf to a
@@ -806,6 +808,42 @@ dialog and the Python client; the user chose it everywhere, knowing that multi-r
 totals get worse until the multi-return defect is fixed. Helios's per-beam average stays
 selectable as "own_beam". The fit ("fit") is API-only and experimental, and its leaf-cube
 failure is pinned as a strict xfail. The test split is now spent on the estimators.
+
+
+## Post-freeze: per-voxel prescribed G (dev split, not part of the frozen protocol)
+
+The test run used one prescribed G for the whole grid. It averaged G over the zenith of every
+return left after the frustum cull, misses excluded: the returns inside the grid plus the
+returns beyond it of beams that crossed it. That made G depend on what lies behind the canopy
+(a beam ending on ground counts, the same beam ending in the sky does not), on top of the
+one-G-per-grid layer bias above. The backend now resolves a prescribed distribution per voxel
+(`lad_gtheta.VoxelPathGtheta`, `main._prescribed_gtheta_per_cell`):
+- **Which beams:** G is averaged over every beam crossing the voxel, intercepted or not, each
+  weighted by its path there, up to its last return.
+- **One per pulse:** a multi-return pulse is marched once, to its farthest return.
+- **Cost:** 0.2 to 0.4 s on these grids, with at most 200,000 beams marched.
+
+Dev split, exact single-ray scans at 0.5 m, true beta distribution. "Ground" adds the
+benchmark's ground plane at -0.3 m and "walls" adds walls around the plot:
+
+| scene, background | one G (before): total | per-voxel G: total, layers, voxel RMSE |
+|---|---|---|
+| box_plano, none | -0.5% (layers -8 to +10%) | -0.3%, -2 to +1%, 0.078 |
+| box_plano, ground | -8.8% | -0.3%, -2 to +1%, 0.078 |
+| box_plano, walls | -6.0% | not run |
+| almond, none / ground | -20.4% / -22.8% | -20.0% / -20.0%, RMSE 0.382 |
+| almond_shuf, none / ground | not run | -10.2% / -10.2%, RMSE 0.236 |
+
+- **The background no longer changes anything:** per-voxel results are identical with and
+  without ground.
+- **Clumping remains:** the plants still read low, which G cannot fix.
+- **The LAD-5 override costs the plants a little more:** a few dense voxels (3 on
+  almond_shuf, 1 on almond) exceed LAD 5, where the inversion's linear override reads low.
+  Without it, almond_shuf would read -7.7% (RMSE 0.135) and almond -19.2%; every other voxel
+  is identical (`g_pervoxel_diag.py` in the drafts).
+- **Spherical runs are unchanged:** G is 0.5 at every zenith.
+- **The frozen "beta" config no longer reproduces bit for bit:** it ran the one-G version,
+  which is commit `a62485d8` and earlier.
 
 ## Running
 
