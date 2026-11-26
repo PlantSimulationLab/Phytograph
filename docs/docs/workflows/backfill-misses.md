@@ -60,6 +60,12 @@ result.
     ineligible until you set one. Set the scan position (or import scan
     parameters / a Helios XML `<scan>`) first, then run Backfill Misses.
 
+    A position can also be set but wrong: some exports are not centered on
+    the scanner. For a static multi-return scan, Backfill Misses checks the
+    position against where the scan's pulses point back to, and warns with
+    the fitted coordinates when they disagree (see
+    [the origin check](../concepts/scans.md#the-origin-is-checked-against-multi-return-pulses)).
+
     A **moving-platform** scan is the exception: its per-beam emission origins
     come from the trajectory, so it doesn't depend on a single static apex.
 

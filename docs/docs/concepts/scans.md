@@ -111,6 +111,30 @@ them silently.
   **moving-platform** scan (drone / ground robot / tractor). Imported from
   a trajectory file; see *Moving-platform scans* below.
 
+### The origin is checked against multi-return pulses
+
+Everything Phytograph derives from a scan's beams starts at its **origin**:
+each beam's direction, the sky/miss points
+[Backfill Misses](../workflows/backfill-misses.md) recovers, and the path
+lengths in [leaf area density](leaf-area-density.md). A wrong origin gives
+confidently wrong results, not an error. It is easy to get wrong, because
+some exports are not centered on the scanner. RIEGL "unregistered" LAS files
+have been measured 2–18 m off.
+
+A multi-return scan carries its own answer. The returns of one pulse lie on a
+single line through the scanner, so the lines through all of its
+multi-return pulses meet where the scanner stood (within a few millimeters on
+real scans). For any static scan with `timestamp` and `target_count`,
+**Compute LAD** and **Backfill Misses** fit that meeting point. They warn
+when the lines miss the origin you set by more than 2 cm, and by far more
+than they miss their own meeting point. The warning gives the fitted point's
+coordinates: set the scan's **Origin** to them and run again. If Backfill
+Misses fails on such a scan with an error about rounded timestamps, the
+wrong origin is the more likely cause, and the error says so.
+
+A single-return scan, or one without per-pulse columns, cannot be checked
+this way.
+
 ### Return type is detected, not declared
 
 A scan's **return type** (single- vs multi-return) is **read from the point

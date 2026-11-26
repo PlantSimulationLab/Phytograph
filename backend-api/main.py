@@ -12237,6 +12237,110 @@ def _audit_pulse_columns(timestamps, target_count=None, target_index=None,
     return out
 
 
+# The scan-origin check. The returns of one pulse lie on one line through the scanner, so the
+# lines through a scan's multi-return pulses meet at the scanner's true position. Exports are
+# not always centered on it: RIEGL "unregistered" LAS files measured 2-3 m (olive) and 7-18 m
+# (vineyard) off, while their pulse lines met within 2 mm of a single point. Every beam
+# direction, miss and path length in LAD and Backfill Misses comes from the scan origin, so a
+# wrong one gives confidently wrong results (and makes Helios's timestamp check blame rounded
+# GPS times). The warning fires when the lines miss the declared origin by more than
+# _ORIGIN_CHECK_MISS_M (median), four times the 5 mm emission offset Helios's timestamp check
+# allows for a real beam, and by several times more than they miss their own meeting point.
+_ORIGIN_CHECK_MISS_M = 0.02
+_ORIGIN_CHECK_MIN_LINES = 50
+_ORIGIN_CHECK_MAX_LINES = 200_000
+_ORIGIN_CHECK_MIN_SPAN_M = 1.0
+
+
+def _fit_pulse_origin(xyz, labels, vals, declared_origin) -> Optional[dict]:
+    """Least-squares meeting point of the lines through each multi-return pulse's returns.
+
+    Pulses are the rows sharing a timestamp, kept when complete (rows = target_count >= 2)
+    and when their nearest and farthest returns are at least _ORIGIN_CHECK_MIN_SPAN_M
+    apart. Misses (is_miss != 0) are ignored. Returns None when the scan carries no
+    timestamp/target_count, has too few such pulses, or their lines are too nearly parallel
+    to meet at a point. Otherwise a dict with the point, the number of lines, and the median
+    distance of the lines from the point and from `declared_origin`."""
+    import numpy as np
+    if vals is None or not labels or "timestamp" not in labels or "target_count" not in labels:
+        return None
+    ts = vals[:, labels.index("timestamp")]
+    tc = vals[:, labels.index("target_count")]
+    keep = np.isfinite(ts) & np.isfinite(tc)
+    if _MISS_SLUG in labels:
+        keep &= vals[:, labels.index(_MISS_SLUG)] == 0
+    if int(keep.sum()) < 2 * _ORIGIN_CHECK_MIN_LINES:
+        return None
+    p, ts, tc = np.asarray(xyz, np.float64)[keep], ts[keep], tc[keep]
+    o_decl = np.asarray(declared_origin, np.float64)
+    rng = np.linalg.norm(p - o_decl, axis=1)
+    order = np.lexsort((rng, ts))
+    p, ts, tc = p[order], ts[order], tc[order]
+    _, start, cnt = np.unique(ts, return_index=True, return_counts=True)
+    multi = (cnt >= 2) & (cnt == np.rint(tc[start]))
+    a = p[start[multi]]
+    b = p[start[multi] + cnt[multi] - 1]
+    v = b - a
+    span = np.linalg.norm(v, axis=1)
+    ok = span >= _ORIGIN_CHECK_MIN_SPAN_M
+    a, u = a[ok], v[ok] / span[ok, None]
+    if len(a) < _ORIGIN_CHECK_MIN_LINES:
+        return None
+    if len(a) > _ORIGIN_CHECK_MAX_LINES:
+        pick = np.linspace(0, len(a) - 1, _ORIGIN_CHECK_MAX_LINES).astype(np.int64)
+        a, u = a[pick], u[pick]
+
+    def _solve(a, u):
+        P = np.eye(3)[None] - u[:, :, None] * u[:, None, :]
+        A = P.sum(axis=0)
+        w = np.linalg.eigvalsh(A)
+        if w[0] < 1e-3 * len(a):            # lines nearly parallel: no meeting point to speak of
+            return None
+        return np.linalg.solve(A, (P @ a[:, :, None]).sum(axis=0)[:, 0])
+
+    def _dist(c, a, u):
+        return np.linalg.norm(np.cross(c - a, u), axis=1)
+
+    c = _solve(a, u)
+    if c is None:
+        return None
+    for _ in range(3):                       # trim lines far from the estimate, refit
+        d = _dist(c, a, u)
+        sel = d < max(0.05, 3.0 * float(np.median(d)))
+        if int(sel.sum()) < _ORIGIN_CHECK_MIN_LINES:
+            break
+        c2 = _solve(a[sel], u[sel])
+        if c2 is None:
+            break
+        c = c2
+    return {"point": [float(x) for x in c], "n_lines": int(len(a)),
+            "median_miss_fit_m": float(np.median(_dist(c, a, u))),
+            "median_miss_declared_m": float(np.median(_dist(o_decl, a, u)))}
+
+
+def _origin_mismatch_warning(fit: Optional[dict], declared_origin, label: str) -> Optional[str]:
+    """A plain-language warning when a scan's multi-return pulses point back to somewhere
+    other than its declared origin (see _fit_pulse_origin), else None."""
+    import numpy as np
+    if not fit:
+        return None
+    miss_decl, miss_fit = fit["median_miss_declared_m"], fit["median_miss_fit_m"]
+    if not (miss_decl > _ORIGIN_CHECK_MISS_M and miss_decl > 5.0 * miss_fit):
+        return None
+    pt = fit["point"]
+    off = float(np.linalg.norm(np.asarray(pt) - np.asarray(declared_origin, np.float64)))
+    return (
+        f"{label}: its multi-return pulses point back to ({pt[0]:.3f}, {pt[1]:.3f}, {pt[2]:.3f}), "
+        f"{off:.2f} m from the scan origin set for it ({float(declared_origin[0]):.3f}, "
+        f"{float(declared_origin[1]):.3f}, {float(declared_origin[2]):.3f}). The returns of each "
+        f"pulse lie on a line through the scanner; across {fit['n_lines']:,} pulses those lines "
+        f"pass a median {miss_fit * 1000:.1f} mm from that point but {miss_decl:.2f} m from the "
+        "origin set. Beam directions, misses and path lengths all come from the scan origin, so "
+        "leaf area density and Backfill Misses results are unreliable until it is corrected: set "
+        "the scan position to that point. Some exports (RIEGL \"unregistered\" LAS, for example) "
+        "are not centered on the scanner.")
+
+
 def _pulse_audit_warnings(audit: Optional[dict], label: str, *,
                           at_import: bool, stripped: bool = False) -> List[str]:
     """Plain-language warnings for an `_audit_pulse_columns` result."""
@@ -14042,6 +14146,12 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
                 # be hundreds of km away, dropped every beam, and the static scan
                 # silently contributed nothing. (Static-ONLY requests leave
                 # `lad_shift` None and are byte-for-byte unchanged.)
+                # Before any shift, so the fitted point is in the user's frame.
+                _origin_warning = _origin_mismatch_warning(
+                    _fit_pulse_origin(xyz, labels, vals, origin), origin,
+                    f"Scan '{getattr(scan_entry, 'label', None) or os.path.basename(scan_entry.file_path or '') or scan_idx + 1}'")
+                if _origin_warning:
+                    warnings.append(_origin_warning)
                 if lad_shift is not None:
                     xyz = xyz - lad_shift
                     origin = np.asarray(origin, dtype=np.float64) - lad_shift
@@ -39413,6 +39523,12 @@ def _do_backfill_misses(sess, request, xyz, dirs, labels, vals, flags, progress=
                               "timestamp to join returns to its trajectory; re-import "
                               "a format that retains per-point timestamps.")}
 
+    # A static scan's origin is checked against where its multi-return pulses point back to
+    # (see _fit_pulse_origin): a wrong origin misplaces every miss, and it also trips Helios's
+    # timestamp check, whose error would blame rounded GPS times.
+    origin_warning = None if moving else _origin_mismatch_warning(
+        _fit_pulse_origin(xyz, labels, vals, origin), origin, "This scan")
+
     # Choose the reconstruction path by what we feed the cloud. The C++ dispatcher
     # auto-selects row/column whenever BOTH 'row'/'column' and 'timestamp' exist,
     # but the row/column path is brittle — it errors when the grid is too sparse
@@ -39523,7 +39639,8 @@ def _do_backfill_misses(sess, request, xyz, dirs, labels, vals, flags, progress=
                       "re-import a format that retains misses (E57 / structured PLY).")
         return {"backfilled": 0, "miss_count": 0, "has_misses": False,
                 "scan_origin": list(origin), "already_had_misses": False,
-                "error": f"Could not reconstruct sky/miss points for this scan: {msg}. {advice}"}
+                "error": (f"Could not reconstruct sky/miss points for this scan: {msg}. {advice}"
+                          + (f" Check the scan origin first. {origin_warning}" if origin_warning else ""))}
 
     # The gapfill itself is one opaque C++ call — report an INDETERMINATE stage
     # (None fraction → pulsing bar, like LAD's ray-trace step) so the UI shows
@@ -39631,7 +39748,7 @@ def _do_backfill_misses(sess, request, xyz, dirs, labels, vals, flags, progress=
         "already_had_misses": False,
         "miss_octree_cache_id": miss_cache_id,
         "restored_deleted_hits": int(n_restored),
-        "warnings": _backfill_warnings(
+        "warnings": ([origin_warning] if origin_warning else []) + _backfill_warnings(
             flags, stripped_by_helios=stripped_by_helios,
             placed_by_direction=placed_by_direction),
     }
