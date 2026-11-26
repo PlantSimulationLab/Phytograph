@@ -794,6 +794,13 @@ version it measured):**
 On multi-return scans Helios's high G partly cancels the separate multi-return
 overestimate; with LIAD the G is close and that defect shows.
 
+**Harness and timing after the default changed.** `run_phytograph.py`'s `"tri"` config now
+pins `gtheta_estimator="own_beam"`, the estimator the frozen protocol ran, so the published
+"triangulated G" results stay reproducible; `"tri_liad"` runs the new default.
+`time_gtheta.py` times both as `time_tools.py` does (seven leaf-only test scenes, base scan,
+0.5 m, single-threaded, auto-Lmax triangulation plus inversion,
+`results/test_time_gtheta.csv`): median 3.54 s own beam, 3.58 s LIAD.
+
 Status (2026-11-25): `gtheta_estimator="liad"` is the default in the backend, the LAD
 dialog and the Python client; the user chose it everywhere, knowing that multi-return LAD
 totals get worse until the multi-return defect is fixed. Helios's per-beam average stays

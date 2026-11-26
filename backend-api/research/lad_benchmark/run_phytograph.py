@@ -45,7 +45,7 @@ CONFIGS = ("tri", "beta", "sph")
 ABLATION_CONFIGS = ("fill", "first_beta", "nowood_beta", "gapfill_beta")
 
 
-VARIANT_OF = {"tri": "full", "beta": "full", "sph": "full", "fill": "full",
+VARIANT_OF = {"tri": "full", "tri_liad": "full", "beta": "full", "sph": "full", "fill": "full",
               "first_beta": "first", "nowood_beta": "nowood", "gapfill_beta": "hitsonly"}
 
 
@@ -189,6 +189,12 @@ def _request(main, split, scene, scan, voxel, config, lmax=None, backfill_log=No
             kind="dewit", dewit="spherical"))
     elif config == "fill":
         kw["fill_occluded"] = True
+    # The frozen protocol's "tri" is Helios's per-beam G, the app default when it was run;
+    # the default has since become the leaf-angle-distribution G ("tri_liad").
+    if config in ("tri", "fill"):
+        kw["gtheta_estimator"] = "own_beam"
+    elif config == "tri_liad":
+        kw["gtheta_estimator"] = "liad"
     if lmax is not None:
         kw["lmax"] = lmax
     return main.LADComputeRequest(scans=entries, grid=grid, **kw), entries, grid
