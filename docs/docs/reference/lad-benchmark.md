@@ -212,7 +212,7 @@ does. With returns resolved 2 cm apart, 45–64% of pulses touching the canopy c
 or more returns, up to the cap of five. In RIEGL scans of an olive hedgerow (five
 positions) and a vineyard (three), 4–17% of pulses whose first return was 2–12 m away
 carried two or more, almost never more than three, and fewer than one in a hundred
-consecutive returns of a pulse were closer than 0.55 m.
+consecutive returns of a pulse were closer than 0.5 m.
 
 ### Leaf angles matter more than the tool
 
