@@ -2,3 +2,7 @@ mkdocs==1.6.1
 mkdocs-material==9.5.44
 mkdocstrings[python]==1.0.4
 pymdown-extensions==10.12
+# Pygments is pulled in by mkdocs-material; pinned because 2.20 breaks
+# pymdown-extensions 10.12's highlighter (HtmlFormatter gets filename=None and
+# html.escape(None) raises), which fails the build on guide/scripting.md.
+Pygments==2.19.2
