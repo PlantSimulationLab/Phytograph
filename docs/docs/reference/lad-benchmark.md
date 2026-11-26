@@ -319,7 +319,7 @@ medians and include reading the input:
 | Tool | Time per scene | Of which runtime start-up |
 |---|---|---|
 | Phytograph, prescribed G(θ) | 2.6 s | — (in-process; backend import 1.7 s once) |
-| Phytograph, triangulated G(θ) | 3.5 s | — |
+| Phytograph, triangulated G(θ) (leaf angle distribution; former per-beam average 3.5 s) | 3.6 s | — |
 | AMAPVox (Java voxelization + R) | 6.8 s | ~3.8 s (JVM 0.3 s, R 3.5 s) |
 | VoxLAD_RT (MATLAB ray tracing + statistics) | 130 s | ~23 s (two MATLAB starts) |
 
