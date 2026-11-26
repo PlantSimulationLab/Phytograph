@@ -736,12 +736,22 @@ seen from the side still 30-60% high.
 **Amendments after the test-split run (2026-11-25; dev only, the test table above is the
 version it measured):**
 
-1. **Wood on a reused mesh.** The app normally inverts on a REUSED mesh, whose vertices the
-   renderer rounds to 5 decimals. The exact vertex match then labeled 18 wood triangles where
-   the fresh mesh had 10,771 (dev almond_wood), so wood stayed in the histogram and was then
-   blended in again. Fixed with a nearest-point fallback within 0.1 mm. Fresh and reused now
-   exclude the same 10,771 triangles, with per-voxel G within a median 0.001. Pinned by
-   `test_rounded_reused_mesh_still_excludes_wood`.
+1. **Wood on a reused mesh** (corrected 2026-11-26). The first version of this amendment
+   said the app's reused mesh has rounded vertices, so the exact vertex match found 18 wood
+   triangles where a fresh mesh had 10,771. That was an artifact of the check itself, which
+   rounded the vertices the way an older triangulation export did. The current export
+   ships each vertex's actual value, so the app's reuse path matches exactly; the wood
+   E2E's "measured" G_wood depends on it. What remains:
+   - **Fallback.** A 0.1 mm nearest-point lookup, as a safety net for a mesh that is not
+     bit-identical (+0.42 GB and about 12 us per triangle at 13 M classified points, paid
+     only then).
+   - **Guard.** If even that labels too few vertices, the run warns and does not blend
+     wood back in on top of a G that still contains it.
+   - **Speed.** The exact lookup now sorts its queries: 3 M triangles against 13 M points
+     went from 22.6 s to 3.4 s.
+
+   Pinned by `test_rounded_reused_mesh_still_excludes_wood` and
+   `test_unmatchable_reused_mesh_keeps_wood_in_and_does_not_blend_it_twice`.
 2. **Scanner weights.** The frozen version averaged a voxel's G equally over every scanner,
    including ones that never reached it. That is harmless with the benchmark's four scanners,
    but not in a 13- or 26-scan project.

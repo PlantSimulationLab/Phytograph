@@ -13312,7 +13312,7 @@ class _WoodTriangleClassifier:
     """
 
     __slots__ = ("_keys_sorted", "_order", "_classes", "_acc", "_rng", "_seen", "_used",
-                 "_queried", "_matched", "_pts", "_tree")
+                 "_queried", "_matched", "_pts", "_tree", "_lab_queried", "_lab_matched")
 
     def __init__(self, points, classes):
         import numpy as np
@@ -13320,6 +13320,8 @@ class _WoodTriangleClassifier:
         pts = np.ascontiguousarray(np.asarray(points, dtype=np.float32)[:, :3])
         self._pts = pts      # kept for the tolerance lookup a rounded mesh needs
         self._tree = None
+        self._lab_queried = 0    # vertices any_wood_vertex was asked to label
+        self._lab_matched = 0    # ...that it found a classified point for
         keys = self._hash(pts)
         self._order = np.argsort(keys, kind="stable")
         self._keys_sorted = keys[self._order]
@@ -13330,6 +13332,18 @@ class _WoodTriangleClassifier:
         self._used = 0       # triangles sampled and classified
         self._queried = 0    # vertices looked up
         self._matched = 0    # ...that are bit-identical to a source point
+
+    def _positions(self, keys):
+        """searchsorted of ``keys`` into the sorted point keys, in SORTED query order:
+        the same answer as a direct call, ten times faster on a large cloud (measured
+        1.49 s -> 0.15 s for 600k vertices into 13 M points), since sorted queries walk
+        the table in order instead of missing cache on every lookup."""
+        import numpy as np
+        o = np.argsort(keys, kind="stable")
+        pos = np.empty(len(keys), dtype=np.int64)
+        pos[o] = np.searchsorted(self._keys_sorted, keys[o])
+        np.clip(pos, 0, len(self._keys_sorted) - 1, out=pos)
+        return pos
 
     @staticmethod
     def _hash(xyz):
@@ -13360,8 +13374,7 @@ class _WoodTriangleClassifier:
 
         flat = np.ascontiguousarray(v.reshape(-1, 3), dtype=np.float32)
         keys = self._hash(flat)
-        pos = np.searchsorted(self._keys_sorted, keys)
-        np.clip(pos, 0, len(self._keys_sorted) - 1, out=pos)
+        pos = self._positions(keys)
         # `searchsorted` returns an insertion point, not a hit: a vertex that is
         # not bit-identical to a source point lands on whichever point sits next
         # in HASH order, i.e. a random one. Such a vertex has no class.
@@ -13387,16 +13400,17 @@ class _WoodTriangleClassifier:
             return np.zeros(0, dtype=bool)
         flat = np.ascontiguousarray(v.reshape(-1, 3), dtype=np.float32)
         keys = self._hash(flat)
-        pos = np.searchsorted(self._keys_sorted, keys)
-        np.clip(pos, 0, len(self._keys_sorted) - 1, out=pos)
+        pos = self._positions(keys)
         matched = self._keys_sorted[pos] == keys
         lab = np.where(matched, self._classes[self._order[pos]], -1)
         if matched.mean() < _WOOD_AXIS_MIN_MATCH_RATE:
-            # A REUSED mesh: the renderer stores vertices rounded to 5 decimals in the
-            # cloud's stored frame, so they are not bit-identical to the points and the
-            # exact match finds almost nothing (measured: 18 wood triangles where the
-            # fresh mesh had 10,771). Fall back to the nearest source point within
-            # 0.1 mm, far above that rounding and far below any point spacing.
+            # Safety net for a mesh whose vertices are NOT bit-identical to the points.
+            # The app's own reuse path is exact (the triangulation export ships each
+            # vertex's actual value, which the wood E2E's 'measured' G_wood relies on),
+            # but a mesh rounded or moved through another frame would otherwise label no
+            # wood at all. Fall back to the nearest source point within 0.1 mm. This
+            # costs a tree over every classified point (+0.42 GB, 5 s at 13 M points)
+            # and ~12 us per triangle, paid only when the exact match fails.
             from scipy.spatial import cKDTree
             if self._tree is None:
                 self._tree = cKDTree(self._pts)
@@ -13406,7 +13420,17 @@ class _WoodTriangleClassifier:
             sub = np.full(int(miss.sum()), -1, dtype=self._classes.dtype)
             sub[ok] = self._classes[j[ok]]
             lab[miss] = sub
+            matched = matched.copy()
+            matched[np.flatnonzero(miss)[ok]] = True
+        self._lab_queried += int(matched.size)
+        self._lab_matched += int(matched.sum())
         return (lab.reshape(-1, 3) == WOOD_CLASS_WOOD).any(axis=1)
+
+    def wood_label_rate(self):
+        """Share of the vertices `any_wood_vertex` labeled that matched a classified
+        point (None before any call). Low means wood could NOT be kept out of a
+        leaf-only G(theta): the caller must not then blend wood back in on top."""
+        return (self._lab_matched / self._lab_queried) if self._lab_queried else None
 
     def resolve(self, beam_zenith):
         """(g_wood, source, n_triangles). `source` is 'mesh' when the axis was
@@ -14298,6 +14322,7 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
         want_tri_correction = request.gtheta_estimator != "own_beam" and not use_supplied_gtheta
         tri_corr = None
         tri_gtheta_result = None
+        tri_wood_excluded_ok = True
         if ("gtheta_estimator" in request.model_fields_set
                 and request.gtheta_estimator != "own_beam" and use_supplied_gtheta):
             warnings.append(
@@ -14590,6 +14615,22 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
                     _scan_visible[_ci[_ci >= 0], _si] = True
             tri_gtheta_result = tri_corr.finalize(active=np.asarray(hit_counts) > 0,
                                                   scan_visible=_scan_visible)
+            # A leaf-only estimate needs the mesh's wood triangles found. If the vertices
+            # could not be matched to the classified points (a reused mesh in a frame
+            # whose float32 rounding exceeds the 0.1 mm lookup, say), wood stayed IN the
+            # estimate; blending wood on top would then count it twice. Treat the G as
+            # describing every surface, as Helios's own estimate does, and say so.
+            _wood_rate = wood_axis.wood_label_rate() if wood_axis is not None else None
+            tri_wood_excluded_ok = (_wood_rate is None
+                                    or _wood_rate >= _WOOD_AXIS_MIN_MATCH_RATE)
+            tri_gtheta_result.stats["wood_vertices_matched"] = _wood_rate
+            if not tri_wood_excluded_ok:
+                warnings.append(
+                    f"G(theta): only {100 * _wood_rate:.0f}% of the mesh's vertices could be "
+                    "matched to the classified points, so wood triangles could not be left "
+                    "out of the leaf-angle estimate. Its G(theta) covers wood and leaves "
+                    "together and is not blended with the wood coefficient again; the "
+                    "leaf/wood split still divides the area by each voxel's share of returns.")
             gtheta_arg = [float(g) for g in tri_gtheta_result.gtheta]
             _rep = _tri_gtheta_report(tri_gtheta_result, hit_counts,
                                       (float(request.lmax), float(request.max_aspect_ratio)))
@@ -14645,7 +14686,8 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
         # The corrected triangulated G is LEAF-only (wood triangles are excluded from
         # it), so it is blended exactly like a supplied leaf G.
         if (wood_split is not None and gtheta_arg is not None
-                and (use_supplied_gtheta or tri_gtheta_result is not None)):
+                and (use_supplied_gtheta
+                     or (tri_gtheta_result is not None and tri_wood_excluded_ok))):
             g_wood = wood_split["g_wood"]
             f_wood = wood_split["wood_fraction"]
             # Rounded to float32, the precision Helios inverts with, so the split's

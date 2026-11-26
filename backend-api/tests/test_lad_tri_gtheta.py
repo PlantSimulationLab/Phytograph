@@ -645,9 +645,10 @@ def test_fit_estimator_on_the_leaf_cube():
 
 
 def test_rounded_reused_mesh_still_excludes_wood(tmp_path, monkeypatch):
-    """The app reuses a mesh whose vertices the renderer rounded to 5 decimals, so they are
-    not bit-identical to the classified points. Wood must still be found (it once matched
-    18 wood triangles of 10,771 on the dev almond)."""
+    """A reused mesh whose vertices are NOT bit-identical to the classified points (here
+    rounded to 5 decimals, as an older export did; the app's own reuse path is exact).
+    Wood must still be found through the 0.1 mm fallback; exact matching alone found 18
+    wood triangles of 10,771 on the dev almond."""
     pytest.importorskip("pyhelios")
     from pyhelios import LiDARCloud
     d = np.loadtxt(_FIXTURE_XYZ)
@@ -675,3 +676,44 @@ def test_rounded_reused_mesh_still_excludes_wood(tmp_path, monkeypatch):
     nf = fresh["gtheta_estimate"]["triangles_wood_excluded"]
     assert nf > 0
     assert reuse["gtheta_estimate"]["triangles_wood_excluded"] == pytest.approx(nf, rel=0.02)
+    assert reuse["gtheta_estimate"]["wood_vertices_matched"] > 0.99
+    assert not any("could not be left out" in w for w in reuse["warnings"])
+
+
+def test_unmatchable_reused_mesh_keeps_wood_in_and_does_not_blend_it_twice(tmp_path, monkeypatch):
+    """If the reused mesh's vertices cannot be matched to the classified points at all
+    (here moved 0.5 mm, beyond the 0.1 mm lookup), wood stays in the estimate. The run
+    must then say so and NOT blend the wood coefficient in on top."""
+    pytest.importorskip("pyhelios")
+    from pyhelios import LiDARCloud
+    d = np.loadtxt(_FIXTURE_XYZ)
+    rng = np.random.default_rng(2)
+    cls = np.where(d[:, 3] == 0, rng.choice([main.WOOD_CLASS_WOOD, main.WOOD_CLASS_LEAF], len(d),
+                                            p=[0.2, 0.8]), 0)
+    p = tmp_path / "wood.xyz"
+    np.savetxt(p, np.column_stack([d, cls]), fmt="%.6f %.6f %.6f %.1f %.1f")
+    req = _request(str(p), "x y z is_miss wood_class", gtheta_estimator="liad")
+    cap = {}
+    real = LiDARCloud.triangulateHitPoints
+
+    def spy(self, lmax, aspect):
+        real(self, lmax, aspect)
+        flat, scan = self.getTriangleVerticesAll()
+        cap["flat"] = np.asarray(flat, np.float32).reshape(-1, 3)
+        cap["scan"] = np.asarray(scan, np.int32)
+    monkeypatch.setattr(LiDARCloud, "triangulateHitPoints", spy)
+    monkeypatch.setenv("PHYTOGRAPH_LAD_TRI_STREAM", "0")
+    main._do_lad_computation(req)
+    monkeypatch.undo()
+    verts = cap["flat"] + np.float32(5e-4)
+    idx = np.arange(len(verts), dtype=np.uint32).reshape(-1, 3)
+    r = main._do_lad_computation(req, reuse_mesh=(verts, idx, cap["scan"]))
+    assert r["success"] is True, r.get("error")
+    assert r["gtheta_estimate"]["wood_vertices_matched"] < 0.5
+    assert any("could not be left out" in w for w in r["warnings"])
+    checked = 0
+    for c in r["cells"]:
+        if c["hit_count"] > 0 and c.get("wood_fraction"):
+            assert c["leaf_gtheta"] == pytest.approx(c["gtheta"])     # no blend
+            checked += 1
+    assert checked > 0

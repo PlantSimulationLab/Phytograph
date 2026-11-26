@@ -19,6 +19,11 @@ Warren-Wilson kernel A, beams to the voxel center, and w_s equal over the scanne
 returns in the voxel. (Weighting by each scanner's returns or triangles would tilt G toward
 the scanner that sees the leaves face on, since both scale with that scanner's own G.) A layer with under 30 triangles uses the spherical
 distribution; a layer whose mean inclination is under 15 deg (a ground plane) is flagged.
+The bridge rule takes the scan's ZENITH step only, (theta_max - theta_min) / (n_theta - 1).
+That is exact for the usual square scan grid. For a grid with a coarser azimuth step it
+under-states the spacing, and for a scan whose sample count was estimated from its point
+count the step is an estimate too. On the dev split, turning the rule off entirely moved
+the median error 1.6 points (planophile seen from below: -22.5% without, +1.0% with).
 Residual bias: from near-horizontal beams, near-horizontal leaves are edge-on and are not
 meshed, so planophile canopies seen from the side read high (+37% to +64% on the test
 split, Helios's own-beam G +57% to +87%).

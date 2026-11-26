@@ -280,8 +280,7 @@ that overestimate shows (median 35% against 24%).
 
 The test numbers are from the method as frozen before the run. Since then, each voxel's G
 averages only the scanners with returns in that voxel (on the 59 development cases this
-moved no result by more than 0.07 points), and wood is now also found on reused meshes,
-which the benchmark does not use.
+moved no result by more than 0.07 points).
 
 **Prescribed G is one value per grid.** When you prescribe a distribution, Phytograph
 applies one G, averaged over all the beams, to every voxel. AMAPVox and VoxLAD_RT use each
