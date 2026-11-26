@@ -689,7 +689,8 @@ heterogeneity within a layer that these scenes lack, so the frozen settings are:
   (Bailey & Mahaffee 2017), per layer and per voxel.
 - **Per voxel.** g_v = (n_v h_v + K g_layer) / (n_v + K) with K = 100 triangles. A layer
   with fewer than 30 triangles uses the spherical distribution.
-- **G.** G(v) = mean over scanners of sum_b g_v[b] A(theta_beam(s, v), theta_L[b]), with
+- **G.** G(v) = mean over scanners (amended: over the scanners with returns in the voxel) of
+  sum_b g_v[b] A(theta_beam(s, v), theta_L[b]), with
   the Warren-Wilson kernel and beams to the voxel center.
 - **Flags.** A layer with mean inclination under 15 deg is flagged (the ground-plane
   signature).
@@ -707,8 +708,9 @@ seen from the side still 30-60% high.
 
 | | own beam (Helios) | LIAD | fit (C) | true angles |
 |---|---|---|---|---|
-| median abs per-voxel G error (weighted median) | 33.1% | **11.4%** | 4.7% | 0.5% |
-| median abs 95th percentile | 47.2% | 22.8% | 13.5% | 9.2% |
+| median over cases of \|leaf-area-weighted median signed error\| (the pre-declared statistic: a bias) | 33.1% | **11.4%** | 4.7% | 0.5% |
+| median over cases of the per-voxel median absolute error | 34.6% | **12.4%** | 6.3% | 5.6% |
+| median over cases of \|weighted 95th percentile\| | 47.2% | 22.8% | 13.5% | 9.2% |
 | worst case | 169.9% | 93.6% | 76.2% | 2.6% |
 | median abs total-LAD error | 30.9% | 30.1% | 23.3% | 20.9% |
 
@@ -735,12 +737,34 @@ version it measured):**
    `test_rounded_reused_mesh_still_excludes_wood`.
 2. **Scanner weights.** The frozen version averaged a voxel's G equally over every scanner,
    including ones that never reached it. That is harmless with the benchmark's four scanners,
-   but not in a 13- or 26-scan project. A voxel's scanners are now weighted by the triangles
-   each meshed there (equal where it has none). Pinned by
-   `test_liad_g_follows_the_scanners_that_see_the_voxel`; dev rerun in
-   `results/dev_tri_correction_liad_weights.csv`. As expected with four scanners all seeing
-   the grid, the change is at most 1.8 points in any of the 59 dev cases (median 0.0), and
-   the median absolute error stays 14.2%.
+   but not in a 13- or 26-scan project.
+   - **First fix, withdrawn after independent review.** Weighting each scanner by the
+     triangles it meshed in the voxel. Triangle and return counts scale with each scanner's
+     own G, so those weights tilt the voxel's G toward the scanner that sees the leaves face
+     on (simulated: 0.69 against a truth of 0.56).
+   - **Now.** Equal weight over the scanners with RETURNS in the voxel, from the per-scan
+     hit points. Pinned by `test_liad_g_follows_the_scanners_that_see_the_voxel` and
+     `test_liad_scanner_weights_do_not_follow_how_much_each_scanner_meshed`. Dev rerun in
+     `results/dev_tri_correction_liad_weights.csv` (`liad` = visibility weights, `liad_eq` =
+     all scanners): at most 0.07 points in any of the 59 cases, since on these scenes
+     nearly every voxel has returns from every scanner.
+3. **Review fixes (2026-11-25).**
+   - **Wrong Lmax on the dialog's default path.** With Lmax on Auto, the dialog's "run a new
+     triangulation" path sent its 0.1 m placeholder as the request Lmax, while the reused
+     mesh was filtered at the Otsu estimate. The bridge rule then used the wrong cut. The
+     renderer now sends the filter the mesh was cut at, and the result echoes
+     `bridge_rule_lmax` / `bridge_rule_aspect`. The harness always passed the resolved
+     Lmax, so no reported number is affected.
+   - **Voxels with returns but no triangles** now get their layer's G and a leaf area. Under
+     own beam they got G = 0 and so no leaf area. They are counted in a warning.
+   - **Memory.** LIAD computes only each triangle's own-scanner geometry (it built
+     (T, S, 3) arrays) and skips the fit's per-cell arrays. Cancel checkpoints were added
+     between batches.
+   - **Statistic wording.** The headline is a per-case bias, so it is now reported next to
+     the per-voxel absolute error (table above).
+   - **Unpaired voxel sets.** The comparison is not paired: voxels where own beam has
+     G = 0 (no triangles) are excluded for it and scored for LIAD (21 of 50 test cases,
+     up to 24 voxels).
 
 **Total LAD on the test split, by return type.**
 

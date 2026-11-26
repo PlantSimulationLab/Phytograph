@@ -15,8 +15,9 @@ inclination histogram of its triangles, in 5 deg bins, with bridges dropped (the
 below). It is shrunk toward its horizontal layer's histogram as
 g_v = (n_v h_v + K g_layer) / (n_v + K), so a voxel with few triangles leans on its layer.
 G(v) = sum over scanners w_s sum_b g_v[b] A(theta_beam(s, v), theta_L[b]), with the
-Warren-Wilson kernel A, beams to the voxel center, and w_s the share of the voxel's
-triangles that scan s meshed. A layer with under 30 triangles uses the spherical
+Warren-Wilson kernel A, beams to the voxel center, and w_s equal over the scanners with
+returns in the voxel. (Weighting by each scanner's returns or triangles would tilt G toward
+the scanner that sees the leaves face on, since both scale with that scanner's own G.) A layer with under 30 triangles uses the spherical
 distribution; a layer whose mean inclination is under 15 deg (a ground plane) is flagged.
 Residual bias: from near-horizontal beams, near-horizontal leaves are edge-on and are not
 meshed, so planophile canopies seen from the side read high (+37% to +64% on the test
@@ -101,7 +102,7 @@ LIAD_BINS = 18                     # 5 deg inclination bins
 LIAD_BRIDGE_RULE = True            # drop triangles too oblique for their own scan to mesh
 LIAD_PER_VOXEL = True              # voxel histogram shrunk toward its layer's
 LIAD_SHRINK_K = 100.0              # layer weight, in triangles, in that shrinkage
-LIAD_SCANNER_WEIGHTS = True        # weight scanners by the triangles they meshed in the voxel
+LIAD_SCANNER_WEIGHTS = True        # average only over scanners with returns in the voxel
 FLAT_LAYER_DEG = 15.0              # a layer whose mean inclination is below this is flagged
 
 # Likelihood binning, identical to research/lad_benchmark/proto_tri_g.py.
@@ -195,12 +196,13 @@ class TriGthetaCorrection:
         cell_layer: (N,) horizontal layer index of each cell (lattice k).
         wood_mask: optional callable (T, 3, 3) vertices -> (T,) bool, True for a
             triangle with any wood vertex; those are left out entirely.
+        checkpoint: optional callable, called between batches (raises to cancel).
     """
 
     def __init__(self, origins, zenith_steps, lmax: float, aspect: float,
                  cell_centers, cell_layer,
                  wood_mask: Optional[Callable[[np.ndarray], np.ndarray]] = None,
-                 method: str = "liad"):
+                 method: str = "liad", checkpoint: Optional[Callable[[], None]] = None):
         if method not in ("liad", "fit"):
             raise ValueError(f"method must be 'liad' or 'fit', not {method!r}")
         self.method = method
@@ -218,20 +220,18 @@ class TriGthetaCorrection:
         self.n_cells, self.S = len(self.centers), len(self.O)
         self.n_layers = int(self.layer.max()) + 1 if self.n_cells else 0
         self.wood_mask = wood_mask
-        self.W = np.zeros(self.n_cells)
-        self.WC = np.zeros((self.n_cells, self.S))
-        self.h_inc = np.zeros((self.n_layers, NL))
-        self.h_zc = np.zeros((self.n_layers, NZ * NC))
+        self.checkpoint = checkpoint or (lambda: None)
+        fit = method == "fit"            # the fit's accumulators; LIAD needs none of them
+        self.W = np.zeros(self.n_cells) if fit else None
+        self.WC = np.zeros((self.n_cells, self.S)) if fit else None
+        self.h_inc = np.zeros((self.n_layers, NL)) if fit else None
+        self.h_zc = np.zeros((self.n_layers, NZ * NC)) if fit else None
         self.n_kept_layer = np.zeros(self.n_layers, dtype=np.int64)
         # LIAD histograms (weight a x sin(own beam zenith)), per layer and per cell
         self.l_layer = np.zeros((self.n_layers, LIAD_BINS))
         self.l_cell = (np.zeros((self.n_cells, LIAD_BINS), dtype=np.float32)
                        if method == "liad" and LIAD_PER_VOXEL else None)
         self.l_cell_n = np.zeros(self.n_cells, dtype=np.int64)
-        # triangles each scan meshed in each cell: weights the scanners in a voxel's G, so
-        # a scanner that never reached the voxel does not set its beam angle
-        self.l_cell_scan = (np.zeros((self.n_cells, self.S), dtype=np.float32)
-                            if method == "liad" else None)
         self.l_layer_n = np.zeros(self.n_layers, dtype=np.int64)
         self.n_seen = 0
         self.n_in_grid = 0
@@ -254,6 +254,7 @@ class TriGthetaCorrection:
             raise ValueError("vertices, scan_ids and cells must have the same length")
         self.n_seen += len(v)
         for i0 in range(0, len(v), _SUB_CHUNK):
+            self.checkpoint()
             self._add(v[i0:i0 + _SUB_CHUNK], sid[i0:i0 + _SUB_CHUNK], cell[i0:i0 + _SUB_CHUNK])
 
     def _add(self, v, sid, cell):
@@ -278,6 +279,18 @@ class TriGthetaCorrection:
         self.n_in_grid += T
         self.area_in_grid += float(a.sum())
 
+        if self.method == "liad":
+            # LIAD needs only each triangle's OWN scanner (its beam zenith and the bridge
+            # rule), so no (T, S, 3) array against every scanner.
+            d_own = c - self.O[sid]
+            R_own = np.linalg.norm(d_own, axis=1)
+            d_own /= np.maximum(R_own, 1e-12)[:, None]
+            keep = (np.abs((n * d_own).sum(axis=1))
+                    > np.maximum(1.0 / self.aspect, R_own * self.steps[sid] / self.lmax))
+            self.n_bridge += int((~keep).sum())
+            self.area_bridge += float(a[~keep].sum())
+            self._add_liad(n, a, cell, d_own, keep if LIAD_BRIDGE_RULE else None)
+            return
         d = c[:, None, :] - self.O[None, :, :]                       # (T, S, 3)
         R = np.linalg.norm(d, axis=2)
         d /= np.maximum(R, 1e-12)[:, :, None]
@@ -288,9 +301,6 @@ class TriGthetaCorrection:
         keep = cos_own > cut_own
         self.n_bridge += int((~keep).sum())
         self.area_bridge += float(a[~keep].sum())
-        if self.method == "liad":
-            self._add_liad(n, a, cell, sid, d[rows, sid], keep if LIAD_BRIDGE_RULE else None)
-            return
         if not keep.any():
             return
         k = np.maximum((cos > cut).sum(axis=1), 1)
@@ -322,9 +332,9 @@ class TriGthetaCorrection:
                                  minlength=self.n_layers * NZ * NC).reshape(self.n_layers, NZ * NC)
         self.n_kept_layer += np.bincount(lay, minlength=self.n_layers)
 
-    def _add_liad(self, n, a, cell, sid, d_own, keep):
+    def _add_liad(self, n, a, cell, d_own, keep):
         if keep is not None:
-            n, a, cell, sid, d_own = n[keep], a[keep], cell[keep], sid[keep], d_own[keep]
+            n, a, cell, d_own = n[keep], a[keep], cell[keep], d_own[keep]
         if len(n) == 0:
             return
         th_l = np.arccos(np.clip(np.abs(n[:, 2]), 0.0, 1.0))
@@ -337,14 +347,12 @@ class TriGthetaCorrection:
         self.n_kept_layer += np.bincount(lay, minlength=self.n_layers)
         uc, inv = np.unique(cell, return_inverse=True)
         self.l_cell_n[uc] += np.bincount(inv, minlength=len(uc))
-        self.l_cell_scan[uc] += np.bincount(inv * self.S + sid, minlength=len(uc) * self.S
-                                            ).reshape(len(uc), self.S).astype(np.float32)
         if self.l_cell is not None:
-            self.l_cell[uc] += np.bincount(inv * LIAD_BINS + b[np.arange(len(b))], weights=w,
+            self.l_cell[uc] += np.bincount(inv * LIAD_BINS + b, weights=w,
                                            minlength=len(uc) * LIAD_BINS
                                            ).reshape(len(uc), LIAD_BINS).astype(np.float32)
 
-    def _finalize_liad(self, active, cells_per_pass):
+    def _finalize_liad(self, active, cells_per_pass, scan_visible):
         from lad_gtheta import _A_kernel, _fold_beam_zenith
         tl = (np.arange(LIAD_BINS) + 0.5) * (math.pi / 2) / LIAD_BINS
         sph = _spherical_bin_density(LIAD_BINS)
@@ -363,6 +371,7 @@ class TriGthetaCorrection:
         idx_all = np.flatnonzero(np.ones(self.n_cells, bool) if active is None
                                  else np.asarray(active, bool))
         for i0 in range(0, len(idx_all), cells_per_pass):
+            self.checkpoint()
             idx = idx_all[i0:i0 + cells_per_pass]
             gl = g_layer[self.layer[idx]]                                       # (C, B)
             if self.l_cell is not None:
@@ -378,8 +387,12 @@ class TriGthetaCorrection:
             tb = _fold_beam_zenith(np.arccos(np.clip(dv[:, :, 2], -1.0, 1.0)))    # (C, S)
             A = _A_kernel(tb[:, :, None], tl[None, None, :])                    # (C, S, B)
             gs = np.einsum("csb,cb->cs", A, g)                                  # (C, S)
-            if LIAD_SCANNER_WEIGHTS:
-                ws = self.l_cell_scan[idx].astype(np.float64)
+            if LIAD_SCANNER_WEIGHTS and scan_visible is not None:
+                # Equal weight over the scanners with returns IN this voxel. Not weighted
+                # by how much each returned: returns (and triangles) scale with each
+                # scanner's own G, so such weights tilt G toward whichever scanner sees
+                # the leaves face on.
+                ws = np.asarray(scan_visible)[idx].astype(np.float64)
                 tot = ws.sum(axis=1, keepdims=True)
                 ws = np.where(tot > 0, ws / np.where(tot > 0, tot, 1.0), 1.0 / self.S)
                 G[idx] = (gs * ws).sum(axis=1)
@@ -418,11 +431,14 @@ class TriGthetaCorrection:
         return LayerFit(L, nk, mu, nu, "fit", at_bound)
 
     # ------------------------------------------------------------------ result
-    def finalize(self, active=None, cells_per_pass: int = 1024) -> TriGthetaResult:
+    def finalize(self, active=None, cells_per_pass: int = 1024,
+                 scan_visible=None) -> TriGthetaResult:
         """Corrected G for every cell. ``active`` (bool, n_cells) limits the work to cells
-        that can be solved (have returns); the rest get 0.5 and a NaN fitted share."""
+        that can be solved (have returns); the rest get 0.5 and a NaN fitted share.
+        ``scan_visible`` (bool, n_cells x S): which scanners have returns in each cell;
+        LIAD averages a voxel's G over those only (all scanners when omitted)."""
         if self.method == "liad":
-            G, fits = self._finalize_liad(active, cells_per_pass)
+            G, fits = self._finalize_liad(active, cells_per_pass, scan_visible)
             return TriGthetaResult(G, np.full(self.n_cells, np.nan), fits,
                                    self._stats(fits), self.l_cell_n.copy(), "liad")
         fits = [self._fit_layer(L) for L in range(self.n_layers)]

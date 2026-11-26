@@ -314,11 +314,164 @@ def test_liad_g_follows_the_scanners_that_see_the_voxel():
     cell = ijk[:, 1] * 2 + ijk[:, 0]
     corr = ltg.TriGthetaCorrection(O, [STEP] * 2, 1e9, 1e9, centers, layer, method="liad")
     corr.add_chunk(tri.reshape(-1, 9), np.zeros(n, int), cell)    # only the overhead scanner
-    res = corr.finalize()
+    visible = np.zeros((4, 2), bool)
+    visible[:, 0] = True                                          # the side scanner returned nothing
+    res = corr.finalize(scan_visible=visible)
     for v, c in enumerate(centers):
         d = (c - O[0]) / np.linalg.norm(c - O[0])
         m = cell == v
         assert res.gtheta[v] == pytest.approx(np.abs(nrm[m] @ d).mean(), abs=0.02)
+
+
+def _leaf_tris(pos, nrm, size=0.01):
+    u = np.cross(nrm, [0.3, 0.5, 0.8])
+    u /= np.linalg.norm(u, axis=1, keepdims=True)
+    w = np.cross(nrm, u)
+    return np.stack([pos + size * u, pos + size * (-0.5 * u + 0.866 * w),
+                     pos + size * (-0.5 * u - 0.866 * w)], axis=1)
+
+
+def test_liad_scanner_weights_do_not_follow_how_much_each_scanner_meshed():
+    """Two scanners both see the voxel. One meshes many more triangles, in proportion to
+    how face-on it sees each leaf (as returns and triangles do). G must still be the equal
+    average over the two scanners, not tilted toward the one that meshed more."""
+    rng = np.random.default_rng(5)
+    centers, layer = _grid()
+    O = np.array([[0.0, 0.0, -6.0], [20.0, 0.0, 0.5]])           # below, and to the side
+    n = 8000
+    pos = np.column_stack([rng.uniform(-1, 1, n), rng.uniform(-1, 1, n), rng.uniform(0, 1, n)])
+    nrm = _normals(rng, n, "planophile")
+    tri = _leaf_tris(pos, nrm)
+    cell = (np.floor(pos[:, 1] + 1) * 2 + np.floor(pos[:, 0] + 1)).astype(int)
+    corr = ltg.TriGthetaCorrection(O, [STEP] * 2, 1e9, 1e9, centers, layer, method="liad")
+    for s in range(2):
+        d = (pos - O[s]) / np.linalg.norm(pos - O[s], axis=1, keepdims=True)
+        copies = np.rint(4 * np.abs((nrm * d).sum(1))).astype(int)   # area-conserving copies
+        rep_idx = np.repeat(np.arange(n), copies)
+        corr.add_chunk(tri[rep_idx].reshape(-1, 9), np.full(len(rep_idx), s), cell[rep_idx])
+    res = corr.finalize(scan_visible=np.ones((4, 2), bool))
+    for v, c in enumerate(centers):
+        m = cell == v
+        d = (c - O) / np.linalg.norm(c - O, axis=1, keepdims=True)
+        truth = np.abs(nrm[m] @ d.T).mean(axis=0).mean()
+        assert res.gtheta[v] == pytest.approx(truth, abs=0.03)
+
+
+def _overhead_planophile_with_bridges(rng, n_leaf=6000, n_bridge=3000):
+    """Planophile leaves under an overhead scanner (every leaf seen nearly face on, so all
+    are meshable) plus gap-bridging triangles edge-on to that beam."""
+    centers, layer = _grid()
+    O = np.array([[0.0, 0.0, 10.0]])
+    pos = np.column_stack([rng.uniform(-1, 1, n_leaf), rng.uniform(-1, 1, n_leaf),
+                           rng.uniform(0, 1, n_leaf)])
+    nrm = _normals(rng, n_leaf, "planophile")
+    nrm = nrm[np.abs(nrm[:, 2]) > 0.5]                           # leaves within 60 deg of flat
+    pos = pos[:len(nrm)]
+    bp = np.column_stack([rng.uniform(-1, 1, n_bridge), rng.uniform(-1, 1, n_bridge),
+                          rng.uniform(0, 1, n_bridge)])
+    d = (bp - O[0]) / np.linalg.norm(bp - O[0], axis=1, keepdims=True)
+    side = np.cross(d, [1.0, 0.0, 0.0])
+    side /= np.linalg.norm(side, axis=1, keepdims=True)
+    bridges = np.stack([bp, bp + 0.03 * d, bp + 0.03 * side], axis=1)    # contains the beam
+    tri = np.concatenate([_leaf_tris(pos, nrm), bridges])
+    allpos = np.concatenate([pos, bp])
+    cell = (np.floor(allpos[:, 1] + 1) * 2 + np.floor(allpos[:, 0] + 1)).astype(int)
+    truth = []
+    for c in centers:
+        m = (np.floor(pos[:, 1] + 1) * 2 + np.floor(pos[:, 0] + 1)).astype(int) == len(truth)
+        dc = (c - O[0]) / np.linalg.norm(c - O[0])
+        truth.append(np.abs(nrm[m] @ dc).mean())
+    return centers, layer, O, tri, cell, np.array(truth)
+
+
+@pytest.mark.parametrize("rule", [True, False])
+def test_liad_drops_bridges_with_the_bridge_rule(monkeypatch, rule):
+    rng = np.random.default_rng(6)
+    centers, layer, O, tri, cell, truth = _overhead_planophile_with_bridges(rng)
+    monkeypatch.setattr(ltg, "LIAD_BRIDGE_RULE", rule)
+    corr = ltg.TriGthetaCorrection(O, [STEP], LMAX, ASPECT, centers, layer, method="liad")
+    corr.add_chunk(tri.reshape(-1, 9), np.zeros(len(tri), int), cell)
+    g = corr.finalize().gtheta
+    if rule:
+        np.testing.assert_allclose(g, truth, atol=0.03)
+    else:   # edge-on bridges read as upright leaves and pull G well down
+        assert np.all(g < truth - 0.08)
+
+
+def test_liad_histogram_is_weighted_by_area_and_sin_of_own_beam_zenith():
+    """Bailey & Mahaffee's weight, checked directly: two triangles of known inclination,
+    area and beam zenith land in their 5 deg bins with weight area x sin(zenith)."""
+    centers, layer = _grid()
+    O = np.array([[0.0, 0.0, 10.0], [10.0, 0.0, 0.5]])
+    corr = ltg.TriGthetaCorrection(O, [STEP] * 2, 1e9, 1e9, centers, layer, method="liad")
+    p = np.array([[0.5, 0.5, 0.5]])
+    flat = np.array([[0.0, 0.0, 0.0], [0.04, 0.0, 0.0], [0.0, 0.02, 0.0]])        # area 4e-4, incl 0
+    t45 = np.array([[0.0, 0.0, 0.0], [0.03, 0.0, 0.03], [0.0, 0.03, 0.0]])        # incl 45 deg
+    tri = np.stack([flat + p, t45 + p])
+    corr.add_chunk(tri.reshape(-1, 9), [0, 1], [3, 3])
+    expect = np.zeros(ltg.LIAD_BINS)
+    for t, s in zip(tri, (0, 1)):
+        nrm = np.cross(t[1] - t[0], t[2] - t[0])
+        area = 0.5 * np.linalg.norm(nrm)
+        incl = np.degrees(np.arccos(abs(nrm[2]) / (2 * area)))
+        d = t.mean(0) - O[s]
+        sin_zen = np.linalg.norm(d[:2]) / np.linalg.norm(d)
+        expect[min(int(incl / 5.0), ltg.LIAD_BINS - 1)] += area * sin_zen
+    np.testing.assert_allclose(corr.l_layer[0], expect, rtol=1e-6)
+
+
+def test_liad_is_leaf_only_when_wood_is_classified():
+    """Upright 'wood' triangles among planophile leaves: with the wood mask the voxel G is
+    the leaves' own; without it the wood pulls G down."""
+    rng = np.random.default_rng(7)
+    centers, layer, O, tri, cell, truth = _overhead_planophile_with_bridges(rng, n_bridge=0)
+    n_wood = 3000
+    wp = np.column_stack([rng.uniform(-1, 1, n_wood), rng.uniform(-1, 1, n_wood),
+                          rng.uniform(0, 1, n_wood)])
+    wn = np.column_stack([np.cos(a := rng.uniform(0, 2 * np.pi, n_wood)), np.sin(a),
+                          np.full(n_wood, 0.6)])
+    wn /= np.linalg.norm(wn, axis=1, keepdims=True)
+    wood = _leaf_tris(wp, wn)
+    all_tri = np.concatenate([tri, wood])
+    all_cell = np.concatenate([cell, (np.floor(wp[:, 1] + 1) * 2 + np.floor(wp[:, 0] + 1)).astype(int)])
+    is_wood = np.r_[np.zeros(len(tri), bool), np.ones(n_wood, bool)]
+    lut = {t.tobytes(): w for t, w in zip(all_tri.astype(np.float64), is_wood)}
+
+    def mask(v):
+        return np.array([lut[x.tobytes()] for x in np.asarray(v, np.float64)])
+
+    def run(wood_mask):
+        corr = ltg.TriGthetaCorrection(O, [STEP], 1e9, 1e9, centers, layer, method="liad",
+                                       wood_mask=wood_mask)
+        corr.add_chunk(all_tri.reshape(-1, 9), np.zeros(len(all_tri), int), all_cell)
+        return corr.finalize().gtheta
+    np.testing.assert_allclose(run(mask), truth, atol=0.03)
+    assert np.all(run(None) < truth - 0.05)
+
+
+def test_wiring_maps_cells_layers_and_frames_on_a_rotated_terrain_grid():
+    """_make_tri_gtheta_correction against a real Helios grid: world centers are Helios's
+    rotated, terrain-shifted ones; layers are the lattice k; and the locator a reused mesh
+    uses puts each world center back in its own cell."""
+    pytest.importorskip("pyhelios")
+    from pyhelios import LiDARCloud
+    nx, ny, nz = 3, 2, 4
+    offs = [0.0, 0.3, -0.2, 0.5, 0.1, -0.4]
+    cloud = LiDARCloud()
+    cloud.disableMessages()
+    cloud.addScan(origin=[-5.0, 0.0, 1.0], Ntheta=100, theta_range=(0.5, 2.5),
+                  Nphi=100, phi_range=(0.0, 6.28), exit_diameter=0.0, beam_divergence=0.0)
+    cloud.addGrid(center=[1.0, 2.0, 3.0], size=[3.0, 2.0, 4.0], ndiv=[nx, ny, nz],
+                  rotation=30.0, column_z_offsets=offs)
+    scans = [dict(origin=[-5.0, 0.0, 1.0], theta_min=30.0, theta_max=130.0, n_theta=1001)]
+    corr, locate = main._make_tri_gtheta_correction(
+        cloud, scans, 0.05, 4.0, nx, ny, None, np.radians(30.0), offs, (nx, ny, nz))
+    n = cloud.getGridCellCount()
+    world = np.array([[c.x, c.y, c.z] for c in (cloud.getCellCenter(i) for i in range(n))])
+    np.testing.assert_allclose(corr.centers, world)
+    assert [int(k) for k in corr.layer] == [cloud.getCellGlobalIJK(i)[2] for i in range(n)]
+    np.testing.assert_array_equal(locate(world), np.arange(n))
+    np.testing.assert_allclose(corr.steps, [np.radians(0.1)])
 
 
 def test_rejects_an_unknown_method():
@@ -357,6 +510,10 @@ def test_endpoint_reports_the_correction(corrected):
     assert r["gtheta_estimator"] == "liad" and rep["method"] == "liad"
     assert len(rep["layers"]) == 2 and rep["triangles_in_grid"] > 0
     assert rep["voxels_with_returns"] > 0
+    # the bridge rule used the request's own Lmax and aspect (the renderer must send the
+    # filter the reused mesh was cut at, not a placeholder)
+    assert rep["bridge_rule_lmax"] == pytest.approx(0.04)
+    assert rep["bridge_rule_aspect"] == pytest.approx(10.0)
     for c in r["cells"]:
         if c["hit_count"] > 0:
             assert c["gtheta_mesh_triangles"] >= 0

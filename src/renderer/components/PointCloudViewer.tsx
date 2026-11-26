@@ -21776,6 +21776,11 @@ export default function PointCloudViewer({
         if (newTri.lmax !== undefined) {
           handleHeliosFilterChange(mesh.id, { lmax: filterLmax, maxAspectRatio: filterAspect });
         }
+        // The request must carry the filter the mesh was actually cut at: the backend's
+        // leaf-angle G(θ) drops gap-bridging triangles with max(1/aspect, spacing/Lmax),
+        // and with Lmax on Auto the dialog sent its 0.1 m placeholder instead of the
+        // estimate the mesh was filtered at.
+        request = { ...request, lmax: filterLmax, max_aspect_ratio: filterAspect };
         // Invert EXACTLY that surface: filter the full candidate set at the chosen
         // lmax/aspect, drop out-of-grid triangles, remap scan ids to the LAD
         // request's scan order. The LAD request's scan order is exactly

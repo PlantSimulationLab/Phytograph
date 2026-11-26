@@ -688,7 +688,7 @@ export function LADPopup({
               <InfoHint
                 data-testid="lad-gtheta-estimator-help"
                 label="G(θ) from the mesh"
-                text="'Leaf-angle distribution' takes the inclination of every leaf triangle (dropping triangles that bridge gaps between leaves), builds each voxel's leaf-angle distribution, and computes G(θ) from it for the beams that reach the voxel. 'Per-beam average' is the older method: each triangle's orientation against its own scan's beam. It reads high, because a leaf seen nearly edge-on is too sparsely sampled to be triangulated, so the mesh keeps mostly leaves seen face-on (about +20–30% on a canopy with random leaf angles). Both read high for flat-leaved canopies scanned only from the side; scanning from below or above as well helps."
+                text="'Leaf-angle distribution' takes the inclination of every leaf triangle (dropping triangles that bridge gaps between leaves), builds each voxel's leaf-angle distribution, and computes G(θ) from it for the beams that reach the voxel. 'Per-beam average' is the older method: each triangle's orientation against its own scan's beam. It usually reads high, because a leaf seen nearly edge-on is too sparsely sampled to be triangulated, so the mesh keeps mostly leaves seen face-on (typically +20–35%). Both read high for flat-leaved canopies scanned only from the side; scanning from below or above as well helps."
               />
             </label>
             <select

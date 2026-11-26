@@ -10150,8 +10150,9 @@ class LADComputeRequest(BaseModel):
     #               weighting), per voxel shrunk toward its horizontal layer, turned into
     #               G with the standard projection kernel at each scanner's beam
     #               (lad_tri_gtheta.py). The inclination distribution is what Murithi et
-    #               al. (2025) validated the mesh for. Median per-voxel G error 11.4% on
-    #               the benchmark's test split, against 33.1% for "own_beam".
+    #               al. (2025) validated the mesh for. On the benchmark's test split a
+    #               typical voxel's G is off by 12.4% (median over cases of the per-voxel
+    #               median absolute error), against 34.6% for "own_beam".
     #   "own_beam"  Helios's computeGtheta, the default before 2026-11: each triangle's
     #               |n.d| against its own scan's beam. Reads high, because the mesh keeps
     #               mostly the leaves each scan saw face on.
@@ -13488,7 +13489,7 @@ def _make_wood_axis_classifier(scan_xyz_for_counts, scan_class_for_counts):
 
 def _make_tri_gtheta_correction(cloud, scans_arrays, lmax, aspect, grid_nx, grid_ny,
                                 wood_classifier, grid_rotation_rad, column_offsets, ndiv,
-                                method="liad"):
+                                method="liad", checkpoint=None):
     """The corrected triangulated G(theta) accumulator for one LAD run
     (lad_tri_gtheta.py), plus a function locating triangles in the grid for the
     paths that do not get Helios's own cell assignment (a reused mesh, or a
@@ -13513,7 +13514,7 @@ def _make_tri_gtheta_correction(cloud, scans_arrays, lmax, aspect, grid_nx, grid
     corr = lad_tri_gtheta.TriGthetaCorrection(
         origins, steps, lmax, aspect, centers, layer,
         wood_mask=(wood_classifier.any_wood_vertex if wood_classifier is not None else None),
-        method=method)
+        method=method, checkpoint=checkpoint)
 
     locate_box = {}
 
@@ -13527,7 +13528,7 @@ def _make_tri_gtheta_correction(cloud, scans_arrays, lmax, aspect, grid_nx, grid
     return corr, locate
 
 
-def _tri_gtheta_report(result, hit_counts):
+def _tri_gtheta_report(result, hit_counts, bridge_rule=None):
     """JSON summary of a corrected triangulated G(theta) run, or None."""
     if result is None:
         return None
@@ -13536,6 +13537,8 @@ def _tri_gtheta_report(result, hit_counts):
     active = np.asarray(hit_counts) > 0
     out = {"method": result.method, "voxels_with_returns": int(active.sum()),
            "layers": [f.as_dict() for f in result.layer_fits], **result.stats}
+    if bridge_rule is not None:
+        out["bridge_rule_lmax"], out["bridge_rule_aspect"] = bridge_rule
     if result.method == "liad":
         n = np.asarray(result.mesh_triangles)
         out["median_mesh_triangles"] = float(np.median(n[active])) if active.any() else None
@@ -14416,7 +14419,8 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
                 tri_corr, _locate = _make_tri_gtheta_correction(
                     cloud, scans_arrays, request.lmax, request.max_aspect_ratio,
                     grid_nx, grid_ny, wood_axis, grid_rotation_rad, column_offsets,
-                    (grid_nx, grid_ny, grid_nz), method=request.gtheta_estimator)
+                    (grid_nx, grid_ny, grid_nz), method=request.gtheta_estimator,
+                    checkpoint=_ckpt)
                 _v = np.asarray(soup, dtype=np.float32).reshape(-1, 3, 3)
                 # setExternalTriangulation assigns a reused triangle by its CENTROID.
                 tri_corr.add_chunk(_v, np.asarray(scan_ids), _locate(_v.mean(axis=1)))
@@ -14454,7 +14458,8 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
                 tri_corr, _locate = _make_tri_gtheta_correction(
                     cloud, scans_arrays, request.lmax, request.max_aspect_ratio,
                     grid_nx, grid_ny, wood_axis, grid_rotation_rad, column_offsets,
-                    (grid_nx, grid_ny, grid_nz), method=request.gtheta_estimator)
+                    (grid_nx, grid_ny, grid_nz), method=request.gtheta_estimator,
+                    checkpoint=_ckpt)
             if tri_streams:
                 def _tri_sink(_scan_id, vertices, _ids):
                     triangles_streamed[0] += int(len(vertices))
@@ -14571,15 +14576,36 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
             _report(0.79, "Estimating G(theta) from the mesh")
             # Only cells holding returns can intercept anything; the rest keep a
             # placeholder G that cannot change their (zero) leaf area.
-            tri_gtheta_result = tri_corr.finalize(active=np.asarray(hit_counts) > 0)
+            # Which scanners have returns in each voxel: LIAD averages G over those.
+            _scan_visible = None
+            if tri_corr.method == "liad":
+                _scan_visible = np.zeros((n_cells, len(scan_xyz_for_counts)), dtype=bool)
+                _locate_v = _make_cell_locator(cell_centers, cell_sizes, grid_rotation_rad,
+                                               column_z_offsets=column_offsets,
+                                               ndiv=(grid_nx, grid_ny, grid_nz))
+                for _si, _xyz in enumerate(scan_xyz_for_counts):
+                    if _xyz is None or len(_xyz) == 0:
+                        continue
+                    _ci = _locate_v(_xyz)
+                    _scan_visible[_ci[_ci >= 0], _si] = True
+            tri_gtheta_result = tri_corr.finalize(active=np.asarray(hit_counts) > 0,
+                                                  scan_visible=_scan_visible)
             gtheta_arg = [float(g) for g in tri_gtheta_result.gtheta]
-            _rep = _tri_gtheta_report(tri_gtheta_result, hit_counts)
+            _rep = _tri_gtheta_report(tri_gtheta_result, hit_counts,
+                                      (float(request.lmax), float(request.max_aspect_ratio)))
             if _rep.get("voxels_flagged"):
                 warnings.append(
                     f"Corrected G(theta): {_rep['voxels_flagged']} of "
                     f"{_rep['voxels_with_returns']} voxels with returns took most of their "
                     "G(theta) from the fitted leaf-angle distribution rather than the mesh "
                     "(gtheta_fitted_share > 0.5); their leaf area rests on that fit.")
+            if _rep.get("voxels_without_triangles"):
+                warnings.append(
+                    f"G(theta): {_rep['voxels_without_triangles']} of "
+                    f"{_rep['voxels_with_returns']} voxels with returns have no leaf "
+                    "triangles of their own; their G(theta) comes from their layer's leaf-angle "
+                    "distribution. (Helios's per-beam average gave such voxels G = 0 and so "
+                    "no leaf area.)")
             _bound = [f.layer for f in tri_gtheta_result.layer_fits if f.at_bound]
             if _bound:
                 _what = ("leaf-angle distribution has a mean inclination under "
@@ -14833,9 +14859,10 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
                 f_w = float(wood_split["wood_fraction"][i])
                 g_w = wood_split["g_wood"]
                 # The LEAF coefficient this voxel was inverted against. On the
-                # supplied path that is the pre-blend value; on the triangulated
-                # path the mesh-derived per-cell G already describes whatever
-                # surfaces are present, so it serves as both.
+                # supplied path and with a mesh-derived LIAD/fit estimate (both
+                # leaf-only, then blended) that is the pre-blend value; with
+                # Helios's own-beam G the per-cell G describes whatever surfaces are
+                # present, wood included, so it serves as both.
                 g_leaf = (wood_split_gleaf[i]
                           if wood_split_gleaf is not None else gt)
                 interception = lad * gt
@@ -15045,7 +15072,8 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
             # the mesh, and the mesh statistics behind it. None when not applied.
             "gtheta_estimator": (tri_gtheta_result.method if tri_gtheta_result is not None
                                  else ("supplied" if use_supplied_gtheta else "own_beam")),
-            "gtheta_estimate": _tri_gtheta_report(tri_gtheta_result, hit_counts),
+            "gtheta_estimate": _tri_gtheta_report(tri_gtheta_result, hit_counts,
+                                      (float(request.lmax), float(request.max_aspect_ratio))),
             "gapfilled_misses": 0,  # LAD no longer gapfills; misses come from Backfill Misses / source
             "had_miss_points": any_has_misses,
             # Returns the inversion inferred from target_count (None when the

@@ -2468,8 +2468,7 @@ class TestLADGthetaOverride:
         assert "triangulate" in [c[0] for c in cloud.calls]
         cla = [c for c in cloud.calls if c[0] == "calculateLeafArea"][-1]
         assert isinstance(cla[3], list) and all(0 < g <= 1 for g in cla[3])
-        assert result["warnings"] == [] or not any("gtheta_estimator" in w
-                                                   for w in result["warnings"])
+        assert not any("gtheta_estimator" in w for w in result["warnings"])
 
     def test_override_defaults_gtheta_to_half_with_warning(self, tmp_path, stub_pyhelios):
         # Override on but no gtheta supplied -> default 0.5 + a warning.

@@ -26,8 +26,8 @@ judged against.
       spherical leaves on a planophile canopy reads ~43% low.
     - Phytograph's triangulated G(θ) used to be a per-beam average that reads high,
       so LAD came out 19–42% lower than with the true leaf angles on six of seven
-      scenes. It is now computed from the mesh's leaf angle distribution: median
-      per-voxel G error 11% against 33% on the held-out test scenes. Flat-leaved
+      scenes. It is now computed from the mesh's leaf angle distribution: on the
+      held-out test scenes a typical voxel's G is off by 12%, against 35%. Flat-leaved
       canopies scanned from the side still read high.
     - AMAPVox 2.4.2's R step evaluates G(θ) at the wrong angle for non-spherical leaf
       angle distributions, a units defect found here. Corrected, it agrees with the
@@ -252,10 +252,13 @@ trees. G is therefore computed from each voxel's leaf inclination distribution:
 The method was chosen on the development scenes and run once on the held-out test scenes
 (50 scene and scan combinations, 0.5 m voxels):
 
-| Median per-voxel G error | Leaf angle distribution | Per-beam average | True leaf angles |
+| G error, median over the 50 combinations | Leaf angle distribution | Per-beam average | True leaf angles |
 |---|---|---|---|
-| typical voxel (weighted median, median over cases) | 11.4% | 33.1% | 0.5% |
-| 95th percentile (median over cases) | 22.8% | 47.2% | 9.2% |
+| a voxel's absolute error (median over voxels) | 12.4% | 34.6% | 5.6% |
+| bias (leaf-area-weighted median of the signed error) | 11.4% | 33.1% | 0.5% |
+
+The true-angle column is not zero on the first row because a single voxel's G depends on
+the few leaves in it.
 
 **Where it is worse than the per-beam average** (6 of the 50 combinations):
 - the olive, whose leaves are much fuller on one face than the other;
@@ -274,9 +277,10 @@ above recovers them: on a development scene scanned from under the canopy, G was
 partly cancelled the multi-return overestimate described above, so with the accurate G
 that overestimate shows (median 35% against 24%).
 
-The test numbers are from the method as frozen before the run. It has since been changed
-to weight each voxel's scanners by the triangles they meshed there; on the development
-scenes that moved no case by more than 1.8 points.
+The test numbers are from the method as frozen before the run. Since then, each voxel's G
+averages only the scanners with returns in that voxel (on the 59 development cases this
+moved no result by more than 0.07 points), and wood is now also found on reused meshes,
+which the benchmark does not use.
 
 **Prescribed G is one value per grid.** When you prescribe a distribution, Phytograph
 applies one G, averaged over all the beams, to every voxel. AMAPVox and VoxLAD_RT use each

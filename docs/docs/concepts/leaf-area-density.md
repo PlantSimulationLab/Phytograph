@@ -89,7 +89,7 @@ The older **per-beam average** is still selectable. It takes each triangle's ori
 against its own scan's beam, and it reads high: a leaf seen nearly edge-on is sampled too
 sparsely to be triangulated, so the mesh keeps mostly the leaves each scan saw face on. On
 the [LAD benchmark](../reference/lad-benchmark.md#triangulated-g-from-the-leaf-angle-distribution)
-the median per-voxel G(θ) error was 11% with the leaf-angle distribution against 33% with
+a typical voxel's G(θ) was off by 12% with the leaf-angle distribution against 35% with
 the per-beam average.
 
 !!! tip "Flat-leaved canopies: scan from below or above too"
