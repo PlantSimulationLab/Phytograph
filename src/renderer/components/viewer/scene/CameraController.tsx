@@ -37,6 +37,10 @@ export function CameraController({
     // WORLD-space center of the actual content (outlier-resistant). Defaults to
     // `center` when the scene carries no percentile box.
     contentCenter?: [number, number, number];
+    // Size of the box `contentCenter` is the middle of: the union of every
+    // object's content box. What "fit everything" fits. Falls back to
+    // `robustExtent` (the largest single object) when absent.
+    contentSize?: [number, number, number];
   };
   hasContent: boolean;
   enabled?: boolean;
@@ -139,7 +143,9 @@ export function CameraController({
   // Built from the robust center + extent when the scene has them, else the raw
   // bounds unchanged (the pre-existing behavior, correct with no outliers).
   const framingBounds = useMemo(() => {
-    const e = bounds.robustExtent;
+    // The union's size, not the largest object's: with a cloud and a mesh side
+    // by side, the center sits between them and only the union holds both.
+    const e = bounds.contentSize ?? bounds.robustExtent;
     const c = bounds.contentCenter;
     if (!e || !c) return { center: bounds.center, size: bounds.size };
     return {

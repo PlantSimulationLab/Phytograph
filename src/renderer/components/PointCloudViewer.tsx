@@ -132,6 +132,7 @@ import {
   type CropMaskRule,
 } from '../lib/cropGeometry';
 import { projectionKindOf } from '../lib/cameraRay';
+import { mergeContentBounds, type TupleBox, type Vec3Tuple } from '../lib/cameraScale';
 import {
   slabToBox, slabPredicate, slabToPayload, stepSlab, slabCoverage, slabCenter,
   defaultSlabForBounds, slabViewPose, slabFromCenterline,
@@ -9541,6 +9542,8 @@ export default function PointCloudViewer({
 
     const min = new THREE.Vector3(Infinity, Infinity, Infinity);
     const max = new THREE.Vector3(-Infinity, -Infinity, -Infinity);
+    // Each visible mesh/skeleton/QSM box, for the camera's content extent below.
+    const geometryBoxes: TupleBox[] = [];
 
     // Include cloud bounds
     for (const cloud of clouds) {
@@ -9566,28 +9569,39 @@ export default function PointCloudViewer({
       const pos = meshPositions.get(mesh.id) || { x: 0, y: 0, z: 0 };
       const scl = meshScales.get(mesh.id) || { x: 1, y: 1, z: 1 };
       const rot = meshRotations.get(mesh.id) || { x: 0, y: 0, z: 0 };
+      const b: TupleBox = { min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] };
       forEachWorldVertex(vertices, vertexCount, meshWorldMatrix(pos, rot, scl), (wx, wy, wz) => {
-        min.x = Math.min(min.x, wx);
-        min.y = Math.min(min.y, wy);
-        min.z = Math.min(min.z, wz);
-        max.x = Math.max(max.x, wx);
-        max.y = Math.max(max.y, wy);
-        max.z = Math.max(max.z, wz);
+        b.min[0] = Math.min(b.min[0], wx);
+        b.min[1] = Math.min(b.min[1], wy);
+        b.min[2] = Math.min(b.min[2], wz);
+        b.max[0] = Math.max(b.max[0], wx);
+        b.max[1] = Math.max(b.max[1], wy);
+        b.max[2] = Math.max(b.max[2], wz);
       });
+      if (!isFinite(b.min[0])) continue;
+      min.x = Math.min(min.x, b.min[0]); max.x = Math.max(max.x, b.max[0]);
+      min.y = Math.min(min.y, b.min[1]); max.y = Math.max(max.y, b.max[1]);
+      min.z = Math.min(min.z, b.min[2]); max.z = Math.max(max.z, b.max[2]);
+      geometryBoxes.push(b);
     }
 
     // Include skeleton bounds
     for (const skeleton of skeletons) {
       if (!skeleton.visible) continue;
       const { points, pointCount } = skeleton.data;
+      const b: TupleBox = { min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] };
       for (let i = 0; i < pointCount; i++) {
-        min.x = Math.min(min.x, points[i * 3]);
-        min.y = Math.min(min.y, points[i * 3 + 1]);
-        min.z = Math.min(min.z, points[i * 3 + 2]);
-        max.x = Math.max(max.x, points[i * 3]);
-        max.y = Math.max(max.y, points[i * 3 + 1]);
-        max.z = Math.max(max.z, points[i * 3 + 2]);
+        for (let k = 0; k < 3; k++) {
+          const v = points[i * 3 + k];
+          b.min[k] = Math.min(b.min[k], v);
+          b.max[k] = Math.max(b.max[k], v);
+        }
       }
+      if (!isFinite(b.min[0])) continue;
+      min.x = Math.min(min.x, b.min[0]); max.x = Math.max(max.x, b.max[0]);
+      min.y = Math.min(min.y, b.min[1]); max.y = Math.max(max.y, b.max[1]);
+      min.z = Math.min(min.z, b.min[2]); max.z = Math.max(max.z, b.max[2]);
+      geometryBoxes.push(b);
     }
 
     // Include QSM bounds, in the frame the QSM renders in (world − worldShift),
@@ -9599,6 +9613,10 @@ export default function PointCloudViewer({
       min.x = Math.min(min.x, box.min[0]); max.x = Math.max(max.x, box.max[0]);
       min.y = Math.min(min.y, box.min[1]); max.y = Math.max(max.y, box.max[1]);
       min.z = Math.min(min.z, box.min[2]); max.z = Math.max(max.z, box.max[2]);
+      geometryBoxes.push({
+        min: [box.min[0], box.min[1], box.min[2]],
+        max: [box.max[0], box.max[1], box.max[2]],
+      });
     }
 
     // Include scanner-marker positions so a scans-only scene frames on them. For
@@ -9662,52 +9680,55 @@ export default function PointCloudViewer({
     }
     if (!isFinite(groundZ)) groundZ = min.z;
 
-    // Outlier-resistant scene extent for the camera's zoom limits: the LARGEST
-    // per-cloud robust extent (a percentile span the backend computed at import
-    // — see `_robust_extent`). Largest, not summed: it stands for "how big is
-    // the thing I am looking at", and with several clouds loaded the biggest one
-    // sets the scale at which the view has to work.
+    // Outlier-resistant scene extent and content center for the camera's zoom
+    // limits, zoom pace and "fit everything". Each cloud contributes its
+    // percentile box (the backend's, from import, see `_robust_extent`; plus the
+    // cloud's live translation, so it tracks a Translate drag like groundZ
+    // does). The extent is the LARGEST per-object one, not the union: it stands
+    // for "how big is the thing I am looking at". The center is the union's;
+    // with far outliers it is nowhere near `center`, the midpoint of the
+    // inflated raw box.
     //
-    // Clouds only. Meshes, skeletons and scanner markers carry no percentile of
-    // their own, and folding their raw AABBs in would re-admit exactly the
-    // outlier inflation this exists to reject. When no cloud has one (mesh-only
-    // scene, renderer-side synthetic data, a cloud from before this existed) the
-    // result is undefined and the camera falls back to the raw `size`.
-    let robustExtent: [number, number, number] | undefined;
-    for (const cloud of clouds) {
-      if (!cloud.visible) continue;
-      const e = cloud.data.robustExtent;
-      if (!e) continue;
-      robustExtent = robustExtent
-        ? [Math.max(robustExtent[0], e[0]), Math.max(robustExtent[1], e[1]), Math.max(robustExtent[2], e[2])]
-        : [e[0], e[1], e[2]];
-    }
-
-    // Where the CONTENT actually is, for the camera's zoom fallback anchor. The
-    // union of the per-cloud percentile boxes (plus each cloud's live
-    // translation, so it tracks a Translate drag like groundZ does). With far
-    // outliers this is nowhere near `center`, which is the midpoint of the
-    // inflated raw box and can sit in empty space among the strays.
-    let cMin: [number, number, number] | undefined;
-    let cMax: [number, number, number] | undefined;
+    // Meshes, skeletons and QSMs contribute their full box (see
+    // `mergeContentBounds` for why, and for the locked viewport that leaving
+    // them out produced). Scanner markers stay out.
+    //
+    // Undefined when no cloud has a percentile box (mesh-only scene,
+    // renderer-side synthetic data, an older cloud); the camera then falls back
+    // to the raw bounds, which already include every object.
+    const cloudRobust: Array<{ extent?: Vec3Tuple; box?: TupleBox }> = [];
     for (const cloud of clouds) {
       if (!cloud.visible) continue;
       const rb = cloud.data.robustBounds;
-      if (!rb) continue;
       const t = getEditState(cloud.id).translation;
       const tv = [t.x, t.y, t.z];
-      const lo = rb.min.map((v, i) => v + tv[i]) as [number, number, number];
-      const hi = rb.max.map((v, i) => v + tv[i]) as [number, number, number];
-      cMin = cMin ? (cMin.map((v, i) => Math.min(v, lo[i])) as [number, number, number]) : lo;
-      cMax = cMax ? (cMax.map((v, i) => Math.max(v, hi[i])) as [number, number, number]) : hi;
+      cloudRobust.push({
+        extent: cloud.data.robustExtent,
+        box: rb
+          ? {
+            min: rb.min.map((v, i) => v + tv[i]) as Vec3Tuple,
+            max: rb.max.map((v, i) => v + tv[i]) as Vec3Tuple,
+          }
+          : undefined,
+      });
     }
-    // Falls back to the raw center when no cloud carries a percentile box
-    // (mesh-only scene, renderer-side synthetic data, an older cloud).
-    const contentCenter: [number, number, number] = cMin && cMax
-      ? [(cMin[0] + cMax[0]) / 2, (cMin[1] + cMax[1]) / 2, (cMin[2] + cMax[2]) / 2]
+    const { robustExtent, contentBox } = mergeContentBounds(cloudRobust, geometryBoxes);
+    const contentCenter: [number, number, number] = contentBox
+      ? [
+        (contentBox.min[0] + contentBox.max[0]) / 2,
+        (contentBox.min[1] + contentBox.max[1]) / 2,
+        (contentBox.min[2] + contentBox.max[2]) / 2,
+      ]
       : [center.x, center.y, center.z];
+    const contentSize: [number, number, number] | undefined = contentBox
+      ? [
+        contentBox.max[0] - contentBox.min[0],
+        contentBox.max[1] - contentBox.min[1],
+        contentBox.max[2] - contentBox.min[2],
+      ]
+      : undefined;
 
-    return { min, max, center, size, groundZ, robustExtent, contentCenter };
+    return { min, max, center, size, groundZ, robustExtent, contentCenter, contentSize };
   }, [clouds, meshes, skeletons, qsms, qsmDisplayAabb, scansWithParams, meshPositions, meshScales, meshRotations, getEditState]);
 
   // Open the add-scan popup with sensible defaults: next label and current

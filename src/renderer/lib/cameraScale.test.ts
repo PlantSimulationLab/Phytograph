@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
-import { robustSceneScale, zoomLimits, clampDollyToSurface } from './cameraScale';
+import { robustSceneScale, zoomLimits, clampDollyToSurface, mergeContentBounds } from './cameraScale';
 
 const box = (
   min: [number, number, number],
@@ -185,5 +185,66 @@ describe('clampDollyToSurface', () => {
     expect(clampDollyToSurface(3, Infinity)).toBe(3);
     expect(clampDollyToSurface(3, 0)).toBe(3);
     expect(clampDollyToSurface(3, -1)).toBe(3);
+  });
+});
+
+describe('mergeContentBounds', () => {
+  // The reported scene: a ~2 m cucumber cloud imported in millimeters, then an
+  // OBJ authored in the same millimeter coordinates but read as meters.
+  const cloud = {
+    extent: [1.87, 0.86, 2.08] as [number, number, number],
+    box: { min: [-1.68, -0.46, 0.2] as [number, number, number], max: [0.19, 0.4, 2.28] as [number, number, number] },
+  };
+  const mesh = { min: [-1684.6, -463.8, 199.9] as [number, number, number], max: [185.7, 396.2, 2279.9] as [number, number, number] };
+
+  it('lets the camera reach a mesh far larger than the cloud', () => {
+    const { robustExtent, contentBox } = mergeContentBounds([cloud], [mesh]);
+    [1870.3, 860, 2080].forEach((v, i) => expect(robustExtent![i]).toBeCloseTo(v, 6));
+    // The union: the mesh everywhere except Z's floor, where the cloud sits lower.
+    expect(contentBox).toEqual({ min: [-1684.6, -463.8, 0.2], max: mesh.max });
+
+    // frameSelection puts the camera at 2x the framed size. OrbitControls clamps
+    // that to maxDistance, so it must fit, or framing the mesh lands the camera
+    // deep inside it with zoom-out refused.
+    const limits = zoomLimits({
+      min: new THREE.Vector3(...mesh.min),
+      max: new THREE.Vector3(...mesh.max),
+      robustExtent,
+    });
+    const frameDistance = 2 * Math.max(...robustExtent!);
+    expect(limits.maxDistance).toBeGreaterThan(frameDistance);
+  });
+
+  it('without the mesh, the limits could not hold the mesh frame (the bug)', () => {
+    const { robustExtent } = mergeContentBounds([cloud], []);
+    const limits = zoomLimits({
+      min: new THREE.Vector3(...mesh.min),
+      max: new THREE.Vector3(...mesh.max),
+      robustExtent,
+    });
+    expect(limits.maxDistance).toBeLessThan(2 * 2080);
+  });
+
+  it('still rejects a cloud\'s outliers: only its percentile box counts', () => {
+    const { robustExtent, contentBox } = mergeContentBounds([cloud], []);
+    expect(robustExtent).toEqual(cloud.extent);
+    expect(contentBox).toEqual(cloud.box);
+  });
+
+  it('takes the largest object as the extent, and the union as the box', () => {
+    const small = { min: [10, 10, 0] as [number, number, number], max: [10.5, 10.5, 0.5] as [number, number, number] };
+    const { robustExtent, contentBox } = mergeContentBounds([cloud], [small]);
+    expect(robustExtent).toEqual(cloud.extent);
+    expect(contentBox).toEqual({ min: [-1.68, -0.46, 0], max: [10.5, 10.5, 2.28] });
+  });
+
+  it('returns nothing without a cloud percentile box, leaving the raw-bounds fallback', () => {
+    expect(mergeContentBounds([], [mesh])).toEqual({ robustExtent: undefined, contentBox: undefined });
+    expect(mergeContentBounds([{}], [mesh])).toEqual({ robustExtent: undefined, contentBox: undefined });
+  });
+
+  it('skips a non-finite geometry box (an empty mesh)', () => {
+    const empty = { min: [Infinity, Infinity, Infinity] as [number, number, number], max: [-Infinity, -Infinity, -Infinity] as [number, number, number] };
+    expect(mergeContentBounds([cloud], [empty])).toEqual({ robustExtent: cloud.extent, contentBox: cloud.box });
   });
 });

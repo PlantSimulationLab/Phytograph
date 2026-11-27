@@ -135,3 +135,66 @@ export function clampDollyToSurface(
   if (!isFinite(distanceToSurface) || distanceToSurface <= 0) return step;
   return Math.min(step, distanceToSurface * (1 - stopFraction));
 }
+
+export type Vec3Tuple = [number, number, number];
+
+/** An axis-aligned box as plain tuples, in the scene's stored frame. */
+export interface TupleBox {
+  min: Vec3Tuple;
+  max: Vec3Tuple;
+}
+
+/**
+ * Where the scene's CONTENT is and how big it is, for the camera.
+ *
+ * Clouds contribute their backend percentile box (`robustBounds`) and extent
+ * (`robustExtent`), so a stray return a kilometer out cannot set the zoom
+ * limits. Meshes, skeletons and QSMs contribute their full AABB, because they
+ * are explicit geometry with no stray returns to reject: every vertex is
+ * something the user made or imported and expects to be able to see.
+ *
+ * Leaving them out is what locked the viewport: a 2 m cucumber cloud plus a
+ * 2 km mesh (an OBJ authored in millimeters, read as meters) gave a scene
+ * scale of 2 m, so `maxDistance` was 80 m. Framing the new mesh asked for a
+ * 4 km distance, OrbitControls clamped it to 80 m, and every zoom-out notch was
+ * then refused because the camera was already past both outward clamps.
+ *
+ * Returns nothing when no cloud carries a percentile box: the raw bounds,
+ * which already hold every object, are then the right input, and the
+ * median-axis heuristic in `robustSceneScale` handles them.
+ */
+export function mergeContentBounds(
+  cloudRobust: Array<{ extent?: Vec3Tuple; box?: TupleBox }>,
+  geometryBoxes: TupleBox[],
+): { robustExtent?: Vec3Tuple; contentBox?: TupleBox } {
+  let robustExtent: Vec3Tuple | undefined;
+  let contentBox: TupleBox | undefined;
+  const widen = (b: TupleBox) => {
+    contentBox = contentBox
+      ? {
+        min: contentBox.min.map((v, i) => Math.min(v, b.min[i])) as Vec3Tuple,
+        max: contentBox.max.map((v, i) => Math.max(v, b.max[i])) as Vec3Tuple,
+      }
+      : { min: [...b.min] as Vec3Tuple, max: [...b.max] as Vec3Tuple };
+  };
+  const grow = (e: Vec3Tuple) => {
+    robustExtent = robustExtent
+      ? robustExtent.map((v, i) => Math.max(v, e[i])) as Vec3Tuple
+      : [...e] as Vec3Tuple;
+  };
+
+  for (const c of cloudRobust) {
+    if (c.extent) grow(c.extent);
+    if (c.box) widen(c.box);
+  }
+  const haveExtent = robustExtent !== undefined;
+  const haveBox = contentBox !== undefined;
+
+  const finiteBox = (b: TupleBox) => [...b.min, ...b.max].every((v) => isFinite(v));
+  for (const b of geometryBoxes) {
+    if (!finiteBox(b)) continue;
+    if (haveExtent) grow(b.max.map((v, i) => Math.max(0, v - b.min[i])) as Vec3Tuple);
+    if (haveBox) widen(b);
+  }
+  return { robustExtent, contentBox };
+}
