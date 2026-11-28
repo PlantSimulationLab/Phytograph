@@ -1784,10 +1784,10 @@ def test_status_daemon_down_still_says_start_docker(monkeypatch, client):
 
     assert b["docker_state"] == main._DOCKER_NO_DAEMON
     assert "Start Docker Desktop" in b["reason"]
-    # The same symptom when Docker IS running but the calling process may not reach its
-    # socket (seen from an agent sandbox): the message must not leave that user stuck on
-    # "start Docker" advice they have already followed.
-    assert "already running" in b["reason"] and "socket" in b["reason"]
+    # "Start Docker Desktop" is not enough for a user who sees Docker Desktop open: its
+    # helper runs without the engine (seen 2026-11-28), and a sandboxed caller can be
+    # refused the socket. The message must name both.
+    assert "engine" in b["reason"] and "socket" in b["reason"]
 
 
 def test_status_recovers_docker_on_bare_launchd_path(monkeypatch, client, tmp_path):

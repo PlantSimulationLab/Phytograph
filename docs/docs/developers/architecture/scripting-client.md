@@ -86,9 +86,15 @@ The first two are pinned by `backend-api/tests/test_session_arrays.py`; `set_col
 ### Attaching to the running app
 
 `Backend.attach_app()` drives the open app's backend instead of starting one, for callers
-whose own process tree is denied things the app's is not. Seen from an agent sandbox on
-macOS: the Docker socket (so no RIEGL reader) and online-only Box/cloud-drive files both fail
-from the agent's processes and anything they start.
+whose own process tree is denied things the app's is not. Two cases:
+- **Online-only cloud-drive files.** Seen from a Claude Code session on macOS: reading Box
+  placeholders fails with `EDEADLK`, the errno for a process that has dataless-file
+  materialization disabled, which its children inherit.
+- **Docker's socket in a sandbox.** A sandboxed agent's commands are refused Docker's socket
+  unless the sandbox allows it, so there is no RIEGL reader on macOS.
+
+(The same session's "Docker not responding" turned out to be Docker Desktop's engine not
+running, not a sandbox: check that first.)
 
 - **The file:** while open, the app writes `backend-connection.json` (`port`, `url`,
   `token`, `pid`, `version`) to its `userData` folder: `src/main/connectionFile.ts`, called

@@ -1753,10 +1753,11 @@ def _riegl_status(rivlib_override: "str | None" = None) -> dict:
         reason = (
             "Docker is installed but not responding. RIEGL's RiVLib has no "
             "macOS build, so Phytograph reads .rxp inside a Linux container. "
-            "Start Docker Desktop and try again. If Docker Desktop is already "
-            "running, this process is not allowed to reach Docker's socket: some "
-            "sandboxed environments (agent sandboxes, for one) refuse it. Run "
-            "the import from the app or from an ordinary terminal."
+            "Start Docker Desktop and try again. If its window is open, check "
+            "that the engine itself has started (Docker Desktop's dashboard says "
+            "so); its background helper keeps running when the engine does not. "
+            "A sandboxed process (an agent's, say) can also be refused Docker's "
+            "socket; then run the import from the app."
         )
     elif not rivlib_path:
         reason = (
