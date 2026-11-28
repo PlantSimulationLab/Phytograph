@@ -297,6 +297,25 @@ the reason shown inline.
     of the import carries on, with the closing toast naming the position and the
     reason. So a single bad position no longer costs you the whole run.
 
+### From Python
+
+The same import is available from the [Python package](../guide/scripting.md), for scripts and agents:
+
+```python
+import phytograph as pg
+
+with pg.Backend() as be:
+    print(be.riegl_status()["reason"])          # "RIEGL .rxp import is ready." when it is
+    scans = be.open_riegl("survey/2018-09-18.001.riproject",
+                          scans=["ScanPos001", "ScanPos002"], frame="sensor")
+```
+
+It needs the same setup as the app: RiVLib, and on macOS Docker plus the reader image
+(`be.build_riegl_reader()` builds it, like the Settings button). The backend that runs the import
+must be able to reach Docker. A process that cannot (some sandboxed agent environments refuse
+connections to Docker's socket) gets `riegl_status()["docker_state"]` other than `"ok"` and an
+error from `open_riegl`.
+
 ## What you get, and what you don't
 
 ### Which frame the points land in

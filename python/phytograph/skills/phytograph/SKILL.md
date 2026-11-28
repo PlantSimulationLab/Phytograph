@@ -65,6 +65,7 @@ below.
   `cloud.defaults()["robust_extent"]` (m) with the plant's real size before going on.
 - **Multiple scans.** `be.open()` raises on a multi-scan E57 or multi-block PTX. Use
   `be.open_scans()` for one cloud per scan (each keeps its scanner pose), or `scan_index=i`.
+  A raw RIEGL `.riproject`/`.PROJ` is `be.open_riegl(path)`; check `be.riegl_status()` first.
 - **Results are columns, not new clouds.** Segmentation never deletes points. Isolate a class
   with `cloud.extract(where={"wood_class": [pg.WOOD]})`, `filter(...)` (in place) or
   `split("tree_instance")`, which skips 0 by default. Your own NumPy values go back as a

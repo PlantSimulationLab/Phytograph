@@ -156,6 +156,25 @@ SHIFT_THRESHOLD_M = 1.0e4
 SITE_RADIUS_M = 5000.0
 
 
+def _app_rivlib_path() -> Optional[str]:
+    """The RiVLib folder chosen in the desktop app's Settings (``settings.rivlibPath``
+    in its electron-store file), or None. Read-only; a missing, unreadable or stale
+    setting is None rather than an error, and the backend then reports what is missing."""
+    import json as _json
+    if sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+    elif sys.platform == "win32":
+        base = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+    else:
+        base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    try:
+        doc = _json.loads((base / "phytograph" / "phytograph-store.json").read_text())
+        p = (doc.get("settings") or {}).get("rivlibPath")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return p if isinstance(p, str) and p and Path(p).is_dir() else None
+
+
 class Backend:
     """A running Phytograph backend and the entry point of the scripting API.
 
@@ -535,7 +554,6 @@ class Backend:
             backfill) compute in float32, which resolves only ~0.5 m at a UTM
             northing. ``None`` stores coordinates as they are.
         """
-        from .cloud import Cloud
         options = dict(ascii_format=ascii_format,
                        column_plan=None if column_plan is None else dict(column_plan),
                        drop_slugs=None if drop_slugs is None else list(drop_slugs),
@@ -546,9 +564,17 @@ class Backend:
                                                         ascii_format)
         body = self._create_body(path, world_shift, source_units, origin, options)
         res = self._transport.post_stream("/api/cloud/session/create-multi", body)
+        return self._clouds_from_scans(res, body["source_path"])
+
+    def _clouds_from_scans(self, res: Any, source: str) -> List["Cloud"]:
+        """One :class:`Cloud` per entry of a multi-position import's ``scans``
+        (``create-multi`` and RIEGL extract answer in the same shape). If any
+        position failed, the ones that worked are closed and the whole import
+        raises, naming each failure."""
+        from .cloud import Cloud
         if not isinstance(res, dict) or res.get("error") or "scans" not in res:
             err = res.get("error") if isinstance(res, dict) else res
-            raise PhytographError(f"Import of {body['source_path']} failed: {err}", detail=res)
+            raise PhytographError(f"Import of {source} failed: {err}", detail=res)
         clouds: List[Cloud] = []
         failed = []
         for entry in res["scans"]:
@@ -560,9 +586,111 @@ class Backend:
         if failed:
             for c in clouds:
                 c.close()
-            raise PhytographError(f"Import of {body['source_path']} failed for "
-                                  + "; ".join(failed), detail=res)
+            raise PhytographError(f"Import of {source} failed for " + "; ".join(failed), detail=res)
         return clouds
+
+    # -- RIEGL projects (.riproject / .PROJ) -------------------------------
+    @staticmethod
+    def _rivlib(rivlib_path: Optional[PathLike]) -> Optional[str]:
+        """The RiVLib folder to send: the argument, else ``PHYTOGRAPH_RIVLIB_PATH``
+        (which the backend reads itself), else the folder chosen in the desktop
+        app's Settings, so a script uses the same RiVLib as the app."""
+        if rivlib_path is not None:
+            return str(Path(rivlib_path).expanduser())
+        if os.environ.get("PHYTOGRAPH_RIVLIB_PATH"):
+            return None
+        return _app_rivlib_path()
+
+    @checked_tool()
+    def riegl_status(self, *, rivlib_path: Optional[PathLike] = None) -> Dict[str, Any]:
+        """Whether RIEGL import works on this machine, as the app's Settings show it.
+
+        RIEGL's RiVLib (which only RIEGL may distribute) is the one library that
+        reads ``.rxp``. On Windows and Linux the backend calls it directly; on macOS
+        it runs the Linux build in Docker, in a reader image built locally from
+        your RiVLib download (:meth:`build_riegl_reader`). Keys include
+        ``available``, ``runtime`` (``"docker"`` or ``"native"``), ``docker_state``,
+        ``image_built`` and ``reason`` (why it is unavailable).
+
+        rivlib_path : path, optional
+            Your RiVLib download. Default: ``PHYTOGRAPH_RIVLIB_PATH``, then the
+            folder chosen in the desktop app's Settings, then the documented
+            default folder (see the import-riegl-project workflow).
+        """
+        rl = self._rivlib(rivlib_path)
+        params = {} if rl is None else {"rivlib_path": rl}
+        res = self._transport.get_json("/api/riegl/status", **params)
+        if not isinstance(res, dict):
+            raise PhytographError(f"RIEGL status failed: {res}", detail=res)
+        return res
+
+    @checked_tool()
+    def build_riegl_reader(self, *, rivlib_path: Optional[PathLike] = None) -> Dict[str, Any]:
+        """Build the RIEGL reader image (macOS, Docker). Takes a few minutes the
+        first time; safe to re-run. Needs Docker running and a Linux x86_64 RiVLib
+        download (``rivlib_path``, as in :meth:`riegl_status`). Not needed on
+        Windows or Linux, where RiVLib runs natively."""
+        body = {"rivlib_path": self._rivlib(rivlib_path)}
+        res = self._transport.post_stream("/api/riegl/image/build", body)
+        return res if isinstance(res, dict) else {"result": res}
+
+    @checked_tool()
+    def inspect_riegl(self, path: PathLike, *, frame: Optional[str] = None,
+                      rivlib_path: Optional[PathLike] = None) -> Dict[str, Any]:
+        """List a RIEGL project's scan positions without reading their points:
+        each entry of ``scans`` has its ``name``, whether it carries a registration
+        (``sop``) or a measured attitude (``sensor_pose``), and its GNSS offset.
+        Use the names with :meth:`open_riegl`'s ``scans``."""
+        p = Path(path).expanduser().resolve()
+        res = self._transport.post_json("/api/riegl/project/inspect", {
+            "project_path": str(p), "frame": frame, "rivlib_path": self._rivlib(rivlib_path)})
+        if not isinstance(res, dict):
+            raise PhytographError(f"RIEGL inspect of {p} failed: {res}", detail=res)
+        return res
+
+    @checked_tool()
+    def open_riegl(self, path: PathLike, *, scans: Optional[Sequence[str]] = None,
+                   frame: Optional[str] = None,
+                   keep_columns: Optional[Sequence[str]] = None,
+                   miss_distance_threshold: Optional[float] = None,
+                   rivlib_path: Optional[PathLike] = None) -> List["Cloud"]:
+        """Import a raw RIEGL project (a ``.riproject`` folder or a ``.PROJ``) as
+        ONE CLOUD PER SCAN POSITION, as the app's RIEGL import does. Every RIEGL
+        attribute comes along: GPS time (``timestamp``), ``target_index`` /
+        ``target_count``, ``reflectance``, ``amplitude``, ``deviation``. Check
+        :meth:`riegl_status` first.
+
+        scans : list of str, optional
+            Position names (``"ScanPos001"``, ...); default all. See
+            :meth:`inspect_riegl`.
+        frame : str, optional
+            Where the points land:
+
+            * ``"local"`` (the default): each position in its own scanner frame,
+              scanner at the origin, unleveled. Raw projects carry no registration.
+            * ``"sensor"``: leveled by the position's own inclinometer (plumb, so
+              ground and DEM tools behave), still not aligned to the other
+              positions or to north. A position with no attitude record stays
+              unleveled.
+            * ``"registered"``: each position's SOP applied, so a ``.PROJ``'s
+              positions land aligned in the project frame. Each cloud's info says
+              whether its pose was surveyed or only estimated.
+        keep_columns : list of str, optional
+            Keep only these scalar columns (default: all).
+        miss_distance_threshold : float, optional
+            Range (m) beyond which a return counts as a sky/miss point.
+        rivlib_path : path, optional
+            As in :meth:`riegl_status`.
+        """
+        p = Path(path).expanduser().resolve()
+        body = {"project_path": str(p),
+                "scans": None if scans is None else [str(n) for n in scans],
+                "frame": frame,
+                "keep_columns": None if keep_columns is None else [str(c) for c in keep_columns],
+                "miss_distance_threshold": miss_distance_threshold,
+                "rivlib_path": self._rivlib(rivlib_path)}
+        res = self._transport.post_stream("/api/riegl/project/extract", body)
+        return self._clouds_from_scans(res, str(p))
 
     @checked_tool()
     def open(self, path: PathLike, *, source_units: Optional[str] = "auto",
