@@ -149,7 +149,8 @@ describe('quit confirmation wiring', () => {
       .slice(s.indexOf("app.on('before-quit'"))
       .replace(/\/\/[^\n]*/g, '');
     const confirmAt = handler.indexOf('shouldAllowClose');
-    const stopAt = handler.indexOf('stopBackend()');
+    // shutdownBackend() withdraws the attach_app() connection file, then stopBackend()s.
+    const stopAt = handler.indexOf('shutdownBackend()');
     expect(confirmAt).toBeGreaterThan(-1);
     expect(stopAt).toBeGreaterThan(-1);
     // Canceling a quit must leave a WORKING app. stopBackend() first would

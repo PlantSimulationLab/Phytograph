@@ -1,14 +1,16 @@
 import { app, BrowserWindow, dialog, ipcMain, screen } from 'electron';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { startBackend, stopBackend, setBackendWindowGetter, setBackendFailedHandler } from './backend.js';
+import { startBackend, stopBackend, setBackendWindowGetter, setBackendFailedHandler, getBackendPort } from './backend.js';
+import { getBackendToken } from './backendToken.js';
+import { writeConnectionFile, removeConnectionFile } from './connectionFile.js';
 import { registerIpc } from './ipc.js';
 import { authorizeOpenPaths, extractFilePathsFromArgv } from './openPaths.js';
 import { installApplicationMenu, applyMenuState } from './menu.js';
 import { setupAutoUpdater, setInstallConfirm, setInstallAborted } from './updater.js';
 import { IPC, type FileDropPayload, type MenuStatePayload, type SceneDirtyPayload } from '../shared/ipc.js';
 import { setSceneDirty, resetSceneDirty, shouldAllowClose, currentSceneDirty } from './quitConfirm.js';
-import { RENDERER_DEV_PORT } from '../shared/constants.js';
+import { RENDERER_DEV_PORT, EXPECTED_BACKEND_VERSION } from '../shared/constants.js';
 import { registerOctreeSchemeAsPrivileged, registerOctreeProtocol } from './octreeProtocol.js';
 import { initLogging, getLogDir, getLogSessionTag, setFatalErrorHandler, log } from './logger.js';
 import { installCrashHandlers, showBackendFailedDialog, showFatalMainErrorDialog } from './crashDialog.js';
@@ -45,7 +47,32 @@ initCrashReporter();
 // and the NEXT launch would wrongly report a crash. Treat both as intentional:
 // clear the marker + stop the backend, then exit 0. (SIGKILL / native crashes
 // stay uncatchable and correctly trip the post-mortem path.)
-installCleanShutdownSignals(stopBackend);
+// The backend's address and token for `phytograph.Backend.attach_app()` (see
+// connectionFile.ts): published once the backend is up, withdrawn wherever the
+// backend is stopped, so a script never finds a file pointing at a dead port.
+function publishConnectionFile(): void {
+  try {
+    writeConnectionFile(app.getPath('userData'), {
+      port: getBackendPort(),
+      token: getBackendToken(),
+      pid: process.pid,
+      version: EXPECTED_BACKEND_VERSION,
+    });
+  } catch (e) {
+    console.warn('[main] could not write the backend connection file:', e);
+  }
+}
+
+function shutdownBackend(): void {
+  try {
+    removeConnectionFile(app.getPath('userData'));
+  } catch {
+    // Never let cleanup throw: stopping the backend matters more.
+  }
+  stopBackend();
+}
+
+installCleanShutdownSignals(shutdownBackend);
 
 // Last-resort reaper. The two fatal-error paths (crashDialog's
 // showFatalMainErrorDialog and logger's fallback) call process.exit(1) directly,
@@ -59,7 +86,7 @@ installCleanShutdownSignals(stopBackend);
 // child handle is cleared.
 process.on('exit', () => {
   try {
-    stopBackend();
+    shutdownBackend();
   } catch {
     // Never let cleanup throw out of an exit handler.
   }
@@ -472,6 +499,7 @@ function reloadRenderer(): void {
 async function restartBackendAndReload(): Promise<void> {
   try {
     await startBackend();
+    publishConnectionFile();
   } catch (e) {
     console.error('[main] backend restart after failure threw:', e);
   }
@@ -587,6 +615,7 @@ app.whenReady().then(async () => {
   // createWindow(), leaving the app in the Dock with no window at all.
   try {
     await backendStarting;
+    publishConnectionFile();
   } catch (e) {
     console.error('[main] backend startup threw; opening the window anyway:', e);
   }
@@ -640,7 +669,7 @@ app.on('before-quit', (event) => {
     }
     quitConfirmed = true;
   }
-  stopBackend();
+  shutdownBackend();
   // A clean quit reached this handler — remove the marker so the next launch
   // knows the session ended normally. (A crash/SIGKILL never gets here, so the
   // marker survives and checkPreviousSession() detects the unclean exit.)

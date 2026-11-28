@@ -156,23 +156,49 @@ SHIFT_THRESHOLD_M = 1.0e4
 SITE_RADIUS_M = 5000.0
 
 
-def _app_rivlib_path() -> Optional[str]:
-    """The RiVLib folder chosen in the desktop app's Settings (``settings.rivlibPath``
-    in its electron-store file), or None. Read-only; a missing, unreadable or stale
-    setting is None rather than an error, and the backend then reports what is missing."""
-    import json as _json
+APP_CONNECTION_FILE = "backend-connection.json"
+
+
+def _app_user_data_dir() -> Path:
+    """The desktop app's user-data folder (Electron's ``userData`` for the installed
+    app), where it keeps its settings and, while open, its backend connection file.
+    ``PHYTOGRAPH_APP_USER_DATA`` points elsewhere, e.g. at a dev profile."""
+    env = os.environ.get("PHYTOGRAPH_APP_USER_DATA")
+    if env:
+        return Path(env).expanduser()
     if sys.platform == "darwin":
         base = Path.home() / "Library" / "Application Support"
     elif sys.platform == "win32":
         base = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
     else:
         base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    return base / "phytograph"
+
+
+def _app_rivlib_path() -> Optional[str]:
+    """The RiVLib folder chosen in the desktop app's Settings (``settings.rivlibPath``
+    in its electron-store file), or None. Read-only; a missing, unreadable or stale
+    setting is None rather than an error, and the backend then reports what is missing."""
+    import json as _json
     try:
-        doc = _json.loads((base / "phytograph" / "phytograph-store.json").read_text())
+        doc = _json.loads((_app_user_data_dir() / "phytograph-store.json").read_text())
         p = (doc.get("settings") or {}).get("rivlibPath")
     except (OSError, ValueError, AttributeError):
         return None
     return p if isinstance(p, str) and p and Path(p).is_dir() else None
+
+
+def _pid_alive(pid: int) -> bool:
+    """Whether a process with this id exists (best effort; True when unsure)."""
+    if sys.platform == "win32":
+        return True     # no cheap portable check; a dead app fails at the health probe
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True     # exists but owned by someone else
+    return True
 
 
 class Backend:
@@ -275,6 +301,47 @@ class Backend:
         mode; nothing is launched and no socket is opened."""
         return cls(_attach={"url": str(client.base_url).rstrip("/"), "token": None,
                             "client": client, "identity": identity}, **kwargs)
+
+    @classmethod
+    def attach_app(cls, *, user_data_dir: Optional[PathLike] = None, **kwargs: Any) -> "Backend":
+        """Attach to the backend of the Phytograph app that is open on this machine,
+        rather than starting one. Use it where a backend you start cannot do
+        everything the app can, such as an agent sandbox that refuses Docker's socket
+        (so no RIEGL reader) or online-only cloud-drive files; the app's backend runs
+        outside that sandbox.
+
+        The app writes its backend's address and token to ``backend-connection.json``
+        in its user-data folder while it is open (owner-only, removed on quit).
+        ``close()`` only disconnects: the app's backend keeps running. Clouds you
+        open live in that backend but are not shown in the app's viewer. Your package
+        version must match the app's, as for any backend.
+
+        user_data_dir : path, optional
+            The app's user-data folder. Default: ``PHYTOGRAPH_APP_USER_DATA``, else the
+            installed app's (macOS ``~/Library/Application Support/phytograph``,
+            Windows ``%APPDATA%\\phytograph``, Linux ``~/.config/phytograph``).
+            ``npm run dev`` and E2E launches keep their own.
+        **kwargs : as for :class:`Backend` (``progress``, ``confirm_costly``, ...).
+        """
+        import json as _json
+        folder = Path(user_data_dir).expanduser() if user_data_dir is not None else _app_user_data_dir()
+        path = folder / APP_CONNECTION_FILE
+        try:
+            doc = _json.loads(path.read_text())
+        except FileNotFoundError:
+            raise BackendNotFound(
+                f"No running Phytograph app found: {path} does not exist. Open the app and "
+                "try again. A dev or test launch keeps its own user-data folder; point "
+                "user_data_dir= (or PHYTOGRAPH_APP_USER_DATA) at it.") from None
+        except (OSError, ValueError) as exc:
+            raise BackendNotFound(f"Could not read the app's connection file {path}: {exc}") from None
+        pid = doc.get("pid")
+        if isinstance(pid, int) and not _pid_alive(pid):
+            raise BackendNotFound(
+                f"{path} is stale: the app that wrote it (process {pid}) is no longer running. "
+                "Open the app and try again.")
+        url = doc.get("url") or f"http://127.0.0.1:{int(doc['port'])}"
+        return cls.attach(url, doc.get("token"), **kwargs)
 
     @classmethod
     def attach(cls, url: str, token: Optional[str] = None, **kwargs: Any) -> "Backend":

@@ -83,6 +83,28 @@ The first two are pinned by `backend-api/tests/test_session_arrays.py`; `set_col
   in `python/phytograph/_version.py` and raises `VersionMismatch` if they
   differ. See [Version lock](version-lock.md).
 
+### Attaching to the running app
+
+`Backend.attach_app()` drives the open app's backend instead of starting one, for callers
+whose own process tree is denied things the app's is not. Seen from an agent sandbox on
+macOS: the Docker socket (so no RIEGL reader) and online-only Box/cloud-drive files both fail
+from the agent's processes and anything they start.
+
+- **The file:** while open, the app writes `backend-connection.json` (`port`, `url`,
+  `token`, `pid`, `version`) to its `userData` folder: `src/main/connectionFile.ts`, called
+  from `main.ts` once the backend is up and on the restart path.
+- **Lifetime:** it is written atomically and owner-only (0600), and removed wherever the
+  backend is stopped (quit, signals, exit), only if the pid in it is still this process's.
+  The client refuses a file whose pid is gone.
+- **Isolation:** dev and E2E launches pass their own `--user-data-dir`, so they never touch
+  the installed app's file; `PHYTOGRAPH_APP_USER_DATA` points the client at one of theirs.
+- **The trade-off:** this widens who holds the per-launch token from "the app's window" to
+  "any process running as the user", the user's choice when the feature was added
+  (2026-11-28). Such a process can already read and write every file the backend can. The
+  Host/Origin checks still stop web pages, and other accounts cannot read the file.
+- **Tests:** `src/main/connectionFile.test.ts`, `python/tests/test_attach_app.py` and
+  `tests/e2e/backend-connection-file.spec.ts`.
+
 ## Wire format
 
 `phytograph/_frames.py` is the one Python decoder for PHP1 markers and PHB1

@@ -48,6 +48,17 @@ matching package. You can install it from there instead of PyPI, for example
 `pip install /Applications/Phytograph.app/Contents/Resources/resources/python/phytograph-*.whl`
 on macOS.
 
+**Driving the app that is open.** `pg.Backend.attach_app()` connects to the
+engine of the Phytograph app running on your screen instead of starting one.
+It reads the address and access token the app writes to
+`backend-connection.json` in its settings folder while it is open (readable by
+your account only, removed when the app quits). Use it when a script or agent
+runs somewhere a separate engine cannot reach everything the app can, such as
+a sandbox that blocks Docker (so no RIEGL import) or online-only cloud-drive
+files. Clouds a script opens this way live in the app's engine but do not
+appear in its viewer, and closing the script disconnects without stopping the
+app.
+
 **On a machine with no internet** (an HPC compute node, for example), copy two
 files from the [release page](https://github.com/PlantSimulationLab/Phytograph/releases):
 `phytograph-backend-<version>-<system>.tar.gz` (`.zip` on Windows) and the
