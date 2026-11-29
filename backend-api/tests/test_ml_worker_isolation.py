@@ -20,10 +20,11 @@ that, by running the worker's ML wood call in a fresh worker-mode interpreter.
 If the exemption is removed, the probe crashes or hangs, and this test fails
 with that diagnosis instead of the suite hanging on a macOS machine.
 
-pytest itself imports `main` WITHOUT the flag, so libhelios is loaded here.
-That's why every torch-using test file must be named `test_ml_*.py`:
-`scripts/run-pytest.mjs` runs those in their own process, where torch loads
-before `main` and nothing runs Helios compute.
+pytest itself imports `main` WITHOUT the flag, so libhelios is loaded in the main
+test process. That's why every torch-using test file must be named `test_ml_*.py`:
+`scripts/run-pytest.mjs` runs those in their own process with PHYTOGRAPH_SEG_WORKER
+set, as the real worker runs, so `main` never loads libhelios there. (PyHelios
+v0.1.43 refuses to load beside torch's OpenMP runtime even when neither is used.)
 """
 from __future__ import annotations
 
@@ -111,3 +112,5 @@ def test_runner_isolates_ml_test_files():
     """The npm runner, not a convention, is what keeps torch tests apart."""
     src = (BACKEND.parent / "scripts" / "run-pytest.mjs").read_text(encoding="utf-8")
     assert "test_ml_" in src and "--ignore=" in src and "--cov-append" in src
+    # ...and runs them as the segmentation worker, without libhelios.
+    assert "PHYTOGRAPH_SEG_WORKER: '1'" in src

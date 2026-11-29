@@ -59,10 +59,11 @@ const python = resolvePython();
 const client = process.argv[2] === '--client';
 const args = process.argv.slice(client ? 3 : 2);
 
-function pytest(runArgs, cwd = backendDir) {
+function pytest(runArgs, cwd = backendDir, env = process.env) {
   console.log(`[run-pytest] ${python} -m pytest ${runArgs.join(' ')}`.trimEnd());
   const r = spawnSync(python, ['-m', 'pytest', ...runArgs], {
     cwd,
+    env,
     stdio: 'inherit',
   });
   if (r.error) {
@@ -93,7 +94,11 @@ const rest = pytest([...args, ...mlTests.map((f) => `--ignore=${f}`)]);
 if (rest !== 0 && rest !== NO_TESTS_COLLECTED && args.some((a) => a === '-x' || a.startsWith('--maxfail'))) {
   process.exit(rest);
 }
-const ml = pytest([...args, '--cov-append', ...mlTests]);
+// The torch process runs as the app's segmentation worker does: PHYTOGRAPH_SEG_WORKER
+// makes `main` skip loading libhelios, so the two OpenMP runtimes never meet. Before
+// PyHelios v0.1.43 they could sit unused in one process; it now refuses at import.
+const ml = pytest([...args, '--cov-append', ...mlTests], backendDir,
+  { ...process.env, PHYTOGRAPH_SEG_WORKER: '1' });
 const statuses = [rest, ml];
 const failed = statuses.find((s) => s !== 0 && s !== NO_TESTS_COLLECTED);
 if (failed !== undefined) process.exit(failed);

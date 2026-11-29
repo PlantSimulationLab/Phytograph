@@ -15,9 +15,13 @@ Run the backend suite through `npm run test:backend` rather than a bare
 `pytest`. The runner puts the PyTorch tests (`tests/test_ml_*.py`) in their
 own pytest process, because on macOS PyTorch and the Helios native library
 each bring their own OpenMP runtime, and the two can't share a process: a
-single pytest run hangs at the first PyTorch test. Name any new test file
-that uses PyTorch `test_ml_*.py` so the runner isolates it. To run specific
-files, pass their paths (`npm run test:backend -- tests/test_lad.py`).
+single pytest run hangs at the first PyTorch test. That second process sets
+`PHYTOGRAPH_SEG_WORKER`, as the app's segmentation worker does, so `main` never
+loads the Helios library there (PyHelios refuses to load beside a second OpenMP
+runtime). Name any new test file that uses PyTorch `test_ml_*.py` so the runner
+isolates it. To run specific files, pass their paths
+(`npm run test:backend -- tests/test_lad.py`); a torch test run that way alone
+needs `PHYTOGRAPH_SEG_WORKER=1` in its environment.
 
 ## Testing code that needs a proprietary library
 
