@@ -53,6 +53,18 @@ def test_ground_model_fills_voids_and_bounds_the_footprint():
     assert np.isnan(t[2])                               # rising ray never meets it
 
 
+def test_ground_model_decodes_the_nodata_sentinel():
+    # The renderer and the client send voids as -9999 (JSON has no NaN). A void left
+    # at -9999 would be ground nobody's ray reaches; it must be filled like a NaN.
+    n = 40
+    z = np.zeros(n * n)
+    z[: 5 * n] = -9999.0
+    gm = lmr.GroundModel.from_raster(z, n, n, 1.0, [-20.0, -20.0], nodata=-9999.0)
+    assert np.all(gm.z == 0.0)
+    d = np.array([[0.0, -1.0, -1.0]]) / math.sqrt(2)
+    assert gm.ray_hit(np.array([0.0, -17.0, 1.0]), d)[0] == pytest.approx(math.sqrt(2))
+
+
 def test_first_return_rows_accepts_zero_and_one_based_numbering():
     miss = np.array([False, False, False, True])
     assert lmr.first_return_rows(np.array([1, 2, 1, 0]), miss).tolist() == [True, False, True, False]
@@ -313,3 +325,26 @@ def test_correction_refuses_single_return_data(scans):
     assert res["success"]
     blk = res["multireturn_correction"]
     assert not blk["applied"] and "multi-return" in blk["reason"]
+
+
+def test_kappa_jackknife_falls_back_to_voxels_in_a_small_grid():
+    # A 0.5 m grid of 0.125 m voxels sits inside one 1 m block: blocks give no
+    # interval, so each voxel is left out in turn instead of refusing with NaN.
+    rng = np.random.default_rng(3)
+    ax = np.arange(4) * 0.125 + 0.0625
+    centers = np.stack(np.meshgrid(ax, ax, ax, indexing="ij"), -1).reshape(-1, 3)
+    E = rng.uniform(0.5, 1.5, len(centers))
+    F = 1.4 * E * rng.normal(1.0, 0.05, len(centers))
+    k, hw, nb = lmr.kappa_jackknife(F, E, centers)
+    assert nb == len(centers) and 0 < hw < 0.05
+
+
+def test_correction_refuses_under_a_wood_split(scans):
+    # With a split, `lad` is leaf-only while kappa covers every surface.
+    (xyz, cols, win), _ = scans
+    miss = np.asarray(cols["is_miss"]) != 0
+    cols = dict(cols, wood_class=list(np.where(miss, 0, 2).astype(float)))
+    res = main._do_lad_with_multireturn_correction(_request(xyz, cols, win, multi=True))
+    assert res["success"]
+    blk = res["multireturn_correction"]
+    assert not blk["applied"] and "wood" in blk["reason"]

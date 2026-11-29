@@ -40,7 +40,8 @@ Part of the `phytograph` skill. `help(pg.Backend.lad)` gives every parameter.
   uncorrected; compare `correction["total_leaf_area_corrected"]` with
   `correction["total_leaf_area_uncorrected_same_voxels"]`, not with `total_leaf_area`. READ
   `correction["applied"]`: with no ground behind any of the crown (all of it above the
-  scanner) it refuses with a `reason` rather than guess. Its error bars are wider in the upper
+  scanner), or under a leaf/wood split (`wood_split={"slug": None}`), it refuses with a
+  `reason` rather than guess. Its error bars are wider in the upper
   crown (about +-15% per height layer, simulated).
 - `NaN` in the result is unsolved, not zero. Voxels flagged `under_sampled` are biased high.
 - Never invert on a leaf-only cloud: beams stopped by wood would read as transmitted.

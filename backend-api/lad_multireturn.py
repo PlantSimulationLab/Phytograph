@@ -109,8 +109,15 @@ class GroundModel:
 
     @classmethod
     def from_raster(cls, grid_z: Sequence[float], nx: int, ny: int, cell: float,
-                    origin: Sequence[float], shift=None) -> "GroundModel":
+                    origin: Sequence[float], shift=None,
+                    nodata: Optional[float] = None) -> "GroundModel":
         z = np.asarray(grid_z, dtype=np.float64).reshape(ny, nx)
+        # JSON carries no NaN, so both the renderer and the client send voids as the
+        # raster's `nodata` sentinel (-9999). Left as a value, a void is ground 9 km
+        # down that no ray reaches, and the closed set would follow where ground
+        # returns happened to fall: selection by outcome again.
+        if nodata is not None:
+            z = np.where(z == float(nodata), np.nan, z)
         bad = ~np.isfinite(z)
         if bad.all():
             raise ValueError("the DEM has no valid cells")
@@ -343,10 +350,15 @@ def detection_floor(xyz, origin, reflectance_db, target_index, target_count,
 def kappa_jackknife(F: np.ndarray, E: np.ndarray, centers: np.ndarray,
                     block_m: float = KAPPA_BLOCK_M):
     """kappa = sum F / sum E with a block jackknife (blocks of `block_m` meters) 95%
-    half-width, relative. Returns (kappa, rel_halfwidth, n_blocks)."""
+    half-width, relative. Returns (kappa, rel_halfwidth, n_blocks). A grid too small
+    for four blocks falls back to leaving out one voxel at a time (blocks exist to
+    keep neighboring, correlated voxels together; with fewer than four there is no
+    interval to speak of)."""
     if len(F) == 0 or float(np.sum(E)) <= 0:
         return float("nan"), float("nan"), 0
     blk = np.floor(np.asarray(centers) / block_m).astype(np.int64)
+    if len(np.unique(blk, axis=0)) < 4:
+        blk = np.arange(len(F))[:, None]
     _, bi = np.unique(blk, axis=0, return_inverse=True)
     bi = bi.ravel()
     nb = int(bi.max()) + 1

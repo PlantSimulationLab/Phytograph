@@ -298,6 +298,8 @@ Its limits:
   floor from the ground echoes and warns above 0.5%.
 - **No ground behind any of the crown, no correction.** Phytograph refuses
   rather than guess.
+- **Leaves and wood are not separated yet.** κ is measured on every surface, so
+  the correction is refused while a leaf/wood split is active.
 - **Measured leaf area has not been used to check it.** The evidence is
   simulation and three real scans without measured leaf area. Scans of targets
   of known area are the test still to do.

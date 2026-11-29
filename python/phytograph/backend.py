@@ -1003,7 +1003,9 @@ class Backend:
             :attr:`~phytograph.results.LADResult.lad_corrected` and
             :attr:`~phytograph.results.LADResult.correction` (kappa, its interval,
             diagnostics, totals over the voxels both resolve), or a ``reason``
-            when it refuses, e.g. no ground-backed voxels. It targets the
+            when it refuses, e.g. no ground-backed voxels, or a leaf/wood split
+            (pass ``wood_split={"slug": None}`` to correct the plant area as a
+            whole). It targets the
             zero-footprint (single-ray) estimate: about -8/+6% on totals and
             +-15% per height layer in simulation, the upper crown reading high.
         """

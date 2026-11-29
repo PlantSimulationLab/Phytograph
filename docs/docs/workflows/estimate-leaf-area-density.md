@@ -468,8 +468,10 @@ The correction is **refused, with the reason**, when it cannot be trusted. The
 most common reason is that no part of the crown is seen against the ground: a
 crown entirely above the scanner, with nothing but sky behind it. Scan from a
 position that looks down through part of the crown, or extend the DEM. It is
-also refused for scans with deleted points inside the grid, rounded
-timestamps, or a scanner position that does not match the pulses.
+also refused while a leaf/wood split is active (set the wood split to **Off**:
+the correction does not separate leaves from wood yet), and for scans with
+deleted points inside the grid, rounded timestamps, or a scanner position that
+does not match the pulses.
 
 !!! warning "Wider error bars in the upper crown"
     κ is measured where the ground lies behind the canopy, usually its lower
@@ -479,6 +481,8 @@ timestamps, or a scanner position that does not match the pulses.
     checked against measured leaf area.
 
 Exports carry `lad_corrected` and `lad_first` columns (CSV) and bands (GeoTIFF).
+The **Profile & LAI** window and the **Summary** export still report the
+uncorrected LAD.
 
 ## Override G(θ) directly
 

@@ -15810,7 +15810,7 @@ def _mrc_probe_scan(scan_entry, scan_multi, scan_moving, scan_flags, origin_off,
             try:
                 ground = _lmr.GroundModel.from_raster(
                     request.dem.grid_z, request.dem.nx, request.dem.ny, request.dem.cell,
-                    request.dem.origin)
+                    request.dem.origin, nodata=request.dem.nodata)
                 floor = _lmr.detection_floor(
                     np.asarray(floor_src.positions)[keep], origin,
                     np.asarray(ex["reflectance"])[keep], np.asarray(ex["target_index"])[keep],
@@ -15889,10 +15889,16 @@ def _do_lad_with_multireturn_correction(request: "LADComputeRequest", progress=N
     if any(_LAD_PER_RETURN_FALLBACK_TEXT in w for w in main_res.get("warnings") or []):
         return _refuse("the inversion grouped returns per return, not per pulse "
                        "(see the timestamp warning).")
+    # With a leaf/wood split, `lad` and `leaf_area` are leaf-only, while kappa and the
+    # corrected field cover every surface: the two would be compared as if alike.
+    if main_res.get("has_wood_classification"):
+        return _refuse("a leaf/wood split is active, and the correction does not separate "
+                       "leaves from wood yet. Turn the split off (Wood split: Off) to "
+                       "correct the plant area as a whole.")
     try:
         ground = lmr.GroundModel.from_raster(request.dem.grid_z, request.dem.nx,
                                              request.dem.ny, request.dem.cell,
-                                             request.dem.origin)
+                                             request.dem.origin, nodata=request.dem.nodata)
     except ValueError as exc:
         return _refuse(f"the DEM cannot be used: {exc}.")
 
@@ -15922,10 +15928,6 @@ def _do_lad_with_multireturn_correction(request: "LADComputeRequest", progress=N
     floors = [s["floor"] for s in scans if s["floor"] is not None]
     floor = max(floors, key=lambda f: f["share_p5"]) if floors else None
     notes = []
-    if any(c.get("wood_fraction") is not None for c in cells):
-        notes.append("A wood/leaf split is active. The correction treats wood and leaves "
-                     "alike (kappa is measured on all surfaces); its `lad_corrected` "
-                     "corresponds to the uncorrected `lad`, before the split.")
     block = lmr.assemble(cells, runs["first"], runs["closed_equal"], runs["closed_first"],
                          stats or lmr.SubsetStats(), floor,
                          all(s["floor_checked"] for s in scans), notes)
