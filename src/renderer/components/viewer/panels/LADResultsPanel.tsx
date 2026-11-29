@@ -7,6 +7,65 @@ import { ColormapOptions } from '../../ColormapOptions';
 import {
   ladExportVariables, rasterBlockedReason, type LadExportFormat,
 } from '../../../lib/ladExport';
+import type { LADMultireturnCorrection } from '../../../utils/backendApi';
+
+// What the multi-return correction measured, or why it refused. The uncertainty is
+// stated beside kappa on purpose: kappa's own interval is far narrower than the
+// correction's real error (simulation), and the upper crown reads high.
+function MultireturnCorrectionSummary({ corr }: { corr: LADMultireturnCorrection }) {
+  if (!corr.applied) {
+    return (
+      <div data-testid="lad-correction-summary" data-applied="false"
+        className="rounded bg-neutral-900/60 border border-amber-700/50 px-2 py-1.5">
+        <div className="text-[11px] text-amber-300 font-medium">Multi-return correction not applied</div>
+        <div data-testid="lad-correction-reason" className="text-[9px] text-neutral-400 mt-0.5">
+          {corr.reason}
+        </div>
+      </div>
+    );
+  }
+  const k = corr.kappa ?? NaN;
+  const hw = corr.kappa_rel_halfwidth ?? NaN;
+  const corrected = corr.total_leaf_area_corrected ?? NaN;
+  const uncorrected = corr.total_leaf_area_uncorrected_same_voxels ?? NaN;
+  const [lo, hi] = corr.uncertainty_total ?? [-0.08, 0.06];
+  return (
+    <div data-testid="lad-correction-summary" data-applied="true" data-kappa={k}
+      className="rounded bg-neutral-900/60 border border-neutral-700/60 px-2 py-1.5">
+      <div className="text-[11px] text-neutral-200 font-medium">
+        Multi-return corrected: κ = {k.toFixed(2)}
+        {Number.isFinite(hw) && <span className="text-neutral-500"> (±{(100 * hw).toFixed(0)}%)</span>}
+      </div>
+      <div data-testid="lad-correction-totals" className="text-[9px] text-neutral-400">
+        Leaf area {corrected.toFixed(2)} m² corrected, {uncorrected.toFixed(2)} m² uncorrected
+        {' '}({(corr.corrected_voxels ?? 0).toLocaleString()} voxels)
+      </div>
+      <div className="text-[9px] text-neutral-500">
+        κ from {corr.kappa_voxels ?? 0} voxels seen against the ground
+        {corr.closed_pulse_share != null && (
+          <> ({(100 * corr.closed_pulse_share).toFixed(0)}% of pulses)</>
+        )}
+        {corr.detection_floor != null && (
+          <> · weakest echo {(100 * corr.detection_floor).toFixed(2)}% of a clear one</>
+        )}
+      </div>
+      <div className="text-[9px] text-neutral-500">
+        Simulated accuracy {Math.round(100 * lo)}% to +{Math.round(100 * hi)}% on totals,
+        about ±{Math.round(100 * (corr.uncertainty_layer ?? 0.15))}% per height layer
+        (upper crown reads high)
+      </div>
+      {(corr.leaf_area_unresolved_by_first_returns ?? 0) > 0 && (
+        <div className="text-[9px] text-neutral-500">
+          {(corr.leaf_area_unresolved_by_first_returns ?? 0).toFixed(2)} m² of uncorrected leaf
+          area sits in voxels first returns cannot resolve (left out of both totals above)
+        </div>
+      )}
+      {(corr.notes ?? []).map((n, i) => (
+        <div key={i} className="text-[9px] text-amber-300/80 mt-0.5">{n}</div>
+      ))}
+    </div>
+  );
+}
 
 // Export controls for one LAD result. Four formats, because the canopy-structure
 // community reads four different things:
@@ -30,7 +89,8 @@ function LadExportControls({
   const [checked, setChecked] = useState<Set<string>>(() => new Set(['lad']));
   // Wood variables are offered only when this result actually carries a split —
   // bands that would be NoData in every voxel are worse than no bands at all.
-  const variables = ladExportVariables(result.wood?.hasWood === true);
+  const variables = ladExportVariables(result.wood?.hasWood === true,
+    result.multireturnCorrection?.applied === true);
   const toggle = (key: string, on: boolean) =>
     setChecked((prev) => {
       const next = new Set(prev);
@@ -322,6 +382,9 @@ export function LADResultsPanel({
                       </div>
                     </div>
                   )}
+                  {result.multireturnCorrection && (
+                    <MultireturnCorrectionSummary corr={result.multireturnCorrection} />
+                  )}
                   {result.occlusion && (
                     <div
                       data-testid="lad-occlusion-summary"
@@ -405,7 +468,7 @@ export function LADResultsPanel({
                       exactly one quantity and a picker would be noise. Changing
                       it rescales the colorbar and relabels the legend; it does
                       not alter any stored value. */}
-                  {result.wood?.hasWood && (
+                  {(result.wood?.hasWood || result.multireturnCorrection?.applied) && (
                     <div>
                       <label className="text-[10px] text-neutral-400 block mb-1">
                         Color by
@@ -414,14 +477,24 @@ export function LADResultsPanel({
                         data-testid="lad-display-field"
                         value={result.displayField ?? 'lad'}
                         onChange={(e) => onUpdate(result.id, {
-                          displayField: e.target.value as 'lad' | 'wad' | 'pad',
+                          displayField: e.target.value as 'lad' | 'wad' | 'pad' | 'lad_corrected',
                         })}
                         onClick={(e) => e.stopPropagation()}
                         className="w-full bg-neutral-700 text-neutral-200 text-[11px] rounded px-1.5 py-1 border border-neutral-600"
                       >
-                        <option value="lad">Leaf area density (LAD)</option>
-                        <option value="wad">Wood area density (WAD)</option>
-                        <option value="pad">Plant area density (PAD)</option>
+                        <option value="lad">
+                          {result.multireturnCorrection?.applied
+                            ? 'Leaf area density (LAD), uncorrected' : 'Leaf area density (LAD)'}
+                        </option>
+                        {result.multireturnCorrection?.applied && (
+                          <option value="lad_corrected">LAD, multi-return corrected</option>
+                        )}
+                        {result.wood?.hasWood && (
+                          <>
+                            <option value="wad">Wood area density (WAD)</option>
+                            <option value="pad">Plant area density (PAD)</option>
+                          </>
+                        )}
                       </select>
                     </div>
                   )}

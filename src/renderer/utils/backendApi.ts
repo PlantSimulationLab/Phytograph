@@ -1356,6 +1356,8 @@ export interface LADExportCell {
   wood_hit_count?: number | null;
   leaf_hit_count?: number | null;
   wood_gtheta?: number | null;
+  lad_first?: number | null;
+  lad_corrected?: number | null;
 }
 
 export interface LADExportRequest {
@@ -1930,6 +1932,33 @@ export interface LADRequest {
   // Which column drives the leaf/wood split. Omitted: `wood_class` when the cloud
   // carries it. `slug: null` turns the split off.
   wood_split?: LADWoodSplit;
+  // Multi-return bias correction (backend lad_multireturn.py). Needs `dem` (the
+  // ground that ground-backed pulses meet), used for this without terrain_follow.
+  multireturn_correction?: boolean;
+}
+
+/** What the multi-return correction measured and applied, or why it refused.
+ *  `applied` false => only `reason` (and maybe the diagnostics) are set. */
+export interface LADMultireturnCorrection {
+  applied: boolean;
+  reason?: string | null;
+  kappa?: number | null;
+  kappa_rel_halfwidth?: number | null;   // 95% block-jackknife half-width, relative
+  kappa_voxels?: number;
+  kappa_blocks?: number;
+  pulses_entering_grid?: number;
+  closed_pulse_share?: number | null;    // ground-backed share of pulses through the grid
+  background_echo_share?: number | null;
+  return_cap_share?: number | null;
+  detection_floor?: number | null;       // weakest recorded echo, share of a clear one
+  detection_floor_checked?: boolean;
+  uncertainty_total?: [number, number];  // simulated, against an exact single ray
+  uncertainty_layer?: number;
+  total_leaf_area_corrected?: number;
+  total_leaf_area_uncorrected_same_voxels?: number;
+  corrected_voxels?: number;
+  leaf_area_unresolved_by_first_returns?: number;
+  notes?: string[];
 }
 
 /** A leaf/wood classification column for LAD and which of its values are wood
@@ -1993,6 +2022,10 @@ export interface LADVoxelResult {
   wood_hit_count?: number | null;
   leaf_hit_count?: number | null;
   wood_gtheta?: number | null;    // pooled per cloud, not per voxel
+  // Multi-return correction; null where not requested, refused, or first returns
+  // cannot resolve the voxel.
+  lad_first?: number | null;
+  lad_corrected?: number | null;
 }
 
 export interface LADResponse {
@@ -2073,6 +2106,8 @@ export interface LADResponse {
     beams_ambiguous: number;
     standins_ignored: number;
   } | null;
+  // Present when the request asked for multireturn_correction.
+  multireturn_correction?: LADMultireturnCorrection | null;
   warnings: string[];
   error?: string;
 }

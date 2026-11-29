@@ -241,16 +241,66 @@ What to expect on real data:
   Beer's law read low (see the benchmark's
   [clumping section](../reference/lad-benchmark.md#why-plants-read-low-clumping)),
   so a whole-tree total can land near the truth for offsetting reasons.
-- **First returns never help.** With nothing behind the canopy they read the
-  same as equal weighting. With a background they read far higher, because
-  they ignore the later echo that carries the transmitted energy.
+- **First returns alone never help.** With nothing behind the canopy they read
+  the same as equal weighting. With a background they read far higher, because
+  they ignore the later echo that carries the transmitted energy. They become
+  useful only once divided by a factor the scan itself measures, which is
+  what the correction below does.
 - **Keep the far echoes in the scan.** Returns from the ground and from beyond
   the grid are what tell the inversion the pulse was not fully blocked. A crop
   made inside Phytograph keeps them for the inversion
   ([below](#cropped-and-segmented-clouds)).
 
-Phytograph does not yet flag which voxels are in which case, and it applies no
-correction for this bias.
+#### The multi-return correction
+
+The LAD tool's **Correct multi-return bias** option
+([how to use it](../workflows/estimate-leaf-area-density.md#correcting-the-multi-return-bias))
+divides first-return LAD by a factor κ that it measures in the scan itself:
+
+- **First-return LAD is the same whatever lies behind the canopy.** Its only
+  flaw is that the footprint inflates every leaf, by the same factor κ
+  everywhere in a scan of one canopy.
+- **Where the ground lies behind the canopy, multi-return LAD is reliable**,
+  because the escaped energy comes back as a ground echo. So a pulse whose ray,
+  continued past the voxel grid, meets the ground in a DEM is a **ground-backed**
+  pulse. That is decided by geometry alone, never by what the pulse returned:
+  choosing pulses by their echoes would choose them by the very outcome being
+  measured.
+- **κ is the ratio of the two on ground-backed pulses**: first-return LAD
+  over multi-return LAD, summed over the voxels those pulses sample.
+- **The corrected LAD is first-return LAD divided by κ**, in every voxel,
+  including those seen against the sky.
+
+κ is not a constant to look up. On three real RIEGL datasets it was 1.23
+(vineyard), 1.66 (olive) and 2.15 (almond). It depends on leaf size and
+clumping, range, beam and detector, so it must be measured in each scan.
+
+Its limits:
+
+- **The upper crown keeps a wider error.** κ is measured where the ground lies
+  behind the canopy, usually its lower part, and applied everywhere. On
+  simulated canopies the corrected totals were within −8% to +6% of a
+  zero-width beam (the estimate a perfect multi-return scan would give), but
+  single height layers varied by about ±15%, with the top of the crown reading
+  high. None of the scan properties tested predicted that spread: density, range,
+  view direction, depth into the crown, edge density or reflectance. The real
+  datasets show a layer-to-layer spread of κ of the same size.
+- **The target is the zero-width beam, not the true leaf area.** The correction
+  removes the multi-return excess. It does not remove equal weighting's other
+  errors, such as clumping, which makes Beer's law read low.
+- **The detector must record weak echoes.** A ground echo behind a leaf can carry
+  a fraction of a percent of a clear echo's energy. A scanner that misses such
+  echoes makes κ read low and the corrected LAD high. In simulation it read 8%
+  high when the weakest recorded echo was 2% of a clear one and 16% high at 5%,
+  no better than leaving it uncorrected, against 3–4% at 0.1–0.5%. The
+  three RIEGL datasets recorded echoes down to 0.1–0.2%, where the effect is
+  negligible. When the scan carries calibrated reflectance, Phytograph reads this
+  floor from the ground echoes and warns above 0.5%.
+- **No ground behind any of the crown, no correction.** Phytograph refuses
+  rather than guess.
+- **Measured leaf area has not been used to check it.** The evidence is
+  simulation and three real scans without measured leaf area. Scans of targets
+  of known area are the test still to do.
 
 ### Cropped and segmented clouds
 

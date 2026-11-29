@@ -252,6 +252,7 @@ The rest of the app's LAD workflow:
 
 | Call | What it does |
 |---|---|
+| `be.lad(scans, grid, dem=dtm, multireturn_correction=True)` | The LAD dialog's **Correct multi-return bias**. `res.lad_corrected` is first-return LAD divided by κ, measured on pulses whose ray meets the ground in `dem`. `res.correction` holds κ, the corrected and uncorrected leaf area over the same voxels, and `reason` when it refuses. `res.lad` stays uncorrected. |
 | `be.lad(scans, grid, lmax="auto")` | Triangulates first and inverts on that mesh at the backend's Lmax estimate, as the app does. `res.warnings` says when that Lmax is so long it bridges separate leaves; `res.raw["lmax_used"]` says what was used. |
 | `be.leaf_triangulate(scans, grid)` | The Helios leaf triangulation (**Triangulate → Helios**): every candidate triangle, its cell and scan, and the Lmax `estimate`. `tri.filtered(lmax, max_aspect_ratio)` applies a filter; `be.lad(..., mesh=tri)` inverts on it. |
 | `be.check_spacing(scans, grid, lmax=...)` | Compares an Lmax with the point spacing inside the grid and says whether it is likely to bridge leaves. |

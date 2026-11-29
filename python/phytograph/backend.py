@@ -911,7 +911,8 @@ class Backend:
             occlusion_threshold_m: Optional[float] = None, fill_occluded: bool = False,
             wood_split: Optional[Mapping[str, Any]] = None, terrain_follow: bool = False,
             safety_fraction: float = 0.1, dem: Optional[DEM] = None,
-            mesh: Optional["LeafMesh"] = None) -> LADResult:
+            mesh: Optional["LeafMesh"] = None,
+            multireturn_correction: bool = False) -> LADResult:
         """Leaf area density by Beer's-law inversion over a voxel ``grid``,
         from one or more :class:`~phytograph.results.Scan` positions.
 
@@ -983,18 +984,38 @@ class Backend:
             Clearance between the ground and the lowest voxel, as a fraction of
             one voxel's height.
         dem : DEM, optional
-            A :meth:`Cloud.dem` result (``surface="dtm"``) for ``terrain_follow``.
+            A :meth:`Cloud.dem` result (``surface="dtm"``) for ``terrain_follow``
+            or ``multireturn_correction``.
         mesh : LeafMesh, optional
             Reuse this triangulation (from :meth:`leaf_triangulate`, built on
             these scans) instead of triangulating again, filtered at ``lmax``
             (``"auto"`` = its estimate) and ``max_aspect_ratio``: the app's
             "reuse an existing triangulation". Static scans only.
+        multireturn_correction : bool
+            Correct the multi-return bias: equal weighting reads LAD high wherever
+            sky lies behind the canopy (the escaped energy leaves no echo).
+            First-return LAD is divided by a footprint factor kappa that the scan
+            itself measures on pulses whose ray, past the grid, meets the ground
+            in ``dem``. Needs static multi-return scans with misses and ``dem``
+            (any DTM covering the area behind the canopy; ``terrain_follow`` not
+            required). Costs three more inversions. ``lad`` and
+            ``total_leaf_area`` stay uncorrected; the result adds
+            :attr:`~phytograph.results.LADResult.lad_corrected` and
+            :attr:`~phytograph.results.LADResult.correction` (kappa, its interval,
+            diagnostics, totals over the voxels both resolve), or a ``reason``
+            when it refuses, e.g. no ground-backed voxels. It targets the
+            zero-footprint (single-ray) estimate: about -8/+6% on totals and
+            +-15% per height layer in simulation, the upper crown reading high.
         """
         from .results import LADResult
         if terrain_follow and dem is None:
             raise ValueError("lad(terrain_follow=True) needs dem=cloud.dem(surface='dtm')")
-        if dem is not None and not terrain_follow:
-            raise ValueError("lad(dem=...) is used only with terrain_follow=True")
+        if multireturn_correction and dem is None:
+            raise ValueError("lad(multireturn_correction=True) needs dem=cloud.dem(surface='dtm'): "
+                             "the ground that ground-backed pulses meet")
+        if dem is not None and not (terrain_follow or multireturn_correction):
+            raise ValueError("lad(dem=...) is used only with terrain_follow=True or "
+                             "multireturn_correction=True")
         import numpy as np
         shift = self._lad_frame(scans)
         if isinstance(lmax, str) and lmax != "auto":
@@ -1024,7 +1045,8 @@ class Backend:
             gtheta_estimator=gtheta_estimator,
             occlusion_threshold_m=occlusion_threshold_m, fill_occluded=fill_occluded,
             wood_split=None if wood_split is None else dict(wood_split),
-            terrain_follow=terrain_follow, safety_fraction=safety_fraction).items()
+            terrain_follow=terrain_follow, safety_fraction=safety_fraction,
+            multireturn_correction=multireturn_correction).items()
             if v is not None})
         if dem is not None:
             nodata = -9999.0   # JSON carries no NaN; DemRaster's void sentinel

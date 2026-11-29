@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import type { LADResultEntry, LADVoxel } from './pointCloudTypes';
 import {
   buildLadExportRequest, rasterBlockedReason, ladCellSize, ladWorldOrigin,
-  base64ToBytes, LAD_EXPORT_VARIABLES,
+  base64ToBytes, LAD_EXPORT_VARIABLES, LAD_CORRECTION_EXPORT_VARIABLES, ladExportVariables,
 } from './ladExport';
 
 // The two things here that fail silently if broken: the STORED -> world shift
@@ -157,6 +157,27 @@ describe('LAD_EXPORT_VARIABLES', () => {
     for (const v of LAD_EXPORT_VARIABLES) {
       expect(wireKeys.has(v.key)).toBe(true);
     }
+  });
+});
+
+describe('multi-return correction export', () => {
+  it('offers the corrected bands only on a result where the correction was applied', () => {
+    const keys = (hasWood: boolean, corrected: boolean) =>
+      ladExportVariables(hasWood, corrected).map(v => v.key);
+    expect(keys(false, false)).not.toContain('lad_corrected');
+    expect(keys(false, true)).toEqual(expect.arrayContaining(['lad_corrected', 'lad_first']));
+    expect(keys(true, true)).toEqual(expect.arrayContaining(['lad_corrected', 'wad']));
+  });
+
+  it('carries each voxel\'s corrected and first-return LAD, null where absent', () => {
+    const req = buildLadExportRequest(result({
+      voxels: [voxel({ ladFirst: 3.2, ladCorrected: 2.0 }), voxel()],
+    }), 'csv', ['lad_corrected']);
+    expect(req.cells[0].lad_first).toBe(3.2);
+    expect(req.cells[0].lad_corrected).toBe(2.0);
+    expect(req.cells[1].lad_corrected).toBeNull();
+    const wireKeys = new Set(Object.keys(req.cells[0]));
+    for (const v of LAD_CORRECTION_EXPORT_VARIABLES) expect(wireKeys.has(v.key)).toBe(true);
   });
 });
 

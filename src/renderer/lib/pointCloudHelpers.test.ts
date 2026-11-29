@@ -1146,6 +1146,27 @@ describe('buildLADRequest — moving-platform scans', () => {
     expect(req.safety_fraction).toBe(0.25);
     expect(req.dem).toBe(dem);
   });
+
+  it('sends the multi-return correction DEM without turning on terrain following', () => {
+    // The correction's DEM only says which pulses have ground behind the canopy; a
+    // request that also set terrain_follow would displace the voxel grid onto it.
+    const scan: Scan = {
+      id: 's5', label: 'static', visible: true, color: '#fff',
+      data: makeMovingCloud(), params: { ...DEFAULT_SCAN_PARAMETERS },
+    };
+    const dem = demGridToLADRaster({
+      z: new Float32Array([1, 2, 3, 4]), nx: 2, ny: 2, cellSize: 1,
+      origin: [10, 20], worldShift: [0, 0, 0],
+    });
+    const req = buildLADRequest([scan], GRID, {
+      lmax: 0.1, maxAspectRatio: 4, minVoxelHits: 1, correctionDem: dem,
+    });
+    expect(req.multireturn_correction).toBe(true);
+    expect(req.dem).toBe(dem);
+    expect(req.terrain_follow).toBeUndefined();
+    const plain = buildLADRequest([scan], GRID, { lmax: 0.1, maxAspectRatio: 4, minVoxelHits: 1 });
+    expect(plain.multireturn_correction).toBeUndefined();
+  });
 });
 
 describe('worldShift STORED-frame conversion (LAD + triangulation)', () => {

@@ -33,5 +33,14 @@ Part of the `phytograph` skill. `help(pg.Backend.lad)` gives every parameter.
 - The leaf/wood split uses `wood_class` by default when the cloud has it. Pass
   `wood_split={"slug": None}` to turn it off, or name another column with `wood_values` and
   `leaf_values`.
+- Multi-return equal weighting reads LAD high where sky lies behind the canopy (upper crown).
+  `be.lad(scans, grid, dem=cloud.dem(surface="dtm"), multireturn_correction=True)` adds
+  `res.lad_corrected` (first-return LAD / kappa, kappa measured on pulses whose ray meets the
+  ground past the grid) and `res.correction`. `res.lad` and `res.total_leaf_area` stay
+  uncorrected; compare `correction["total_leaf_area_corrected"]` with
+  `correction["total_leaf_area_uncorrected_same_voxels"]`, not with `total_leaf_area`. READ
+  `correction["applied"]`: with no ground behind any of the crown (all of it above the
+  scanner) it refuses with a `reason` rather than guess. Its error bars are wider in the upper
+  crown (about +-15% per height layer, simulated).
 - `NaN` in the result is unsolved, not zero. Voxels flagged `under_sampled` are biased high.
 - Never invert on a leaf-only cloud: beams stopped by wood would read as transmitted.

@@ -21043,6 +21043,13 @@ export default function PointCloudViewer({
     }
     return options;
   }, [meshes, meshPositions, meshScales, meshRotations, displayNameOfMesh]);
+
+  // DEMs the LAD dialog's multi-return correction can use as the ground behind the
+  // canopy. Same raster the grid's "Snap to ground" reads (demGrid, STORED frame).
+  const ladDemOptions = useMemo(() => meshes
+    .filter(m => m.demGrid)
+    .map(m => ({ id: m.id, label: displayNameOfMesh(m), demGrid: m.demGrid! })),
+  [meshes, displayNameOfMesh]);
   useEffect(() => { heliosGridOptionsRef.current = heliosGridOptions; }, [heliosGridOptions]);
 
   // Existing Helios triangulations the LAD tool can REUSE. The backend always
@@ -21868,6 +21875,10 @@ export default function PointCloudViewer({
         ...(c.wood_hit_count != null ? { woodHitCount: c.wood_hit_count } : {}),
         ...(c.leaf_hit_count != null ? { leafHitCount: c.leaf_hit_count } : {}),
         ...(c.wood_gtheta != null ? { woodGtheta: c.wood_gtheta } : {}),
+        // Multi-return correction: only when it was requested, applied, and first
+        // returns resolved this voxel.
+        ...(c.lad_first != null ? { ladFirst: c.lad_first } : {}),
+        ...(c.lad_corrected != null ? { ladCorrected: c.lad_corrected } : {}),
       }));
 
       const entry: LADResultEntry = {
@@ -21946,6 +21957,10 @@ export default function PointCloudViewer({
             axisTriangles: response.wood_axis_triangles ?? undefined,
           },
         } : {}),
+        ...(response.multireturn_correction
+          ? { multireturnCorrection: response.multireturn_correction } : {}),
+        // An applied correction is what the user asked to see: color by it.
+        ...(response.multireturn_correction?.applied ? { displayField: 'lad_corrected' as const } : {}),
       };
 
       addLad(entry, 'Compute LAD');
@@ -24408,7 +24423,9 @@ export default function PointCloudViewer({
           ? 'WAD [m²/m³]'
           : (result.displayField ?? 'lad') === 'pad'
             ? 'PAD [m²/m³]'
-            : 'LAD [m²/m³]',
+            : (result.displayField ?? 'lad') === 'lad_corrected'
+              ? 'LAD, corrected [m²/m³]'
+              : 'LAD [m²/m³]',
         channel: { mode: 'lad', colormap: colormapFor(result.id), range: { min, max } },
         dataRange: { min, max },
         selected: selectedLadId === result.id,
@@ -30738,6 +30755,7 @@ export default function PointCloudViewer({
         triangulationOptions={ladTriangulationOptions}
         ineligibleTriangulations={ineligibleLadTriangulations}
         onStartLAD={handleComputeLAD}
+        demOptions={ladDemOptions}
         initialSelectedIds={ladReopenSelection ?? selectedScanIds}
         defaultLmax={[...meshes].reverse().find(m => m.triangleFilter)?.triangleFilter?.lmax}
         defaultMaxAspectRatio={[...meshes].reverse().find(m => m.triangleFilter)?.triangleFilter?.maxAspectRatio}

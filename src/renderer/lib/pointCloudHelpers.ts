@@ -1145,7 +1145,7 @@ export function ladColorT(lad: number, min: number, max: number): number {
 export function ladRange(
   voxels: LADVoxel[],
   ignoreEmpty = true,
-  field: 'lad' | 'wad' | 'pad' = 'lad',
+  field: 'lad' | 'wad' | 'pad' | 'lad_corrected' = 'lad',
 ): { min: number; max: number } {
   let min = Infinity;
   let max = -Infinity;
@@ -1157,7 +1157,9 @@ export function ladRange(
       ? (v.wad ?? 0)
       : field === 'pad'
         ? (v.pad ?? (v.lad + (v.wad ?? 0)))
-        : v.lad;
+        : field === 'lad_corrected'
+          ? (v.ladCorrected ?? 0)
+          : v.lad;
     if (ignoreEmpty && (v.hitCount === 0 || value <= 0)) continue;
     if (!isFinite(value)) continue;
     if (value < min) min = value;
@@ -1410,6 +1412,9 @@ export function buildLADRequest(
     safetyFraction?: number;
     // Leaf/wood split column; omit for the default (`wood_class` when present).
     woodSplit?: LADWoodSplit;
+    // Multi-return bias correction: the DEM the ground-backed pulses meet. Sent as
+    // the request's `dem` WITHOUT terrain_follow (that rides on the snapped grid).
+    correctionDem?: LADDemRaster;
   },
 ): LADRequest {
   const requestScans: LADScanEntry[] = scans.map(scan => {
@@ -1541,6 +1546,12 @@ export function buildLADRequest(
             ? { safety_fraction: params.safetyFraction }
             : {}),
         }
+      : {}),
+    // The correction's DEM travels alone: it marks which pulses have ground behind
+    // the canopy, and must not switch on terrain following. (A terrain `dem` above
+    // wins the field; the dialog never sends both.)
+    ...(params.correctionDem !== undefined && params.dem === undefined
+      ? { multireturn_correction: true, dem: params.correctionDem }
       : {}),
     // Request-level angular fallbacks (per-scan values above take precedence).
     theta_min: 30,

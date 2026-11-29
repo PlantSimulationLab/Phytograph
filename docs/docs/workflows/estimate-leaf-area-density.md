@@ -177,6 +177,9 @@ surface.
     - The **return type** is shown read-only; it is detected from the
       per-pulse columns each scan's data carries, not set anywhere
       (see [the concept page](../concepts/leaf-area-density.md#single-vs-multi-return-scans)).
+    - **Correct multi-return bias** *(multi-return scans)* adds a corrected LAD
+      for canopy seen against the sky. It needs a DEM; see
+      [Correcting the multi-return bias](#correcting-the-multi-return-bias) below.
 
 5. **Click Compute LAD.** The calculation runs on the backend (the first
    run can take a while as PyHelios warms up). A **Leaf Area Density**
@@ -430,6 +433,52 @@ Notes:
   per-column offsets into the `<grid>` block, so re-importing the XML brings the
   grid back already snapped — no need to re-run the DEM and snap. See the
   [file-format reference](../reference/file-formats.md#scan-position-files).
+
+## Correcting the multi-return bias
+
+A multi-return scan reads LAD **high** wherever nothing lies behind the canopy,
+usually the upper crown seen against the sky: a leaf that blocks part of the
+beam leaves the rest of its energy nowhere to echo from, so the pulse counts as
+fully intercepted. [The concept page](../concepts/leaf-area-density.md#multi-return-scans-read-high-where-nothing-lies-behind-the-canopy)
+explains why. The correction measures the size of that effect in your own scan
+and takes it out.
+
+1. **Make a DEM** of the ground: segment ground, then **Terrain → DEM**. It must
+   cover the ground behind the canopy, as seen from the scanner.
+2. In the LAD dialog, tick **Correct multi-return bias** and pick the DEM under
+   **Ground (DEM)**. The option is greyed out, with the reason under it, for a
+   moving-platform or single-return scan, or when the scene has no DEM.
+3. **Compute LAD.** It runs three inversions more than usual.
+
+The result keeps both answers. **Color by** switches between
+*LAD, multi-return corrected* (selected after a corrected run) and the uncorrected
+LAD, and the colorbar names the one shown. The result's panel reports:
+
+- **κ**, the footprint factor: how much first-return LAD overstates leaf area in
+  this scan. It is measured on the voxels seen against the ground, where
+  multi-return LAD is reliable.
+- The **corrected and uncorrected leaf area** over the same voxels. Voxels that
+  first returns alone cannot resolve get no corrected value and are reported
+  apart.
+- The **weakest echo** the scanner recorded, when the scan carries calibrated
+  reflectance (RIEGL). A scanner that misses weak echoes makes the corrected LAD
+  read high, and the panel says so when that applies.
+
+The correction is **refused, with the reason**, when it cannot be trusted. The
+most common reason is that no part of the crown is seen against the ground: a
+crown entirely above the scanner, with nothing but sky behind it. Scan from a
+position that looks down through part of the crown, or extend the DEM. It is
+also refused for scans with deleted points inside the grid, rounded
+timestamps, or a scanner position that does not match the pulses.
+
+!!! warning "Wider error bars in the upper crown"
+    κ is measured where the ground lies behind the canopy, usually its lower
+    part, and applied everywhere. On simulated canopies the corrected totals were
+    within −8% to +6% of a zero-width beam, but single height layers varied by
+    about ±15%, with the top of the crown reading high. Neither range has been
+    checked against measured leaf area.
+
+Exports carry `lad_corrected` and `lad_first` columns (CSV) and bands (GeoTIFF).
 
 ## Override G(θ) directly
 

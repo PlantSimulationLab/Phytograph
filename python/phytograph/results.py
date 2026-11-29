@@ -1433,6 +1433,15 @@ class LADResult:
     raw: Dict[str, Any] = field(default_factory=dict, repr=False)
     crs_epsg: Optional[int] = None
     _backend: Optional["Backend"] = field(default=None, repr=False, compare=False)
+    #: ``lad(multireturn_correction=True)``: first-return LAD / kappa, (nx, ny, nz),
+    #: NaN where first returns could not resolve a voxel; None when not requested or
+    #: refused (see :attr:`correction`).
+    lad_corrected: Optional[np.ndarray] = None
+    #: ``lad(multireturn_correction=True)``: ``applied``, ``kappa``,
+    #: ``kappa_rel_halfwidth``, ``kappa_voxels``, ``closed_pulse_share``,
+    #: ``detection_floor``, ``total_leaf_area_corrected`` (and the uncorrected total
+    #: over the same voxels), ``notes``, or ``reason`` when not applied.
+    correction: Optional[Dict[str, Any]] = None
 
     def _cell_size(self) -> List[float]:
         n = [int(self.raw["nx"]), int(self.raw["ny"]), int(self.raw["nz"])]
@@ -1529,7 +1538,8 @@ class LADResult:
                 "relative_density_index", "mean_path_length", "path_length_total",
                 "under_sampled", "lad_filled", "lad_variance", "lad_std", "ci_valid",
                 "leaf_area_ci_lower", "leaf_area_ci_upper", "wad", "wood_area", "pad",
-                "wood_fraction", "wood_hit_count", "leaf_hit_count", "wood_gtheta")
+                "wood_fraction", "wood_hit_count", "leaf_hit_count", "wood_gtheta",
+                "lad_first", "lad_corrected")
         cells = [{**{k: c.get(k) for k in keys if c.get(k) is not None},
                   "solved": c.get("lad_solved") is not False} for c in self.cells]
         bounds = self.raw.get("bounds") or [[0.0, 0.0, 0.0]]
@@ -1565,6 +1575,8 @@ class LADResult:
         theta = -np.radians(float(res.get("grid_rotation") or 0.0))
         rot = np.array([[np.cos(theta), -np.sin(theta)], [np.sin(theta), np.cos(theta)]])
         step = size / np.array([nx, ny, nz])
+        corr = res.get("multireturn_correction")
+        lad_c = np.full((nx, ny, nz), np.nan) if corr and corr.get("applied") else None
         for cell in res.get("cells", []):
             if not cell.get("lad_solved", True) or cell.get("lad") is None:
                 continue
@@ -1573,9 +1585,11 @@ class LADResult:
             ijk = np.floor((d + size / 2) / step).astype(int)
             ijk = np.clip(ijk, 0, [nx - 1, ny - 1, nz - 1])
             lad[tuple(ijk)] = float(cell["lad"])
+            if lad_c is not None and cell.get("lad_corrected") is not None:
+                lad_c[tuple(ijk)] = float(cell["lad_corrected"])
         return cls(lad=lad, total_leaf_area=res.get("total_leaf_area"),
                    cells=list(res.get("cells", [])), warnings=list(res.get("warnings") or []),
-                   raw=res)
+                   raw=res, lad_corrected=lad_c, correction=corr)
 
     def to_csv(self, path: PathLike) -> Path:
         """One row per voxel."""

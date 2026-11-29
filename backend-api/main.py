@@ -8069,6 +8069,10 @@ _LAD_EXPORT_VARIABLES = {
     "pad": "Plant area density (m2/m3)",
     "wood_fraction": "Wood fraction of interceptions",
     "wood_gtheta": "Wood G(theta)",
+    # Multi-return correction (lad_multireturn.py): first-return LAD and first-return
+    # LAD / kappa. NoData where not requested, refused, or unresolved by first returns.
+    "lad_first": "First-return LAD (m2/m3)",
+    "lad_corrected": "Corrected LAD (m2/m3)",
 }
 
 # Frozen column order for the voxel CSV. This is the contract with anyone parsing
@@ -8086,6 +8090,9 @@ _LAD_CSV_HEADER = [
     # Blank for a result with no wood/leaf classification.
     "wad", "wood_area", "pad", "wood_fraction",
     "wood_hit_count", "leaf_hit_count", "wood_gtheta",
+    # Appended: the multi-return correction (request.multireturn_correction).
+    # Blank where it was not requested, refused, or first returns cannot resolve the voxel.
+    "lad_first", "lad_corrected",
 ]
 
 
@@ -8126,6 +8133,9 @@ class LADExportCell(BaseModel):
     wood_hit_count: Optional[int] = None
     leaf_hit_count: Optional[int] = None
     wood_gtheta: Optional[float] = None
+    # Multi-return correction; None when not requested or refused.
+    lad_first: Optional[float] = None
+    lad_corrected: Optional[float] = None
 
 
 class LADExportRequest(BaseModel):
@@ -8327,6 +8337,8 @@ def _lad_csv_bytes(request: "LADExportRequest") -> bytes:
             "" if cell.wood_hit_count is None else str(int(cell.wood_hit_count)),
             "" if cell.leaf_hit_count is None else str(int(cell.leaf_hit_count)),
             num(cell.wood_gtheta),
+            num(cell.lad_first) if solved else "",
+            num(cell.lad_corrected) if solved else "",
         ]))
     return ("\n".join(rows) + "\n").encode("utf-8")
 
@@ -10325,6 +10337,13 @@ class LADComputeRequest(BaseModel):
     # Which column drives the leaf/wood split (see `_resolve_lad_wood_column`).
     # Omitted: `wood_class` when the cloud carries it.
     wood_split: Optional[LADWoodSplit] = None
+    # Multi-return bias correction (lad_multireturn.py): first-return LAD divided by a
+    # footprint factor kappa measured from pulses with ground behind the canopy. Needs
+    # static multi-return scans with misses and `dem` (the ground the closed pulses
+    # meet; it is used for this even without terrain_follow). Adds `lad_first` and
+    # `lad_corrected` per voxel and a `multireturn_correction` block; never changes
+    # `lad` or the totals. Costs three more inversions.
+    multireturn_correction: bool = False
 
 class LADCell(BaseModel):
     """A single voxel result."""
@@ -10396,6 +10415,11 @@ class LADCell(BaseModel):
     # randomly-oriented-cylinder value), the same for every voxel; carried
     # per-cell so a consumer can recover wood area from the cell alone.
     wood_gtheta: Optional[float] = None
+    # Multi-return correction (request.multireturn_correction): first-return LAD, and
+    # first-return LAD / kappa. None where first returns alone cannot resolve the voxel
+    # or the correction was refused (see the response's `multireturn_correction`).
+    lad_first: Optional[float] = None
+    lad_corrected: Optional[float] = None
 
 class LADComputeResponse(BaseModel):
     """Response model for leaf area density computation."""
@@ -13954,8 +13978,16 @@ def _resolve_wood_split(scans_arrays, scan_xyz_for_counts, scan_class_for_counts
 
 
 def _do_lad_computation(request: "LADComputeRequest", progress=None,
-                        reuse_mesh: "Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]" = None) -> dict:
+                        reuse_mesh: "Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]" = None,
+                        _mrc: "Optional[dict]" = None) -> dict:
     """Compute per-voxel leaf area density via PyHelios. Returns a result dict.
+
+    `_mrc` is the multi-return correction's hook (`_do_lad_with_multireturn_correction`):
+    with `{"probe": []}` each scan appends what the correction must check (moving,
+    multi-return, misses, stripped timestamps, origin, in-grid deletions, a detection
+    floor); with `{"subset": mode, "ground": GroundModel}` each scan's rows are reduced
+    to that sub-inversion's pulses (`lad_multireturn.filter_scan`) after the grid cull,
+    and the closed-pulse statistics are summed into `_mrc["stats"]`.
 
     `reuse_mesh`, when supplied, is a (vertices, indices, scan_ids) triple from a
     previously-run Helios triangulation that the caller wants to REUSE instead of
@@ -14161,6 +14193,9 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
             # inverting it would report a confident LAD for data the user never
             # saw. See _resolve_scan_session.
             sess = _resolve_scan_session(scan_entry, "The LAD computation")
+            n_deleted_in_grid = 0
+            _mrc_origin_off = False
+            _mrc_floor_src = None
 
             if sess is not None:
                 with _cloud_session_lock:
@@ -14181,6 +14216,8 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
                         and lad_src.beam_origins is None),
                     wood_split=request.wood_split)
                 n_deleted_in_grid = int(_del_inside.sum())
+                if _mrc is not None and "probe" in _mrc:
+                    _mrc_floor_src = lad_src
                 if n_deleted_in_grid == 0 and n_unrestorable == 0:
                     # Every deletion was restored, so a miss buffer computed
                     # before the crop still matches the hits it sees. (A moved
@@ -14295,6 +14332,7 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
                     f"Scan '{getattr(scan_entry, 'label', None) or os.path.basename(scan_entry.file_path or '') or scan_idx + 1}'")
                 if _origin_warning:
                     warnings.append(_origin_warning)
+                    _mrc_origin_off = True
                 if lad_shift is not None:
                     xyz = xyz - lad_shift
                     origin = np.asarray(origin, dtype=np.float64) - lad_shift
@@ -14402,6 +14440,19 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
             # traced over), so culling must not shrink it.
             n_theta, n_phi = _resolution(
                 scan_entry, n_before, theta_max - theta_min, phi_max - phi_min)
+
+            if _mrc is not None and "probe" in _mrc:
+                _mrc["probe"].append(_mrc_probe_scan(
+                    scan_entry, scan_multi, scan_moving, scan_flags, _mrc_origin_off,
+                    n_deleted_in_grid, _mrc_floor_src, origin, request, warnings))
+            if _mrc is not None and _mrc.get("subset"):
+                import lad_multireturn as _lmr
+                xyz, dirs, labels, vals, scan_multi, _st = _lmr.filter_scan(
+                    _mrc["subset"], xyz, dirs, labels, vals, origin,
+                    {"center": grid_center, "size": grid_size,
+                     "rotation_deg": grid_rotation_deg, "column_offsets": cull_offsets},
+                    _mrc["ground"])
+                _mrc.setdefault("stats", _lmr.SubsetStats()).add(_st)
 
             scans_arrays.append({
                 "origin": origin,
@@ -15728,6 +15779,163 @@ def _decode_lad_request_frame(body: bytes) -> "Tuple[LADComputeRequest, Tuple[np
     return request, (verts, tri_idx, scan_ids)
 
 
+class _ScaledProgress:
+    """A progress reporter mapping [0, 1] onto [lo, hi] of another, keeping its cancel."""
+
+    def __init__(self, progress, lo: float, hi: float, prefix: str = ""):
+        self._p, self._lo, self._hi, self._prefix = progress, lo, hi, prefix
+
+    def __call__(self, fraction, message):
+        if self._p is not None:
+            self._p(self._lo + (self._hi - self._lo) * float(fraction), self._prefix + message)
+
+    def should_cancel(self):
+        sc = getattr(self._p, "should_cancel", None)
+        return bool(sc and sc())
+
+
+def _mrc_probe_scan(scan_entry, scan_multi, scan_moving, scan_flags, origin_off,
+                    n_deleted_in_grid, floor_src, origin, request, warnings) -> dict:
+    """What the multi-return correction must know about one scan (see
+    `_do_lad_with_multireturn_correction`), plus its detection floor from calibrated
+    reflectance when the scan is a session that carries one and a DEM is supplied."""
+    label = (getattr(scan_entry, "label", None)
+             or os.path.basename(scan_entry.file_path or "") or "a scan")
+    floor, floor_checked = None, False
+    if floor_src is not None and request.dem is not None and not scan_moving:
+        ex = floor_src.extras
+        if all(k in ex for k in ("reflectance", "target_index", "target_count")):
+            import lad_multireturn as _lmr
+            keep = ~floor_src.deleted
+            try:
+                ground = _lmr.GroundModel.from_raster(
+                    request.dem.grid_z, request.dem.nx, request.dem.ny, request.dem.cell,
+                    request.dem.origin)
+                floor = _lmr.detection_floor(
+                    np.asarray(floor_src.positions)[keep], origin,
+                    np.asarray(ex["reflectance"])[keep], np.asarray(ex["target_index"])[keep],
+                    np.asarray(ex["target_count"])[keep], ground)
+                floor_checked = True
+            except Exception as exc:  # a floor we cannot read is reported as unchecked
+                print(f"[lad] multi-return correction: detection floor of {label} "
+                      f"not checked: {exc}", flush=True)
+    return {
+        "label": label, "multi": bool(scan_multi), "moving": bool(scan_moving),
+        "has_misses": bool(scan_flags.get("has_misses")),
+        "stripped": bool(scan_flags.get("timestamps_stripped")),
+        "origin_off": bool(origin_off), "deleted_in_grid": int(n_deleted_in_grid),
+        "floor": floor, "floor_checked": floor_checked,
+    }
+
+
+# Helios warns, and inverts every return as its own pulse, when returns sharing a
+# timestamp point different ways. Equal weighting is then meaningless, so a correction
+# built on it must refuse (it once went unnoticed for a whole real-data analysis).
+_LAD_PER_RETURN_FALLBACK_TEXT = "timestamps do not identify individual pulses"
+
+
+def _do_lad_with_multireturn_correction(request: "LADComputeRequest", progress=None,
+                                        reuse_mesh=None) -> dict:
+    """The run the user asked for, plus the multi-return correction (lad_multireturn.py).
+
+    1. The requested inversion, unchanged: its `lad`, totals and per-voxel G stand.
+    2. Three more at G = 1 (extinction), sharing its occlusion threshold: every pulse's
+       first return; every return of the ground-backed ("closed") pulses; their first
+       returns. kappa = closed first / closed equal; corrected = first / (kappa G).
+    Refuses (the result is returned with `applied: False` and a reason) instead of
+    applying a kappa it cannot trust."""
+    import lad_multireturn as lmr
+
+    probe: dict = {"probe": []}
+    main_res = _do_lad_computation(request, progress=_ScaledProgress(progress, 0.0, 0.4),
+                                   reuse_mesh=reuse_mesh, _mrc=probe)
+    if not main_res.get("success"):
+        return main_res
+    cells = main_res.get("cells") or []
+
+    def _refuse(reason: str) -> dict:
+        for c in cells:
+            c["lad_first"] = None
+            c["lad_corrected"] = None
+        main_res["multireturn_correction"] = {"applied": False, "reason": reason}
+        main_res.setdefault("warnings", []).append(
+            "Multi-return correction not applied: " + reason)
+        return main_res
+
+    scans = probe["probe"]
+    if request.dem is None:
+        return _refuse("it needs a DEM: the ground that ground-backed pulses meet. "
+                       "Compute one (Terrain -> DEM) and select it.")
+    for s in scans:
+        if s["moving"]:
+            return _refuse(f"{s['label']} is a moving-platform scan; the correction "
+                           "needs a fixed scanner position.")
+        if not s["multi"]:
+            return _refuse(f"{s['label']} is not multi-return (it needs per-pulse "
+                           "timestamp, target_index and target_count).")
+        if s["stripped"]:
+            return _refuse(f"{s['label']}'s timestamps were rounded, so its returns cannot "
+                           "be grouped into pulses.")
+        if not s["has_misses"]:
+            return _refuse(f"{s['label']} has no sky/miss points. Run Backfill Misses first.")
+        if s["origin_off"]:
+            return _refuse(f"{s['label']}'s scanner position does not match its pulses "
+                           "(see the warning above), so which pulses meet the ground "
+                           "cannot be decided.")
+        if s["deleted_in_grid"]:
+            return _refuse(f"{s['label']} has {s['deleted_in_grid']:,} deleted points "
+                           "inside the voxel grid; the first return of the pulses they "
+                           "belonged to is unknown.")
+    if any(_LAD_PER_RETURN_FALLBACK_TEXT in w for w in main_res.get("warnings") or []):
+        return _refuse("the inversion grouped returns per return, not per pulse "
+                       "(see the timestamp warning).")
+    try:
+        ground = lmr.GroundModel.from_raster(request.dem.grid_z, request.dem.nx,
+                                             request.dem.ny, request.dem.cell,
+                                             request.dem.origin)
+    except ValueError as exc:
+        return _refuse(f"the DEM cannot be used: {exc}.")
+
+    sub = request.model_copy(update={
+        "gtheta_spec": GThetaOverrideSpec(
+            spatial="constant", spec=GThetaValueSpec(kind="constant", value=1.0)),
+        "gtheta_override": False, "gtheta": None, "fill_occluded": False,
+        "multireturn_correction": False, "wood_split": LADWoodSplit(slug=None),
+        "occlusion_threshold_m": main_res.get("occlusion_threshold_m"),
+    })
+    runs, stats = {}, None
+    stages = (("first", "First returns: "), ("closed_equal", "Ground-backed pulses: "),
+              ("closed_first", "Ground-backed first returns: "))
+    for k, (mode, prefix) in enumerate(stages):
+        hook = {"subset": mode, "ground": ground}
+        res = _do_lad_computation(
+            sub, progress=_ScaledProgress(progress, 0.4 + 0.2 * k, 0.6 + 0.2 * k, prefix),
+            _mrc=hook)
+        if not res.get("success"):
+            return _refuse(f"the {mode.replace('_', ' ')} inversion failed: "
+                           f"{res.get('error')}")
+        if any(_LAD_PER_RETURN_FALLBACK_TEXT in w for w in res.get("warnings") or []):
+            return _refuse("a sub-inversion grouped returns per return, not per pulse.")
+        runs[mode] = res["cells"]
+        if mode == "closed_equal":
+            stats = hook.get("stats")
+    floors = [s["floor"] for s in scans if s["floor"] is not None]
+    floor = max(floors, key=lambda f: f["share_p5"]) if floors else None
+    notes = []
+    if any(c.get("wood_fraction") is not None for c in cells):
+        notes.append("A wood/leaf split is active. The correction treats wood and leaves "
+                     "alike (kappa is measured on all surfaces); its `lad_corrected` "
+                     "corresponds to the uncorrected `lad`, before the split.")
+    block = lmr.assemble(cells, runs["first"], runs["closed_equal"], runs["closed_first"],
+                         stats or lmr.SubsetStats(), floor,
+                         all(s["floor_checked"] for s in scans), notes)
+    main_res["multireturn_correction"] = block
+    if not block["applied"]:
+        main_res.setdefault("warnings", []).append(
+            "Multi-return correction not applied: " + block["reason"])
+    return main_res
+
+
 def _lad_cell_number(v) -> float:
     return math.nan if v is None else v
 
@@ -15814,7 +16022,11 @@ async def lad_compute(http_request: Request):
     as_columns = http_request.query_params.get("voxel_columns") in ("1", "true")
 
     def _run(progress):
-        result = _do_lad_computation(request, progress=progress, reuse_mesh=reuse_mesh)
+        if request.multireturn_correction:
+            result = _do_lad_with_multireturn_correction(request, progress=progress,
+                                                         reuse_mesh=reuse_mesh)
+        else:
+            result = _do_lad_computation(request, progress=progress, reuse_mesh=reuse_mesh)
         return _lad_cells_frame(result) if as_columns else json.dumps(result).encode("utf-8")
 
     run_id, cancel_event = _new_cancel_token()

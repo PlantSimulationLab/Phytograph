@@ -36,7 +36,7 @@ export interface LADVoxelGridProps {
   onClickVoxel?: (v: LADVoxel | null) => void;
 }
 
-export type LadDisplayField = 'lad' | 'wad' | 'pad';
+export type LadDisplayField = 'lad' | 'wad' | 'pad' | 'lad_corrected';
 
 /** The density a voxel contributes for the selected display field.
  *
@@ -46,6 +46,9 @@ export type LadDisplayField = 'lad' | 'wad' | 'pad';
 export function ladVoxelValue(v: LADVoxel, field: LadDisplayField = 'lad'): number {
   if (field === 'wad') return v.wad ?? 0;
   if (field === 'pad') return v.pad ?? (v.lad + (v.wad ?? 0));
+  // A voxel first returns could not resolve has no corrected value: drawn as empty
+  // rather than as its uncorrected value, which would mix the two fields unseen.
+  if (field === 'lad_corrected') return v.ladCorrected ?? 0;
   return v.lad;
 }
 

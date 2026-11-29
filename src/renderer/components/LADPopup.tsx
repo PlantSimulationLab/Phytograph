@@ -7,7 +7,7 @@ import type { Scan } from '../lib/scan';
 import type { MeshData } from '../lib/pointCloudTypes';
 import { hasData, hasParams, isBackfillEligible, detectedReturnMode } from '../lib/scan';
 import { isMovingScan } from '../lib/scanParameters';
-import { buildLADRequest, extractReuseMeshPayload, type ReuseMeshPayload } from '../lib/pointCloudHelpers';
+import { buildLADRequest, demGridToLADRaster, extractReuseMeshPayload, type ReuseMeshPayload } from '../lib/pointCloudHelpers';
 import { shiftToStored } from '../lib/meshFrame';
 import { WOOD_SPLIT_OFF, woodSplitColumns, defaultWoodSplitChoice, buildWoodSplit } from '../lib/ladWoodSplit';
 import { WOOD_CLASS_ATTRIBUTE } from '../lib/classification';
@@ -126,6 +126,9 @@ interface LADPopupProps {
   // popup restores it exactly. Omitted → the banner shows the requirement but
   // offers no in-place action.
   onBackfill?: (recoverableIds: string[], selectedIds: Set<string>) => void;
+  // DEMs in the scene (Terrain -> DEM). The multi-return correction needs one: the
+  // ground its ground-backed pulses meet. Empty => the option explains what to make.
+  demOptions?: DEMGridOption[];
 }
 
 // Per-voxel leaf area density setup. Models HeliosTriangulationPopup but the
@@ -145,6 +148,7 @@ export function LADPopup({
   defaultLmax,
   defaultMaxAspectRatio,
   onBackfill,
+  demOptions = [],
 }: LADPopupProps) {
   const eligible = useMemo(() => scans.filter(s => hasData(s) && hasParams(s)), [scans]);
   const [selectedScanIds, setSelectedScanIds] = useState<Set<string>>(new Set());
@@ -235,6 +239,10 @@ export function LADPopup({
   const [woodChoice, setWoodChoice] = useState<string | null>(null);
   const [woodValuesStr, setWoodValuesStr] = useState('');
   const [leafValuesStr, setLeafValuesStr] = useState('');
+  // Multi-return bias correction (first-return LAD / kappa, kappa measured on pulses
+  // with ground behind the canopy) and the DEM that says where the ground is.
+  const [correctMultireturn, setCorrectMultireturn] = useState(false);
+  const [correctionDemId, setCorrectionDemId] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
 
   // --- Direct G(θ) / leaf-angle-distribution override (the third source) ------
@@ -342,6 +350,18 @@ export function LADPopup({
 
   // Whether the inversion will use a directly-supplied G(θ) (vs. a triangulation).
   const useSuppliedGtheta = gthetaSource === 'supplied' || anyMoving;
+
+  // The multi-return correction applies to static multi-return scans only (the
+  // backend refuses anything else; the dialog says why before it is asked).
+  const correctionBlocker: string | null = anyMoving
+    ? 'Needs a fixed scanner position; a moving-platform scan is selected.'
+    : selectedScans.some(s => detectedReturnMode(s) !== 'multi')
+      ? 'Needs multi-return scans (timestamp, target_index and target_count columns).'
+      : demOptions.length === 0
+        ? 'Needs a DEM of the ground behind the canopy: make one with Terrain → DEM.'
+        : null;
+  const correctionDem = demOptions.find(d => d.id === correctionDemId) ?? demOptions[0] ?? null;
+  const correctionOn = correctMultireturn && correctionBlocker === null && correctionDem !== null;
 
   // Number of z-levels the active grid will produce — the profile editor's rows.
   // Reuse mode locks the grid to the mesh; otherwise the selected voxel box.
@@ -514,6 +534,8 @@ export function LADPopup({
       gthetaSpec,
       gthetaEstimator: useSuppliedGtheta ? undefined : gthetaEstimator,
       woodSplit: wood.split,
+      ...(correctionOn && correctionDem
+        ? { correctionDem: demGridToLADRaster(correctionDem.demGrid) } : {}),
     });
 
     // Reuse: extract the filtered mesh (vertices/indices) with per-triangle scan
@@ -553,7 +575,7 @@ export function LADPopup({
 
     onStartLAD(request, selectedScans.map(s => s.color), gridMeshId, reuseMesh, newTri, selectedScans);
     onClose();
-  }, [reuseTri, reuseScansMissing, selectedScans, selectedGrid, lmaxStr, maxAspectRatioStr, minVoxelHitsStr, elementWidthStr, occlusionThresholdStr, fillOccluded, anyMoving, useSuppliedGtheta, gthetaSpatial, nz, gthetaProfileRows, gthetaMethod, gthetaConstStr, gthetaDewit, gthetaBetaMuStr, gthetaBetaNuStr, buildValueSpec, effectiveWoodChoice, woodValuesStr, leafValuesStr, onStartLAD, onClose]);
+  }, [reuseTri, reuseScansMissing, selectedScans, selectedGrid, lmaxStr, maxAspectRatioStr, minVoxelHitsStr, elementWidthStr, occlusionThresholdStr, fillOccluded, anyMoving, useSuppliedGtheta, gthetaSpatial, nz, gthetaProfileRows, gthetaMethod, gthetaConstStr, gthetaDewit, gthetaBetaMuStr, gthetaBetaNuStr, buildValueSpec, effectiveWoodChoice, woodValuesStr, leafValuesStr, correctionOn, correctionDem, onStartLAD, onClose]);
 
   if (!isOpen) return null;
 
@@ -1244,6 +1266,42 @@ export function LADPopup({
                   text="Estimate each occluded voxel from the surrounding well-sampled ones by LAD-kriging (Soma et al. 2020), which weights each neighbor by how reliably it was measured. Filled voxels are marked as interpolated and their leaf area is reported separately — never folded into the measured total. Leave off to report occlusion without modeling it."
                 />
               </label>
+              <label className={`flex items-center gap-2 text-[10px] mt-2 ${correctionBlocker ? 'text-neutral-500 cursor-not-allowed' : 'text-neutral-400 cursor-pointer'}`}>
+                <input
+                  data-testid="lad-correct-multireturn"
+                  type="checkbox"
+                  checked={correctMultireturn && !correctionBlocker}
+                  disabled={correctionBlocker !== null}
+                  onChange={(e) => setCorrectMultireturn(e.target.checked)}
+                  className="rounded bg-neutral-700 border-neutral-600 w-3 h-3 accent-neutral-500"
+                />
+                Correct multi-return bias
+                <InfoHint
+                  data-testid="lad-correct-multireturn-help"
+                  label="Correct multi-return bias"
+                  text="With a beam of finite width, multi-return LAD reads too high wherever sky lies behind the canopy (usually the upper crown): energy that passes the leaves leaves no echo, so the pulse looks more intercepted than it was. The correction divides first-return LAD by a footprint factor (kappa) that the scan itself measures on pulses whose ray, past the grid, meets the ground in the DEM, where equal weighting is reliable. Both the uncorrected and the corrected LAD are kept. It runs three extra inversions, and is refused when no part of the crown is seen against the ground. In simulation the corrected totals were within -8% to +6% of a zero-width beam, and layers within about 15%, the upper crown reading high."
+                />
+              </label>
+              {correctionBlocker && (
+                <p data-testid="lad-correct-multireturn-blocker" className="text-[10px] text-neutral-500 mt-1 ml-5">
+                  {correctionBlocker}
+                </p>
+              )}
+              {correctMultireturn && !correctionBlocker && (
+                <div className="mt-1 ml-5">
+                  <label className="text-[10px] text-neutral-400 block mb-1">Ground (DEM)</label>
+                  <select
+                    data-testid="lad-correction-dem"
+                    value={correctionDem?.id ?? ''}
+                    onChange={(e) => setCorrectionDemId(e.target.value)}
+                    className="w-full bg-neutral-700 text-neutral-200 text-[11px] rounded px-1.5 py-1 border border-neutral-600"
+                  >
+                    {demOptions.map(d => (
+                      <option key={d.id} value={d.id}>{d.label}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
             </div>
 
             {/* Note: the supplied-G(θ) panel (above, when "Supply G(θ) directly"

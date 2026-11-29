@@ -33,12 +33,20 @@ export const LAD_WOOD_EXPORT_VARIABLES: { key: string; label: string }[] = [
   { key: 'wood_gtheta', label: 'Wood G(θ)' },
 ];
 
+// Multi-return correction bands, offered only on a result where it was applied.
+export const LAD_CORRECTION_EXPORT_VARIABLES: { key: string; label: string }[] = [
+  { key: 'lad_corrected', label: 'Corrected LAD (m²/m³)' },
+  { key: 'lad_first', label: 'First-return LAD (m²/m³)' },
+];
+
 /** The variables offerable for one result: the leaf set, plus the wood set when
- * the result actually has a split. */
-export function ladExportVariables(hasWood: boolean): { key: string; label: string }[] {
-  return hasWood
-    ? [...LAD_EXPORT_VARIABLES, ...LAD_WOOD_EXPORT_VARIABLES]
-    : LAD_EXPORT_VARIABLES;
+ * the result actually has a split, plus the correction's bands when it was applied. */
+export function ladExportVariables(hasWood: boolean, corrected = false): { key: string; label: string }[] {
+  return [
+    ...LAD_EXPORT_VARIABLES,
+    ...(corrected ? LAD_CORRECTION_EXPORT_VARIABLES : []),
+    ...(hasWood ? LAD_WOOD_EXPORT_VARIABLES : []),
+  ];
 }
 
 // 'txt' is the plain-text grid summary — the one place LAI is reported, since no
@@ -157,6 +165,8 @@ export function buildLadExportRequest(
     wood_hit_count: v.woodHitCount ?? null,
     leaf_hit_count: v.leafHitCount ?? null,
     wood_gtheta: v.woodGtheta ?? null,
+    lad_first: v.ladFirst ?? null,
+    lad_corrected: v.ladCorrected ?? null,
   }));
 
   return {

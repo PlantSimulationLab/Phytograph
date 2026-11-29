@@ -7,7 +7,7 @@ import type { PolylineHalfspaceRegion } from './profileLine';
 import type { DepthLimit } from './frontSurface';
 import type { VoxelSetRegion } from './voxelSet';
 import * as THREE from 'three';
-import type { BackendPointSource, ColumnPlan, ScanParamsFromFile, TriangulationMethod, DemLayer } from '../utils/backendApi';
+import type { BackendPointSource, ColumnPlan, ScanParamsFromFile, TriangulationMethod, DemLayer, LADMultireturnCorrection } from '../utils/backendApi';
 import type { ScanParameters } from './scanParameters';
 import type { ClassPalette } from './classPalettes';
 import type { SlabRegionPayload } from './crossSection';
@@ -967,6 +967,12 @@ export interface LADVoxel {
   woodHitCount?: number;
   leafHitCount?: number;
   woodGtheta?: number;       // pooled per cloud, not per voxel
+  // ---- Multi-return correction (present only when it was requested and applied) --
+  // First-return LAD, and first-return LAD / kappa: the equal-weighting `lad` above
+  // corrected for the multi-return bias. Absent where first returns could not
+  // resolve the voxel. With a leaf/wood split these are pre-split (all surfaces).
+  ladFirst?: number;
+  ladCorrected?: number;
 }
 
 // A leaf-area-density result: a 3D grid of voxels each carrying an LAD scalar.
@@ -1004,7 +1010,10 @@ export interface LADResultEntry {
   // default and the historical behavior), 'wad' (total woody surface area) or
   // 'pad' (their sum). Only offered when `wood.hasWood`; absent means 'lad'.
   // Purely a display choice — it changes nothing about the stored values.
-  displayField?: 'lad' | 'wad' | 'pad';
+  displayField?: 'lad' | 'wad' | 'pad' | 'lad_corrected';
+  // The multi-return correction, when the run asked for it: what it measured
+  // (kappa and its diagnostics) or why it refused. Mirrors the backend block.
+  multireturnCorrection?: LADMultireturnCorrection;
   opacity: number;           // 0..1 cell translucency
   // Group-scale Pimont (2018) uncertainty summary over solved voxels — the
   // recommended aggregate, shown in the result panel. Absent for results
