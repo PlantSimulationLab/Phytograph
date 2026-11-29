@@ -212,6 +212,10 @@ def scan_pulses(xyz: np.ndarray, labels: List[str], vals: Optional[np.ndarray], 
     if ts is None or ti is None:
         raise ValueError("multi-return correction needs timestamp and target_index")
     miss = (miss_c != 0) if miss_c is not None else np.zeros(len(xyz), bool)
+    if len(xyz) == 0:  # a scan the grid cull emptied: no pulses, nothing to add
+        empty_b, empty_f = np.zeros(0, bool), np.zeros(0)
+        return ScanPulses(pulse=np.zeros(0, np.int64), first=empty_b, miss=empty_b, n_pulses=0,
+                          enters=empty_b, closed=empty_b, t_entry=empty_f, t_exit=empty_f)
     o = np.asarray(origin, dtype=np.float64)
     rng = np.linalg.norm(xyz - o, axis=1)
     uk, pulse = np.unique(ts, return_inverse=True)

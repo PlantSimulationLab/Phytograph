@@ -400,3 +400,27 @@ def test_a_voxel_gated_by_min_hits_is_not_a_measured_zero():
     blk = lmr.assemble(_cells(list(2 * e)), _cells(list(1.6 * e)), _cells(list(e)), fc,
                        lmr.SubsetStats(), None, False, [])
     assert blk["kappa"] == pytest.approx(1.6)
+
+
+def test_a_scan_emptied_by_the_grid_cull_contributes_nothing():
+    # One far-off position in a multi-scan selection can lose every row to the cull; it must
+    # add nothing rather than fail the whole run.
+    labels = ["timestamp", "target_index", "target_count", "is_miss"]
+    xyz, vals, grid = np.zeros((0, 3)), np.zeros((0, 4)), {"center": [0, 0, 1], "size": [1, 1, 1]}
+    flag, st = lmr.subset_flags(xyz, labels, vals, [0, 0, 1], grid, _plane_ground())
+    assert flag.shape == (0,) and st.pulses_entering == 0
+    out = lmr.filter_scan("closed_equal", xyz, np.zeros((0, 3)), labels, vals, [0, 0, 1], grid, _plane_ground())
+    assert out[0].shape == (0, 3) and out[5].pulses_closed == 0
+
+
+def test_correction_applies_with_a_triangulated_g(scans):
+    # The dialog's default path triangulates G. Kappa is solved at G = 1, so it is the same as
+    # under a supplied G; only the corrected LAD, divided by each voxel's own G, differs.
+    (xyz, cols, win), _ = scans
+    supplied = _request(xyz, cols, win, multi=True)
+    tri = supplied.model_copy(update={"gtheta_spec": None, "lmax": 0.06, "max_aspect_ratio": 10})
+    a = main._do_lad_with_multireturn_correction(supplied)["multireturn_correction"]
+    res = main._do_lad_with_multireturn_correction(tri)
+    b = res["multireturn_correction"]
+    assert res["gtheta_estimator"] != "supplied"
+    assert b["applied"] and b["kappa"] == pytest.approx(a["kappa"], rel=1e-9)

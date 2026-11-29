@@ -448,8 +448,9 @@ and takes it out.
 2. In the LAD dialog, tick **Correct multi-return bias** and pick the DEM under
    **Ground (DEM)**. The option is greyed out, with the reason under it, for a
    moving-platform or single-return scan, or when the scene has no DEM.
-3. **Compute LAD.** The correction is measured in the same pass over the beams, so
-   the run takes about as long as without it.
+3. **Compute LAD.** The correction is measured in the same pass over the beams. The
+   run takes about 1.4 times as long as without it (four RIEGL positions: 99 s
+   against 71 s).
 
 The result keeps both answers. **Color by** switches between
 *LAD, multi-return corrected* (selected after a corrected run) and the uncorrected

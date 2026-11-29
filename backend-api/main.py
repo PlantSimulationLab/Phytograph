@@ -10343,7 +10343,7 @@ class LADComputeRequest(BaseModel):
     # meet; it is used for this even without terrain_follow). Adds `lad_first` and
     # `lad_corrected` per voxel and a `multireturn_correction` block; never changes
     # `lad` or the totals. Gathered in the same pass over the beams as the inversion
-    # (Helios LiDARcloud::enableLeafAreaChannels), at about the cost of one inversion.
+    # (Helios LiDARcloud::enableLeafAreaChannels); the call takes about 1.4x as long.
     multireturn_correction: bool = False
 
 class LADCell(BaseModel):
