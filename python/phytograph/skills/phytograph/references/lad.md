@@ -9,7 +9,10 @@ Part of the `phytograph` skill. `help(pg.Backend.lad)` gives every parameter.
 - First-echo-only data biases LAD high.
 - GPS time must be float64.
 - Scan geometry (`pg.Scan` origin, sample counts, sweep) must be the scanner's own:
-  `pg.Scan.from_cloud(cloud)` reads it from an E57/PTX and follows registration.
+  `pg.Scan.from_cloud(cloud)` reads it from an E57/PTX and follows registration. For an
+  `open_riegl()` cloud it returns no raster and `return_type="single"`: LAD tolerates that
+  when misses are present (it detects multi-return from the columns), but don't rely on
+  those fields elsewhere.
 - A moving platform (drone, vehicle): `pg.Scan(..., trajectory=be.read_trajectory(path))`, an
   SBET or a text trajectory (Euler angles over 2*pi are read as degrees).
   The trajectory is world coordinates; move it with `traj.transformed(m)` when you move its
