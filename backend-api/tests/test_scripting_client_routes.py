@@ -71,10 +71,6 @@ PLANNED = {
     # Phase 6: projects and RIEGL
     "/api/project/open": "phase 6: be.open_project",
     "/api/project/save": "phase 6: be.save_project (if wanted)",
-    "/api/riegl/status": "phase 6: be.riegl_status",
-    "/api/riegl/image/build": "phase 6: be.build_riegl_image",
-    "/api/riegl/project/inspect": "phase 6: be.open_riegl",
-    "/api/riegl/project/extract": "phase 6: be.open_riegl",
 }
 
 _PARAM = re.compile(r"\{[^}]*\}")

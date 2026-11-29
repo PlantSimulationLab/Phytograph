@@ -433,7 +433,8 @@ def test_inspect_503s_when_capability_unavailable(client, monkeypatch, tmp_path)
     _mac(monkeypatch)
     monkeypatch.setattr(main, "_docker_present", lambda: False)
     project = tmp_path / "p.riproject"
-    project.mkdir()
+    (project / "ScanPos001").mkdir(parents=True)
+    (project / "ScanPos001" / "180918_000000.rxp").write_bytes(b"")  # a position, as extract checks
 
     res = client.post(
         "/api/riegl/project/inspect", json={"project_path": str(project)}
@@ -473,7 +474,8 @@ def test_extract_mounts_only_the_transport_dir_writable(
     monkeypatch.setattr(main, "_docker_present", lambda: True)
     monkeypatch.setattr(main, "_riegl_image_built", lambda: True)
     project = tmp_path / "p.riproject"
-    project.mkdir()
+    (project / "ScanPos001").mkdir(parents=True)
+    (project / "ScanPos001" / "180918_000000.rxp").write_bytes(b"")  # a position, as extract checks
     monkeypatch.setenv("PHYTOGRAPH_RIEGL_EXTRACT_ROOT", str(tmp_path / "extracts"))
     _plenty_of_disk(monkeypatch)
 
@@ -525,7 +527,8 @@ def test_extract_builds_sessions_without_writing_any_file(
     monkeypatch.setattr(main, "_docker_present", lambda: True)
     monkeypatch.setattr(main, "_riegl_image_built", lambda: True)
     project = tmp_path / "p.riproject"
-    project.mkdir()
+    (project / "ScanPos001").mkdir(parents=True)
+    (project / "ScanPos001" / "180918_000000.rxp").write_bytes(b"")  # a position, as extract checks
     extracts = tmp_path / "extracts"
     monkeypatch.setenv("PHYTOGRAPH_RIEGL_EXTRACT_ROOT", str(extracts))
     _plenty_of_disk(monkeypatch)
@@ -817,7 +820,8 @@ def test_extract_refuses_up_front_when_the_disk_is_full(
     monkeypatch.setattr(main, "_docker_present", lambda: True)
     monkeypatch.setattr(main, "_riegl_image_built", lambda: True)
     project = tmp_path / "p.riproject"
-    project.mkdir()
+    (project / "ScanPos001").mkdir(parents=True)
+    (project / "ScanPos001" / "180918_000000.rxp").write_bytes(b"")  # a position, as extract checks
     monkeypatch.setenv("PHYTOGRAPH_RIEGL_EXTRACT_ROOT", str(tmp_path / "extracts"))
 
     import shutil as _shutil
@@ -1961,3 +1965,16 @@ def test_docker_children_can_find_the_credential_helper(monkeypatch, tmp_path):
     with pytest.raises(Exception):
         main._run_docker_build(tmp_path)
     assert str(bindir) in seen["env"]["PATH"].split(os.pathsep)
+
+
+def test_a_folder_with_no_scan_positions_is_refused_before_the_stream(client, tmp_path):
+    """extract streams its progress, so a verdict the reader reaches arrives with no
+    status after Docker has started. A folder holding no .rxp in either layout is
+    refused up front instead, as a plain 400."""
+    empty = tmp_path / "not_a_project.riproject"
+    empty.mkdir()
+    for route in ("/api/riegl/project/extract", "/api/riegl/project/inspect"):
+        r = client.post(route, json={"project_path": str(empty)})
+        assert r.status_code in (400, 503), (route, r.status_code, r.text)
+        if r.status_code == 400:
+            assert "No scan positions found" in r.json()["detail"]

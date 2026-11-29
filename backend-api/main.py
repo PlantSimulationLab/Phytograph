@@ -2281,6 +2281,19 @@ def _validate_riegl_project(project_path: str) -> Path:
                 ".PROJ folder itself, not a file inside it."
             ),
         )
+    # A folder holding no scan in either layout is decided here, as a 400, rather
+    # than by the reader: extract has opened its progress stream by then, so the
+    # same verdict would arrive with no status, after Docker had started.
+    has_scan = any(project.glob("*/*.rxp")) or any(project.glob("*.SCNPOS/scans/*.rxp"))
+    if not has_scan:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"No scan positions found in {project}. Expected either a .riproject "
+                "(ScanPosNNN/ holding <stamp>.rxp) or a .PROJ "
+                "(ScanPosNNN.SCNPOS/scans/ holding <stamp>.rxp)."
+            ),
+        )
     return project
 
 
