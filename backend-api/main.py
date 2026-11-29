@@ -10342,7 +10342,8 @@ class LADComputeRequest(BaseModel):
     # static multi-return scans with misses and `dem` (the ground the closed pulses
     # meet; it is used for this even without terrain_follow). Adds `lad_first` and
     # `lad_corrected` per voxel and a `multireturn_correction` block; never changes
-    # `lad` or the totals. Costs three more inversions.
+    # `lad` or the totals. Gathered in the same pass over the beams as the inversion
+    # (Helios LiDARcloud::enableLeafAreaChannels), at about the cost of one inversion.
     multireturn_correction: bool = False
 
 class LADCell(BaseModel):
@@ -14445,6 +14446,21 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
                 _mrc["probe"].append(_mrc_probe_scan(
                     scan_entry, scan_multi, scan_moving, scan_flags, _mrc_origin_off,
                     n_deleted_in_grid, _mrc_floor_src, origin, request, warnings))
+            if _mrc is not None and _mrc.get("channels") and not _mrc.get("refuse"):
+                # Single pass: mark each row's pulse ground-backed or not, for Helios to
+                # gather the correction's inversions in the same walk of the beams.
+                _mrc["refuse"] = _mrc_scan_refusal(_mrc["probe"][-1])
+                if not _mrc["refuse"]:
+                    import lad_multireturn as _lmr
+                    _flag, _st = _lmr.subset_flags(
+                        xyz, labels, vals, origin,
+                        {"center": grid_center, "size": grid_size,
+                         "rotation_deg": grid_rotation_deg, "column_offsets": cull_offsets},
+                        _mrc["ground"])
+                    labels = list(labels) + [_lmr.SUBSET_LABEL]
+                    vals = (np.column_stack([vals, _flag]) if vals is not None
+                            else _flag[:, None])
+                    _mrc.setdefault("stats", _lmr.SubsetStats()).add(_st)
             if _mrc is not None and _mrc.get("subset"):
                 import lad_multireturn as _lmr
                 xyz, dirs, labels, vals, scan_multi, _st = _lmr.filter_scan(
@@ -14985,7 +15001,10 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
         # regular lattice; terrain-following columns are offset in z, so those
         # grids keep the single call.
         blocks = None
-        block_limit = _lad_block_cells_limit(int(grid_nx) * int(grid_ny) * int(grid_nz))
+        # The correction's channels hold three more sets of the per-voxel sums.
+        _scratch_sets = 4 if (_mrc is not None and _mrc.get("channels") and not _mrc.get("refuse")) else 1
+        block_limit = _lad_block_cells_limit(int(grid_nx) * int(grid_ny) * int(grid_nz),
+                                             sum_sets=_scratch_sets)
         if block_limit is not None and column_offsets is None:
             try:
                 lattice_n = [int(v) for v in cloud.getGridGlobalCount()]
@@ -15015,6 +15034,18 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
                     else:
                         cloud.calculateLeafAreaBlock(ctx, list(ijk_lo), list(ijk_hi),
                                                      min_hits, element_width, Gtheta=gtheta_arg)
+
+        _mrc_channels_on = False
+        if _mrc is not None and _mrc.get("channels") and not _mrc.get("refuse"):
+            if wood_split is not None:
+                _mrc["refuse"] = _MRC_WOOD_REFUSAL
+            elif not hasattr(cloud, "enableLeafAreaChannels"):
+                _mrc["refuse"] = ("the native library predates the single-pass correction "
+                                  "(helios-core v1.3.100); rebuild PyHelios.")
+            else:
+                import lad_multireturn as _lmr
+                cloud.enableLeafAreaChannels(_lmr.SUBSET_LABEL)
+                _mrc_channels_on = True
 
         with Context() as ctx:
             try:
@@ -15242,6 +15273,9 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
                 if lad_solved and var >= 0:
                     solved_indices.append(i)
             cells.append(cell)
+
+        if _mrc_channels_on:
+            _mrc["channel_cells"] = _mrc_channel_cells(cloud, cells, occlusion_threshold, min_hits)
 
         # Group-scale CI (Pimont Eq. 39) over the solved voxels — the recommended,
         # much-tighter aggregate. Reported even when individual single-voxel CIs are
@@ -15828,6 +15862,61 @@ def _mrc_probe_scan(scan_entry, scan_multi, scan_moving, scan_flags, origin_off,
     }
 
 
+def _mrc_scan_refusal(s: dict) -> "Optional[str]":
+    """Why the multi-return correction cannot use this scan (a `_mrc_probe_scan` record), or None."""
+    if s["moving"]:
+        return (f"{s['label']} is a moving-platform scan; the correction needs a fixed "
+                "scanner position.")
+    if not s["multi"]:
+        return (f"{s['label']} is not multi-return (it needs per-pulse timestamp, "
+                "target_index and target_count).")
+    if s["stripped"]:
+        return (f"{s['label']}'s timestamps were rounded, so its returns cannot be grouped "
+                "into pulses.")
+    if not s["has_misses"]:
+        return f"{s['label']} has no sky/miss points. Run Backfill Misses first."
+    if s["origin_off"]:
+        return (f"{s['label']}'s scanner position does not match its pulses (see the warning "
+                "above), so which pulses meet the ground cannot be decided.")
+    if s["deleted_in_grid"]:
+        return (f"{s['label']} has {s['deleted_in_grid']:,} deleted points inside the voxel "
+                "grid; the first return of the pulses they belonged to is unknown.")
+    return None
+
+
+_MRC_WOOD_REFUSAL = ("a leaf/wood split is active, and the correction does not separate leaves "
+                     "from wood yet. Turn the split off (Wood split: Off) to correct the plant "
+                     "area as a whole.")
+
+
+def _mrc_channel_cells(cloud, cells, occlusion_threshold, min_hits) -> dict:
+    """The three channels Helios gathered (enableLeafAreaChannels), as cells shaped like the
+    sub-run results `lad_multireturn.assemble` takes: extinction (G = 1) as `lad`, and the
+    main cells' occlusion rule, so a channel voxel is screened exactly as a main voxel is."""
+    from pyhelios.LiDARCloud import LeafAreaChannel
+    out = {}
+    for name, ch in (("first", LeafAreaChannel.FIRST_RETURN),
+                     ("closed_equal", LeafAreaChannel.SUBSET),
+                     ("closed_first", LeafAreaChannel.SUBSET_FIRST_RETURN)):
+        ext = cloud.getLeafAreaChannelExtinction(ch)
+        beams = cloud.getLeafAreaChannelBeamCount(ch)
+        path = cloud.getLeafAreaChannelMeanPathLength(ch)
+        rows = []
+        for c in cells:
+            i = c["index"]
+            e, b, m = float(ext[i]), int(beams[i]), float(path[i])
+            solved = e == e and m == m
+            total = b * m if solved else 0.0
+            never = b <= 0 or not solved or total <= 0.0
+            rows.append({"index": i, "center": c["center"], "size": c["size"],
+                         "lad": e if solved else 0.0, "beam_count": b if solved else 0,
+                         "mean_path_length": m if solved else None,
+                         "under_sampled": bool((not never) and (total < occlusion_threshold
+                                                                or b < min_hits))})
+        out[name] = rows
+    return out
+
+
 # Helios warns, and inverts every return as its own pulse, when returns sharing a
 # timestamp point different ways. Equal weighting is then meaningless, so a correction
 # built on it must refuse (it once went unnoticed for a whole real-data analysis).
@@ -15838,93 +15927,101 @@ def _do_lad_with_multireturn_correction(request: "LADComputeRequest", progress=N
                                         reuse_mesh=None) -> dict:
     """The run the user asked for, plus the multi-return correction (lad_multireturn.py).
 
-    1. The requested inversion, unchanged: its `lad`, totals and per-voxel G stand.
-    2. Three more at G = 1 (extinction), sharing its occlusion threshold: every pulse's
-       first return; every return of the ground-backed ("closed") pulses; their first
-       returns. kappa = closed first / closed equal; corrected = first / (kappa G).
-    Refuses (the result is returned with `applied: False` and a reason) instead of
-    applying a kappa it cannot trust."""
+    The requested inversion runs unchanged (its `lad`, totals and per-voxel G stand) with
+    every row marked by whether its pulse is ground-backed ("closed": its ray meets the DEM
+    past the grid). In the same walk of the beams Helios gathers three more inversions at
+    G = 1 (extinction), screened by the same occlusion threshold (enableLeafAreaChannels):
+    every pulse's first return; every return of the closed pulses; their first returns.
+    kappa = closed first / closed equal; corrected = first / (kappa G).
+
+    PHYTOGRAPH_MRC_SUBRUNS=1 runs those three as separate inversions on pulse subsets
+    instead (the original path, kept as the oracle for the single pass). Refuses (the
+    result is returned with `applied: False` and a reason) instead of applying a kappa it
+    cannot trust."""
     import lad_multireturn as lmr
 
-    probe: dict = {"probe": []}
-    main_res = _do_lad_computation(request, progress=_ScaledProgress(progress, 0.0, 0.4),
-                                   reuse_mesh=reuse_mesh, _mrc=probe)
+    def _refuse_result(result: dict, reason: str) -> dict:
+        for c in result.get("cells") or []:
+            c["lad_first"] = None
+            c["lad_corrected"] = None
+        result["multireturn_correction"] = {"applied": False, "reason": reason}
+        result.setdefault("warnings", []).append("Multi-return correction not applied: " + reason)
+        return result
+
+    # Known before any inversion: refused up front, the run itself unchanged.
+    ground = None
+    upfront = None
+    if request.dem is None:
+        upfront = ("it needs a DEM: the ground that ground-backed pulses meet. Compute one "
+                   "(Terrain -> DEM) and select it.")
+    else:
+        try:
+            ground = lmr.GroundModel.from_raster(request.dem.grid_z, request.dem.nx,
+                                                 request.dem.ny, request.dem.cell,
+                                                 request.dem.origin, nodata=request.dem.nodata)
+        except ValueError as exc:
+            upfront = f"the DEM cannot be used: {exc}."
+    if upfront is not None:
+        return _refuse_result(_do_lad_computation(request, progress=progress,
+                                                  reuse_mesh=reuse_mesh), upfront)
+
+    # Single pass (default): Helios gathers the three extra inversions in the same walk of
+    # the beams. PHYTOGRAPH_MRC_SUBRUNS=1 runs them as three separate inversions instead:
+    # the original path, kept as the oracle the single pass is checked against.
+    single_pass = os.environ.get("PHYTOGRAPH_MRC_SUBRUNS") not in ("1", "true")
+    hook: dict = {"probe": [], "ground": ground, "channels": single_pass}
+    main_res = _do_lad_computation(
+        request, progress=_ScaledProgress(progress, 0.0, 1.0 if single_pass else 0.4),
+        reuse_mesh=reuse_mesh, _mrc=hook)
     if not main_res.get("success"):
         return main_res
     cells = main_res.get("cells") or []
+    scans = hook["probe"]
 
     def _refuse(reason: str) -> dict:
-        for c in cells:
-            c["lad_first"] = None
-            c["lad_corrected"] = None
-        main_res["multireturn_correction"] = {"applied": False, "reason": reason}
-        main_res.setdefault("warnings", []).append(
-            "Multi-return correction not applied: " + reason)
-        return main_res
+        return _refuse_result(main_res, reason)
 
-    scans = probe["probe"]
-    if request.dem is None:
-        return _refuse("it needs a DEM: the ground that ground-backed pulses meet. "
-                       "Compute one (Terrain -> DEM) and select it.")
     for s in scans:
-        if s["moving"]:
-            return _refuse(f"{s['label']} is a moving-platform scan; the correction "
-                           "needs a fixed scanner position.")
-        if not s["multi"]:
-            return _refuse(f"{s['label']} is not multi-return (it needs per-pulse "
-                           "timestamp, target_index and target_count).")
-        if s["stripped"]:
-            return _refuse(f"{s['label']}'s timestamps were rounded, so its returns cannot "
-                           "be grouped into pulses.")
-        if not s["has_misses"]:
-            return _refuse(f"{s['label']} has no sky/miss points. Run Backfill Misses first.")
-        if s["origin_off"]:
-            return _refuse(f"{s['label']}'s scanner position does not match its pulses "
-                           "(see the warning above), so which pulses meet the ground "
-                           "cannot be decided.")
-        if s["deleted_in_grid"]:
-            return _refuse(f"{s['label']} has {s['deleted_in_grid']:,} deleted points "
-                           "inside the voxel grid; the first return of the pulses they "
-                           "belonged to is unknown.")
+        reason = _mrc_scan_refusal(s)
+        if reason:
+            return _refuse(reason)
+    if hook.get("refuse"):
+        return _refuse(hook["refuse"])
     if any(_LAD_PER_RETURN_FALLBACK_TEXT in w for w in main_res.get("warnings") or []):
         return _refuse("the inversion grouped returns per return, not per pulse "
                        "(see the timestamp warning).")
-    # With a leaf/wood split, `lad` and `leaf_area` are leaf-only, while kappa and the
-    # corrected field cover every surface: the two would be compared as if alike.
     if main_res.get("has_wood_classification"):
-        return _refuse("a leaf/wood split is active, and the correction does not separate "
-                       "leaves from wood yet. Turn the split off (Wood split: Off) to "
-                       "correct the plant area as a whole.")
-    try:
-        ground = lmr.GroundModel.from_raster(request.dem.grid_z, request.dem.nx,
-                                             request.dem.ny, request.dem.cell,
-                                             request.dem.origin, nodata=request.dem.nodata)
-    except ValueError as exc:
-        return _refuse(f"the DEM cannot be used: {exc}.")
+        return _refuse(_MRC_WOOD_REFUSAL)
 
-    sub = request.model_copy(update={
-        "gtheta_spec": GThetaOverrideSpec(
-            spatial="constant", spec=GThetaValueSpec(kind="constant", value=1.0)),
-        "gtheta_override": False, "gtheta": None, "fill_occluded": False,
-        "multireturn_correction": False, "wood_split": LADWoodSplit(slug=None),
-        "occlusion_threshold_m": main_res.get("occlusion_threshold_m"),
-    })
-    runs, stats = {}, None
-    stages = (("first", "First returns: "), ("closed_equal", "Ground-backed pulses: "),
-              ("closed_first", "Ground-backed first returns: "))
-    for k, (mode, prefix) in enumerate(stages):
-        hook = {"subset": mode, "ground": ground}
-        res = _do_lad_computation(
-            sub, progress=_ScaledProgress(progress, 0.4 + 0.2 * k, 0.6 + 0.2 * k, prefix),
-            _mrc=hook)
-        if not res.get("success"):
-            return _refuse(f"the {mode.replace('_', ' ')} inversion failed: "
-                           f"{res.get('error')}")
-        if any(_LAD_PER_RETURN_FALLBACK_TEXT in w for w in res.get("warnings") or []):
-            return _refuse("a sub-inversion grouped returns per return, not per pulse.")
-        runs[mode] = res["cells"]
-        if mode == "closed_equal":
-            stats = hook.get("stats")
+    if single_pass:
+        runs = hook.get("channel_cells")
+        if runs is None:
+            return _refuse("the inversion did not gather the correction's channels.")
+        stats = hook.get("stats")
+    else:
+        sub = request.model_copy(update={
+            "gtheta_spec": GThetaOverrideSpec(
+                spatial="constant", spec=GThetaValueSpec(kind="constant", value=1.0)),
+            "gtheta_override": False, "gtheta": None, "fill_occluded": False,
+            "multireturn_correction": False, "wood_split": LADWoodSplit(slug=None),
+            "occlusion_threshold_m": main_res.get("occlusion_threshold_m"),
+        })
+        runs, stats = {}, None
+        stages = (("first", "First returns: "), ("closed_equal", "Ground-backed pulses: "),
+                  ("closed_first", "Ground-backed first returns: "))
+        for k, (mode, prefix) in enumerate(stages):
+            sub_hook = {"subset": mode, "ground": ground}
+            res = _do_lad_computation(
+                sub, progress=_ScaledProgress(progress, 0.4 + 0.2 * k, 0.6 + 0.2 * k, prefix),
+                _mrc=sub_hook)
+            if not res.get("success"):
+                return _refuse(f"the {mode.replace('_', ' ')} inversion failed: "
+                               f"{res.get('error')}")
+            if any(_LAD_PER_RETURN_FALLBACK_TEXT in w for w in res.get("warnings") or []):
+                return _refuse("a sub-inversion grouped returns per return, not per pulse.")
+            runs[mode] = res["cells"]
+            if mode == "closed_equal":
+                stats = sub_hook.get("stats")
     floors = [s["floor"] for s in scans if s["floor"] is not None]
     floor = max(floors, key=lambda f: f["share_p5"]) if floors else None
     notes = []
@@ -18115,7 +18212,7 @@ def _lad_triangulation_streams() -> bool:
 _LAD_SCRATCH_BYTES_PER_CELL_THREAD = 256
 
 
-def _lad_block_cells_limit(n_cells: int) -> Optional[int]:
+def _lad_block_cells_limit(n_cells: int, sum_sets: int = 1) -> Optional[int]:
     """Largest number of voxels to invert in one `calculateLeafAreaBlock` call, or
     None to invert the whole grid in one `calculateLeafArea` call.
 
@@ -18131,7 +18228,9 @@ def _lad_block_cells_limit(n_cells: int) -> Optional[int]:
         except ValueError:
             pinned = 0
         return pinned if pinned > 0 else None
-    per_cell = _LAD_SCRATCH_BYTES_PER_CELL_THREAD * thread_cap.cpu_count()
+    # `sum_sets`: copies of the per-voxel sums the inversion keeps (4 with the multi-return
+    # correction's channels, enableLeafAreaChannels).
+    per_cell = _LAD_SCRATCH_BYTES_PER_CELL_THREAD * max(1, int(sum_sets)) * thread_cap.cpu_count()
     allowance = memory_budget.budget_bytes() // 4
     if n_cells * per_cell <= allowance:
         return None

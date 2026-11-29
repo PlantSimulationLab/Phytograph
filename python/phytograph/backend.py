@@ -998,7 +998,8 @@ class Backend:
             itself measures on pulses whose ray, past the grid, meets the ground
             in ``dem``. Needs static multi-return scans with misses and ``dem``
             (any DTM covering the area behind the canopy; ``terrain_follow`` not
-            required). Costs three more inversions. ``lad`` and
+            required). It is gathered in the same pass over the beams, at about
+            the cost of the inversion alone. ``lad`` and
             ``total_leaf_area`` stay uncorrected; the result adds
             :attr:`~phytograph.results.LADResult.lad_corrected` and
             :attr:`~phytograph.results.LADResult.correction` (kappa, its interval,

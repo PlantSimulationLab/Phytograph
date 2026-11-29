@@ -117,6 +117,16 @@ def test_filter_scan_subsets():
     assert len(x) == 3 and not multi
 
 
+def test_subset_flags_mark_every_row_of_a_closed_pulse():
+    # Helios reads the closed subset per row and refuses a pulse whose rows disagree, so
+    # each row carries its pulse's value: pulses 0-2 point at the ground past the grid
+    # (closed whatever they returned), pulse 3 rises toward the sky.
+    xyz, labels, vals, o, grid = _pulse_rows()
+    flag, st = lmr.subset_flags(xyz, labels, vals, o, grid, _plane_ground())
+    assert flag.tolist() == [1.0, 1.0, 1.0, 1.0, 0.0]
+    assert st.pulses_closed == 3 and st.closed_with_background == 1
+
+
 def test_kappa_jackknife_blocks_are_meters():
     rng = np.random.default_rng(0)
     ax = np.arange(8) * 0.5 + 0.25                       # 0.5 m voxels over 4 x 4 x 4 m
@@ -348,3 +358,45 @@ def test_correction_refuses_under_a_wood_split(scans):
     assert res["success"]
     blk = res["multireturn_correction"]
     assert not blk["applied"] and "wood" in blk["reason"]
+
+
+def test_single_pass_matches_the_three_separate_inversions(scans, monkeypatch):
+    # The single pass (Helios channels) against the original three sub-runs it replaced,
+    # kept behind PHYTOGRAPH_MRC_SUBRUNS. The closed equal-weighting channel sees the same
+    # rows on the same rays, so kappa's denominator matches; the first-return channels follow
+    # the farthest return's ray where a sub-run had only the first return, so they may differ
+    # in boundary voxels by rounding.
+    (xyz, cols, win), _ = scans
+    one = main._do_lad_with_multireturn_correction(_request(xyz, cols, win, multi=True))
+    monkeypatch.setenv("PHYTOGRAPH_MRC_SUBRUNS", "1")
+    three = main._do_lad_with_multireturn_correction(_request(xyz, cols, win, multi=True))
+    a, b = one["multireturn_correction"], three["multireturn_correction"]
+    assert a["applied"] and b["applied"]
+    assert a["kappa"] == pytest.approx(b["kappa"], rel=0.01)
+    assert a["kappa_voxels"] == b["kappa_voxels"]
+    assert a["closed_pulse_share"] == pytest.approx(b["closed_pulse_share"])
+    assert a["total_leaf_area_corrected"] == pytest.approx(b["total_leaf_area_corrected"], rel=0.01)
+    one_c = {c["index"]: c for c in one["cells"]}
+    for c in three["cells"]:
+        assert one_c[c["index"]]["lad"] == c["lad"]          # the run itself is the same
+        x, y = one_c[c["index"]].get("lad_corrected"), c.get("lad_corrected")
+        assert (x is None) == (y is None)
+        if x is not None and y > 0.05:
+            assert x == pytest.approx(y, rel=0.03), c["index"]
+
+
+def test_a_voxel_gated_by_min_hits_is_not_a_measured_zero():
+    # Helios gives a voxel entered by fewer than min_voxel_hits beams leaf area 0 and mean
+    # path 0 without solving it. First returns enter fewer voxels than all returns, so
+    # counting those as measured zeros put E in kappa's denominator with no F against it.
+    rng = np.random.default_rng(4)
+    n = 40
+    e = rng.uniform(0.5, 1.5, n)
+    fc = _cells(list(1.6 * e))
+    for c in fc[:8]:
+        c["lad"], c["mean_path_length"] = 0.0, 0.0          # gated: too few first returns
+    for c in fc[8:]:
+        c["mean_path_length"] = 0.4
+    blk = lmr.assemble(_cells(list(2 * e)), _cells(list(1.6 * e)), _cells(list(e)), fc,
+                       lmr.SubsetStats(), None, False, [])
+    assert blk["kappa"] == pytest.approx(1.6)

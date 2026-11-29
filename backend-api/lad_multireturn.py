@@ -24,8 +24,11 @@ multi-return excess, not equal weighting's other errors. Investigation record:
 example-datasets/lad_benchmark/drafts/multireturn_correction_exploration.md.
 
 Everything here is pure numpy on the arrays the LAD path already assembles, so it is
-testable without Helios. `main._do_lad_computation` calls `filter_scan` per scan for the
-three sub-inversions and `assemble` once at the end.
+testable without Helios. In the single pass (default) `main._do_lad_computation` adds
+`subset_flags` to each scan's rows and Helios gathers the three extra inversions in the
+same walk of the beams (LiDARcloud::enableLeafAreaChannels); PHYTOGRAPH_MRC_SUBRUNS=1 runs
+them as separate inversions on `filter_scan` subsets instead, the oracle the single pass
+was checked against. `assemble` combines either.
 """
 from __future__ import annotations
 
@@ -227,6 +230,21 @@ def scan_pulses(xyz: np.ndarray, labels: List[str], vals: Optional[np.ndarray], 
                       t_entry=np.maximum(tmin, 0.0), t_exit=tmax)
 
 
+# Hit data label Helios reads the closed (ground-backed) subset from, per row (single pass).
+SUBSET_LABEL = "mrc_ground_backed"
+
+
+def subset_flags(xyz, labels: List[str], vals, origin, grid, ground: GroundModel):
+    """Per row, 1.0 when its pulse belongs to the closed subset and 0.0 otherwise, for
+    Helios's single-pass channels (LiDARcloud::enableLeafAreaChannels), with the closed
+    pulses' statistics. The subset is the closed_equal sub-run's: closed pulses, plus pulses
+    that never enter the grid (they add no path). Every row of a pulse gets its pulse's value,
+    misses included, as Helios requires."""
+    sp = scan_pulses(xyz, labels, vals, origin, grid, ground)
+    flag = (sp.closed | ~sp.enters)[sp.pulse].astype(np.float64)
+    return flag, _closed_stats(xyz, labels, vals, origin, sp)
+
+
 @dataclass
 class SubsetStats:
     """What the closed-pulse sub-inversions saw, summed over scans."""
@@ -377,7 +395,12 @@ def kappa_jackknife(F: np.ndarray, E: np.ndarray, centers: np.ndarray,
 
 
 def _solved(c: dict) -> bool:
-    return (not c.get("under_sampled")) and (c.get("beam_count") or 0) > 0
+    """A voxel the inversion measured. One entered by fewer beams than min_voxel_hits gets
+    leaf area 0 and mean path 0 from Helios without being solved, and counting it as a
+    measured zero pulls kappa low wherever first returns are sparser than all returns."""
+    path = c.get("mean_path_length")
+    return ((not c.get("under_sampled")) and (c.get("beam_count") or 0) > 0
+            and (path is None or path > 0))
 
 
 def assemble(main_cells: List[dict], first_cells: List[dict], ec_cells: List[dict],
