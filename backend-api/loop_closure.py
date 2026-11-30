@@ -154,11 +154,12 @@ def check_loops(pairs: Dict[Tuple[int, int], np.ndarray], n_scans: int,
 
 def place_through_trusted_pairs(n_scans: int, reference: int,
                                 pairs: Dict[Tuple[int, int], np.ndarray],
-                                report: dict) -> dict:
+                                report: dict,
+                                confidence: Optional[Callable[[int, int], float]] = None) -> dict:
     """Place every scan in the reference frame through pairs a loop vouches for.
 
     Returns {'transforms': {i: 4x4}, 'paths': {i: [reference, ..., i]},
-    'unresolved': [i, ...]}.
+    'unresolved': [i, ...], 'conflicted': bool}.
 
     A scan used to be placed through its DIRECT pair with the reference and
     nothing else. That fails twice over on a set where one scan is hard to
@@ -178,6 +179,28 @@ def place_through_trusted_pairs(n_scans: int, reference: int,
     the direct pair is used whenever it is itself trusted. With no loops at all
     (two scans) there is nothing to verify against, so the direct pair is used
     as before and the caller reports the result unvalidated.
+
+    TRUSTED PAIRS CAN CONTRADICT EACH OTHER, and `confidence` is how that is
+    settled. A loop holding two wrong pairs closes when their errors cancel,
+    and that closure vouches for both (see `check_loops`). On a real almond
+    transect (Kearney, six scans down one alley) ScanPos006 registered one tree
+    spacing out against BOTH ScanPos002 and ScanPos003 -- the same 11.8 m alias
+    twice, so their loop closed to 7 cm -- while it registered correctly
+    against ScanPos004 and ScanPos005, whose loop closed too. With 006 as the
+    reference, the shortest chain went through the aliased pairs and placed
+    three scans 12 m out. On poses alone that is a genuine tie (each answer
+    agreed with 9 of 13 pairs), so something other than geometry must break it.
+
+    `confidence(a, b)` breaks it: the coarse stage's pose margin, i.e. how far
+    the winning pose's fit led the best genuinely different one. The aliased
+    pairs led by 0.013-0.024 and the correct ones by 0.048-0.157. It is used
+    ONLY when the shortest-chain placement contradicts a trusted pair -- then
+    every scan is re-placed along the most confident trusted pairs instead
+    (a maximum-confidence spanning tree from the reference). A set whose
+    trusted pairs agree is placed exactly as before. The margin alone is no
+    filter: GrapeX's correct pairs lead by only 0.034-0.042, inside Kearney's
+    wrong range, so refusing low-margin pairs outright would withhold a
+    correctly registered vineyard.
     """
     def edge(a: int, b: int) -> Optional[np.ndarray]:
         """Transform taking scan b into scan a's frame."""
@@ -212,8 +235,48 @@ def place_through_trusted_pairs(n_scans: int, reference: int,
                 nxt.append(b)
         frontier = nxt
 
+    conflicted = False
+    if confidence is not None and report.get("checked") and _contradicted(
+            transforms, usable, edge):
+        conflicted = True
+        transforms, paths = _place_by_confidence(reference, usable, edge,
+                                                 confidence)
+
     unresolved = [i for i in range(n_scans) if i not in transforms]
-    return dict(transforms=transforms, paths=paths, unresolved=unresolved)
+    return dict(transforms=transforms, paths=paths, unresolved=unresolved,
+                conflicted=conflicted)
+
+
+def _contradicted(transforms: Dict[int, np.ndarray], usable, edge) -> bool:
+    """Does any trusted pair disagree with the placement, by the loop tolerances?"""
+    for a, b in usable:
+        if a in transforms and b in transforms:
+            implied = np.linalg.inv(transforms[a]) @ transforms[b]
+            dt, dr = loop_error([implied, np.linalg.inv(edge(a, b))])
+            if dt > _LOOP_TRANSLATION_TOL_M or dr > _LOOP_ROTATION_TOL_DEG:
+                return True
+    return False
+
+
+def _place_by_confidence(reference: int, usable, edge,
+                         confidence: Callable[[int, int], float]):
+    """Prim's tree over the trusted pairs, most confident pair first."""
+    transforms = {reference: np.eye(4)}
+    paths = {reference: [reference]}
+    while True:
+        best = None
+        # Sorted, so a tie in confidence resolves the same way on every run.
+        for a, b in sorted(usable):
+            for u, v in ((a, b), (b, a)):
+                if u in transforms and v not in transforms:
+                    c = float(confidence(a, b))
+                    if best is None or c > best[0]:
+                        best = (c, u, v)
+        if best is None:
+            return transforms, paths
+        _, u, v = best
+        transforms[v] = transforms[u] @ edge(u, v)
+        paths[v] = paths[u] + [v]
 
 
 def resolve_with_loops(n_scans: int,
@@ -311,6 +374,9 @@ def scan_graph_edges(n_scans: int, reference: int = 0,
 
     `complete=True` restores the full graph for a caller that wants every
     pairwise constraint (a small set, or a deliberate diagnostic run).
+
+    A star assumes every scan overlaps the reference. When that fails, add
+    `chord_edges` -- see there.
     """
     if n_scans < 2:
         return []
@@ -326,6 +392,31 @@ def scan_graph_edges(n_scans: int, reference: int = 0,
         edges.add(tuple(sorted((a, b))))
     edges.add(tuple(sorted((others[0], others[-1]))))
     return sorted(edges)
+
+
+def chord_edges(n_scans: int, reference: int = 0) -> List[Tuple[int, int]]:
+    """Pairs between non-reference scans two apart in scan order: the pairs to
+    add when the star and ring do not close.
+
+    A star assumes every scan overlaps the reference, and a transect breaks
+    that. On the Kearney almond set (six scans walked down one alley, 39 m end
+    to end) every pair more than ~22 m apart aliased by a tree spacing (8-15 m
+    out) under every coarse setting, so all of the star's pairs to the far
+    scans were wrong. Their correct neighbor pairs sat only in triangles that
+    also held a wrong star pair, so no closed loop vouched for them, and
+    ScanPos005/006 were withheld. Chords make short-baseline triangles
+    (i, i+1, i+2) that close on their own. Scans are numbered in the order they
+    were taken, so consecutive ones are the likeliest to overlap.
+
+    Added LAZILY, only to a graph that failed its loops: every set measured
+    that closes first time (peach, olive, UC Davis, GrapeX, Wickson) gains
+    nothing from them, and n-3 more pairs on every run is real time. Empty at
+    four scans or fewer, where the star and ring are already the full graph.
+    """
+    if n_scans <= 4:
+        return []
+    others = [i for i in range(n_scans) if i != reference]
+    return sorted(tuple(sorted((a, b))) for a, b in zip(others, others[2:]))
 
 
 def _probe_edges(n_scans: int, max_edges: int = 9) -> List[Tuple[int, int]]:

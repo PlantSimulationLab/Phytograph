@@ -401,3 +401,81 @@ def test_with_no_loops_the_direct_pair_is_used_unverified():
     placed = place_through_trusted_pairs(2, 0, pairs, report)
     assert placed["unresolved"] == []
     assert np.allclose(placed["transforms"][1], poses[1])
+
+
+def test_chords_join_scans_two_apart_and_skip_the_reference():
+    """A transect needs short cycles: on the Kearney almond set every pair more
+    than ~22 m apart aliased by a tree spacing, so the star's pairs to the far
+    scans were all wrong and only triangles of NEIGHBORS could close."""
+    from loop_closure import chord_edges, scan_graph_edges
+
+    assert chord_edges(6, reference=0) == [(1, 3), (2, 4), (3, 5)]
+    assert chord_edges(6, reference=2) == [(0, 3), (1, 4), (3, 5)]
+    # Four scans or fewer: the star and ring are already the full graph.
+    assert chord_edges(4, reference=0) == []
+    # The default graph does not pay for them; they are added on failure.
+    assert len(scan_graph_edges(6, reference=0)) == 10
+    assert not set(chord_edges(6, 0)) & set(scan_graph_edges(6, 0))
+
+
+def _transect_with_a_cancelling_alias():
+    """Six scans down one alley, the shape of the Kearney almond failure.
+
+    Scan 5 registers one tree spacing out (the same 11.8 m) against BOTH scans
+    1 and 2, so their loop (1, 2, 5) closes; it registers correctly against 3
+    and 4, whose loop (3, 4, 5) closes too. The two answers tie on geometry.
+    The coarse stage's pose margin is what separates them: the aliased pairs
+    led their rivals by 0.013-0.024, the correct ones by 0.048-0.157.
+    """
+    from loop_closure import chord_edges, scan_graph_edges
+
+    poses = [_rigid(0.0, [x, 0.0, 0.0]) for x in (0.0, 6.4, 16.8, 22.4, 30.4, 39.4)]
+    rel = lambda a, b: np.linalg.inv(poses[a]) @ poses[b]
+    alias = _rigid(0.0, [11.8, 0.0, 0.0])
+    pairs, margin = {}, {}
+    for a, b in scan_graph_edges(6, reference=5) + chord_edges(6, reference=5):
+        pairs[(a, b)], margin[(a, b)] = rel(a, b), 0.15
+    for a in (1, 2):                       # scan 5 shifted by the alias, twice
+        pairs[(a, 5)], margin[(a, 5)] = rel(a, 5) @ alias, 0.02
+    pairs[(0, 5)] = rel(0, 5) @ _rigid(0.0, [15.4, 0.0, 0.0])
+    margin[(0, 5)] = 0.01
+    return poses, pairs, lambda a, b: margin[(min(a, b), max(a, b))]
+
+
+def test_contradicting_trusted_pairs_are_settled_by_the_more_confident_ones():
+    from loop_closure import place_through_trusted_pairs
+
+    poses, pairs, confidence = _transect_with_a_cancelling_alias()
+    report = check_loops(pairs, 6)
+    # Both loops vouch for their pairs: set arithmetic over loops cannot see it.
+    assert {(1, 5), (2, 5), (3, 5), (4, 5)} <= set(report["trusted_pairs"])
+
+    placed = place_through_trusted_pairs(6, 5, pairs, report, confidence=confidence)
+    assert placed["conflicted"]
+    assert placed["unresolved"] == []
+    for i in range(6):
+        expected = np.linalg.inv(poses[5]) @ poses[i]
+        assert np.linalg.norm(placed["transforms"][i][:3, 3] - expected[:3, 3]) < 1e-6, i
+
+
+def test_without_confidence_the_shortest_chain_takes_the_aliased_pairs():
+    """What the confidence is for: the shortest chain goes straight through the
+    aliased direct pairs and lands three scans 11.8 m out."""
+    from loop_closure import place_through_trusted_pairs
+
+    poses, pairs, _ = _transect_with_a_cancelling_alias()
+    placed = place_through_trusted_pairs(6, 5, pairs, check_loops(pairs, 6))
+    expected = np.linalg.inv(poses[5]) @ poses[1]
+    assert np.linalg.norm(placed["transforms"][1][:3, 3] - expected[:3, 3]) > 10.0
+
+
+def test_agreeing_trusted_pairs_are_placed_exactly_as_before():
+    """Confidence only acts on a contradiction; the apple case still routes
+    through the shortest trusted chain."""
+    from loop_closure import place_through_trusted_pairs
+
+    poses, pairs = _four_scan_pairs(broken=[(0, 3)])
+    placed = place_through_trusted_pairs(4, 0, pairs, check_loops(pairs, 4),
+                                         confidence=lambda a, b: float(a + b))
+    assert not placed["conflicted"]
+    assert placed["paths"][3] == [0, 1, 3]

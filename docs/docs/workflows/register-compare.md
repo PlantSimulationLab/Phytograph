@@ -349,6 +349,12 @@ Two practical consequences:
 
 - **Scan so the positions overlap in a loop**, not as a chain. Three scans that
   all see some common ground can validate each other; three in a line cannot.
+  A longer line (scans walked down one alley) works if each scan overlaps the
+  scans **two positions** either side of it. When the first pass does not
+  agree, Auto-Register adds those pairs and checks again, so select the scans
+  in the order they were taken. On a real almond transect, scans more than
+  about 20 m apart matched a whole tree spacing out, and only these
+  short-range pairs placed the far end of the line.
 - **With four or more scans the culprit is identified**, not just detected. The
   good alignments close their own loops, so the bad one is the alignment no
   passing loop vouches for. With exactly three, the problem is detected but any
@@ -360,6 +366,12 @@ for example, a scan that matches the reference badly but its next-door scan
 well is placed via that neighbor. If no such route exists, Auto-Register
 reports the scan as unresolved and leaves it where it was, rather than putting
 it somewhere plausible-looking.
+
+Two wrong alignments can still close a loop if they are wrong by the same
+amount, for example one scan matched a tree spacing out against two of its
+neighbors. When the alignments a loop vouches for contradict each other like
+this, the scan is placed through the alignments the coarse search was most
+confident in.
 
 The finishing message says which happened: *"every alignment agrees with the
 others"* only when every loop closed, and *"some pairs disagreed … and were

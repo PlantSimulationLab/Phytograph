@@ -403,3 +403,77 @@ def test_converged_candidates_are_one_pose_wherever_the_origin_is():
         _, rmse, M, margin = _best_by_icp(cands, tgt + offset, src + offset)
         assert rmse is not None
         assert margin == float("inf"), f"offset {offset.tolist()}: margin {margin}"
+
+
+def test_a_cancelling_alias_is_settled_by_the_coarse_pose_margins():
+    """The Kearney almond transect, end to end through the worker.
+
+    Scan 5 (the reference) registers one plant spacing out against BOTH scans
+    1 and 2 -- the same alias twice, so loop (1, 2, 5) closes and vouches for
+    both wrong pairs -- while its pairs with 3 and 4 are right and close their
+    own loop. Shortest-chain placement took the aliased direct pairs and put
+    scans 0-2 out by the alias. The coarse stage's pose margin is what tells the
+    two apart, so it must reach placement: here the aliased searches report a
+    small margin and every other search a large one.
+    """
+    from unittest.mock import patch
+
+    import raster_correlation
+
+    poses = [np.eye(4), _rigid(4.0, [1.0, -1.0, 0.0]), _rigid(-3.0, [-1.0, 1.0, 0.0]),
+             _rigid(6.0, [2.0, 1.0, 0.0]), _rigid(-5.0, [-2.0, -1.0, 0.0]),
+             _rigid(2.0, [1.0, 2.0, 0.0])]
+    views = _views(_scene(), poses, seed=33)
+    real = raster_correlation.register_by_correlation
+    alias = _rigid(0.0, [8.0, 0.0, 0.0])            # two plant spacings
+
+    def which(cloud):
+        first = np.asarray(getattr(cloud, "points", cloud))[0]
+        return next(k for k, v in enumerate(views) if np.allclose(v[0], first))
+
+    def aliased(target, source, **kwargs):
+        result = dict(real(target, source, **kwargs))
+        pair = (which(target), which(source))
+        if pair in {(1, 5), (2, 5)}:
+            result["transformation"] = np.asarray(result["transformation"]) @ alias
+            result["pose_margin"] = 0.01
+        elif pair == (0, 5):
+            result["transformation"] = (np.asarray(result["transformation"])
+                                        @ _rigid(0.0, [12.0, 0.0, 0.0]))
+            result["pose_margin"] = 0.005
+        else:
+            result["pose_margin"] = 0.5
+        return result
+
+    with patch.object(raster_correlation, "register_by_correlation", aliased):
+        result = main._do_multi_scan_register(
+            _request(views, reference=5, refine_icp=False), progress=None)
+
+    assert result["success"], result.get("error")
+    assert result["unresolved_scans"] == []
+    for k in range(5):
+        expected = np.linalg.inv(poses[5]) @ poses[k]
+        M = np.asarray(result["transformation_matrices"][str(k)]).reshape(4, 4)
+        assert np.linalg.norm(M[:2, 3] - expected[:2, 3]) < 1.0, (
+            f"scan {k} placed {np.linalg.norm(M[:2, 3] - expected[:2, 3]):.2f} m out "
+            f"via {result['placement_paths'][str(k)]}")
+
+
+def test_a_set_that_closes_pays_nothing_for_chords():
+    """Chords between scans two apart rescue a transect, but they are added
+    only after the star and ring fail their loops: a set that closes first
+    time runs exactly one search per star-and-ring pair, as before."""
+    from loop_closure import chord_edges, scan_graph_edges
+
+    poses = [np.eye(4), _rigid(4.0, [1.0, -1.0, 0.0]), _rigid(-3.0, [-1.0, 1.0, 0.0]),
+             _rigid(6.0, [2.0, 1.0, 0.0]), _rigid(-5.0, [-2.0, -1.0, 0.0]),
+             _rigid(2.0, [1.0, 2.0, 0.0])]
+    views = _views(_scene(), poses, seed=33)
+    assert chord_edges(len(views), 0), "six scans must have chords to skip"
+    patcher, calls = _counting_searches()
+    with patcher:
+        result = main._do_multi_scan_register(
+            _request(views, refine_icp=False), progress=None)
+    assert result["success"], result.get("error")
+    assert result["loops_consistent"], result["loops"]
+    assert len(calls) == len(scan_graph_edges(len(views)))

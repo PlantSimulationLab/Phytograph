@@ -65,7 +65,7 @@ below.
   `cloud.defaults()["robust_extent"]` (m) with the plant's real size before going on.
 - **Multiple scans.** `be.open()` raises on a multi-scan E57 or multi-block PTX. Use
   `be.open_scans()` for one cloud per scan (each keeps its scanner pose), or `scan_index=i`.
-  RIEGL: `be.open_riegl(path)`; where Docker is unreachable (a sandbox), use `pg.Backend.attach_app()`.
+  RIEGL: `be.open_riegl(path)` (refused under ~2 GB free disk); no Docker: `pg.Backend.attach_app()`.
 - **Results are columns, not new clouds.** Segmentation never deletes points. Isolate a class
   with `cloud.extract(where={"wood_class": [pg.WOOD]})`, `filter(...)` (in place) or
   `split("tree_instance")`, which skips 0 by default. Your own NumPy values go back as a
@@ -96,12 +96,12 @@ The recipes already correct the first two. Correct them yourself when calling th
 1. **Clean**, per scan, before registering or merging: `denoise(method="ror")`, then filter on
    `noise_class`. Run `sor` once only, because it removes more on every pass. Doubled surfaces are
    a registration error, not noise.
-2. **Register**: `global` for no initial pose, `icp` to polish a pose already within ~10 cm and a
-   few degrees. Never trust `fitness`. A zero error can mean no overlap. On a built scene, pass
+2. **Register**: `global` for no initial pose, `icp` to polish a pose within ~10 cm and a few
+   degrees. Never trust `fitness`; a zero error can mean no overlap. Built scene: pass
    `scene_type="urban"` or `scene_type_confirmed=True`. With three or more overlapping scans use
-   `be.register_scans(clouds)`: only a closed loop exposes a wrong-but-well-fitting pose on a
-   repetitive planting, so read `validated` and the loop errors. Then `be.merge(clouds)` to
-   stitch, if one cloud is wanted.
+   `be.register_scans(clouds)` and read `validated` and the loop errors (a closed loop exposes a
+   row-shifted pose). List scans in the order taken: on a transect it adds pairs two apart.
+   Then `be.merge(clouds)` to stitch, if one cloud is wanted.
 3. **Ground** (`segment_ground`) and then **DEM** with `add_height_column=True`. Stem detection
    and the inventory both need `height_above_ground`. Use `fill_voids=True` under closed canopy.
    A grid above ~4 000 000 cells is refused, so raise `cell_size`.

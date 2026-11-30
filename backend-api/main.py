@@ -50428,7 +50428,8 @@ def _do_multi_scan_register(request: "MultiScanRegisterRequest", progress=None) 
 
         import fine_registration
         import plane_patches
-        from loop_closure import (check_loops, place_through_trusted_pairs,
+        from loop_closure import (check_loops, chord_edges,
+                                  place_through_trusted_pairs,
                                   scan_graph_edges, select_per_pair_by_loops,
                                   select_variant_by_loops)
         from raster_correlation import CoarseCloud, register_by_correlation
@@ -50655,6 +50656,7 @@ def _do_multi_scan_register(request: "MultiScanRegisterRequest", progress=None) 
         def run_coarse(jobs, span=(0.10, 0.70), label="Registering scan pairs",
                        top_k=None):
             """{(a, b, cell, mode): 4x4} for every job, computed concurrently.
+            Each job's pose margin lands in `margins` under the same key.
 
             Every (edge, variant) search is independent, so they run on a small
             pool rather than one after another -- measured on a four-scan
@@ -50672,7 +50674,8 @@ def _do_multi_scan_register(request: "MultiScanRegisterRequest", progress=None) 
                 result = register_by_correlation(coarse[a], coarse[b],
                                                  mode=mode, cell=cell,
                                                  extent=grid_extent, **kwargs)
-                return np.asarray(result["transformation"], dtype=np.float64)
+                return (np.asarray(result["transformation"], dtype=np.float64),
+                        result.get("pose_margin"))
 
             def warm(cc):
                 _cancel_checkpoint(progress)
@@ -50689,7 +50692,7 @@ def _do_multi_scan_register(request: "MultiScanRegisterRequest", progress=None) 
                 futures = {pool.submit(one, job): job for job in jobs}
                 try:
                     for f in as_completed(futures):
-                        out[futures[f]] = f.result()
+                        out[futures[f]], margins[futures[f]] = f.result()
                         if progress is not None:
                             frac = min(len(out) / max(len(jobs), 1), 1.0)
                             progress(span[0] + (span[1] - span[0]) * frac,
@@ -50700,6 +50703,21 @@ def _do_multi_scan_register(request: "MultiScanRegisterRequest", progress=None) 
                         pending.cancel()
                     raise
             return out
+
+        # Pose margin of every coarse search, keyed like the table: how far the
+        # winning pose's fit led the best genuinely different one. It settles a
+        # contradiction among loop-vouched pairs -- see
+        # `loop_closure.place_through_trusted_pairs`. None (a one-candidate
+        # shortlist) counts as no lead; inf (every candidate agreed) is capped
+        # so it still ranks above any finite lead.
+        margins: dict = {}
+        # Which (cell, mode) each graph edge's pose came from.
+        pair_variant: dict = {}
+
+        def confidence(a: int, b: int) -> float:
+            key = (min(a, b), max(a, b))
+            m = margins.get(key + pair_variant.get(key, (None, "occupancy")))
+            return 0.0 if m is None else min(float(m), 1e6)
 
         if progress is not None:
             progress(0.10, "Registering scan pairs")
@@ -50742,6 +50760,21 @@ def _do_multi_scan_register(request: "MultiScanRegisterRequest", progress=None) 
                                span=(0.10, 0.40))
             pairs = {(a, b): table[(a, b) + first] for a, b in edges}
             report = check_loops(pairs, n)
+            # A graph that failed its loops gets chords between scans two
+            # apart BEFORE the costlier retry: on a transect the star's pairs
+            # to far scans alias, and only short-baseline triangles can close
+            # (see `loop_closure.chord_edges`). Lazily, so a set that closes
+            # first time pays nothing for them.
+            extra = ([] if report.get("consistent") or request.complete_graph
+                     else [e for e in chord_edges(n, ref) if e not in set(edges)])
+            if extra:
+                table.update(run_coarse([e + first for e in extra],
+                                        span=(0.40, 0.45),
+                                        label="Registering neighboring scans"))
+                edges = sorted(set(edges) | set(extra))
+                pairs = {(a, b): table[(a, b) + first] for a, b in edges}
+                report = check_loops(pairs, n)
+            pair_variant = {e: first for e in edges}
             if report.get("consistent"):
                 variant = dict(cell=first[0], mode=first[1],
                                worst_loop=max((lp["translation_error"]
@@ -50754,7 +50787,7 @@ def _do_multi_scan_register(request: "MultiScanRegisterRequest", progress=None) 
                 table.update(run_coarse(
                     [(a, b, cell, mode) for a, b in edges
                      for cell, mode in _COARSE_VARIANTS[1:]],
-                    span=(0.40, 0.70), label="Trying other matching settings",
+                    span=(0.45, 0.70), label="Trying other matching settings",
                     # A graph that failed to close is exactly the set whose true
                     # peak may sit below the default shortlist -- apple 001-015
                     # ranked 17th -- so the retry looks deeper. See
@@ -50767,6 +50800,8 @@ def _do_multi_scan_register(request: "MultiScanRegisterRequest", progress=None) 
 
                 chosen = select_per_pair_by_loops(n, candidates, edges=edges)
                 pairs, report = chosen["pairs"], chosen["report"]
+                pair_variant = {e: _COARSE_VARIANTS[k]
+                                for e, k in chosen["assignment"].items()}
                 variant = dict(cell=None, mode="per-pair",
                                worst_loop=max((lp["translation_error"]
                                                for lp in report.get("loops", [])),
@@ -50794,8 +50829,11 @@ def _do_multi_scan_register(request: "MultiScanRegisterRequest", progress=None) 
         # unregisterable while a neighbor's is easy (apple orchard: 015 against
         # the reference was 89 deg wrong under every setting, 015 against 014
         # right to 2 cm), and when no loop closed the direct pairs used to be
-        # applied unverified. A scan with no trusted chain is withheld.
-        placed = place_through_trusted_pairs(n, ref, pairs, report)
+        # applied unverified. A scan with no trusted chain is withheld. When
+        # vouched-for pairs contradict each other (two wrong pairs whose errors
+        # cancel close a loop too), the most confident pairs decide.
+        placed = place_through_trusted_pairs(n, ref, pairs, report,
+                                             confidence=confidence)
         transforms, unresolved = placed["transforms"], placed["unresolved"]
 
         if request.refine_icp:
