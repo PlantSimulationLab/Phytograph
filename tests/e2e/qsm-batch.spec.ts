@@ -152,7 +152,7 @@ test('aggregates multiple scans into a single fused QSM via the UI', async () =>
   await expect(qsmRows).toHaveCount(1, { timeout: 120_000 });
 
   // Its name marks it as fused from multiple scans.
-  await expect(page.getByTestId('qsm-row-name')).toContainText('tree-view1 + 1 more');
+  await expect(page.getByTestId('qsm-row-name')).toHaveText('Fused 2 scans: tree-view1 + tree-view2');
 
   // Structurally it's still one clean tree: a real trunk + cylinders.
   const row = qsmRows.first();
@@ -160,4 +160,61 @@ test('aggregates multiple scans into a single fused QSM via the UI', async () =>
   const trunk = parseInt((await row.getAttribute('data-trunk-count'))!, 10);
   expect(cyl).toBeGreaterThan(10);
   expect(trunk).toBe(1);
+});
+
+// Separate trees with ALL DEFAULTS. Fusing was the default for any multi-scan
+// selection, and fusing two separate trees modeled only the larger one: the
+// other was silently dropped and the result named after the first scan, so a
+// later single-scan build looked like a duplicate. tree.xyz and tree2.xyz are
+// the same tree 5 m apart, so their boxes do not overlap and the popup must
+// default to one QSM per scan, and say why.
+test('defaults to one QSM per scan when the selected scans do not overlap', async () => {
+  const { app, page } = session;
+  await expect(page.getByTestId('backend-splash')).toHaveCount(0, { timeout: 60_000 });
+
+  await importFiles(app, page, 'import-point-cloud', [TREE, TREE2]);
+  await completeImportWizard(page);
+  const treeRow = page.locator('[data-testid="scan-row"][data-scan-name="tree"]');
+  const tree2Row = page.locator('[data-testid="scan-row"][data-scan-name="tree2"]');
+  await expect(treeRow).toHaveAttribute('data-selected', 'true', { timeout: 20_000 });
+  await expect(tree2Row).toHaveAttribute('data-selected', 'true');
+
+  await page.getByTestId('tool-qsm').click();
+  await expect(page.getByTestId('qsm-separate-trees')).toBeVisible();
+  await expect(page.getByTestId('qsm-mode-per-scan')).toBeChecked();
+  await expect(page.getByTestId('qsm-build-button')).toHaveText(/Build 2 QSMs from 2 scans/);
+  await page.getByTestId('qsm-build-button').click();
+
+  const qsmRows = page.getByTestId('qsm-row');
+  await expect(qsmRows).toHaveCount(2, { timeout: 120_000 });
+  expect((await page.getByTestId('qsm-row-name').allInnerTexts()).sort()).toEqual(['tree', 'tree2']);
+  for (let i = 0; i < 2; i++) {
+    const cyl = parseInt((await qsmRows.nth(i).getAttribute('data-cylinder-count'))!, 10);
+    expect(cyl).toBeGreaterThan(10);
+  }
+});
+
+// Forcing a fused build of those separate trees must FAIL with a reason the
+// user can act on, not return a QSM of one of them.
+test('refuses to fuse separate trees and says which scan was left out', async () => {
+  const { app, page } = session;
+  await expect(page.getByTestId('backend-splash')).toHaveCount(0, { timeout: 60_000 });
+
+  await importFiles(app, page, 'import-point-cloud', [TREE, TREE2]);
+  await completeImportWizard(page);
+  await expect(page.locator('[data-testid="scan-row"][data-scan-name="tree2"]'))
+    .toHaveAttribute('data-selected', 'true', { timeout: 20_000 });
+
+  await page.getByTestId('tool-qsm').click();
+  await page.getByTestId('qsm-mode-aggregate').check();
+  await expect(page.getByTestId('qsm-build-button')).toContainText('1 QSM from 2 scans');
+  await page.getByTestId('qsm-build-button').click();
+
+  // The same tree twice: whichever the skeleton keeps, the other is 0% reached
+  // and named in the error.
+  const toast = page.getByText(/These scans do not form one tree: tree2? \(0% reached\)/);
+  await expect(toast).toBeVisible({ timeout: 120_000 });
+  await expect(page.getByText('Fused QSM build failed')).toBeVisible();
+  await expect(page.getByText(/build one QSM per scan/)).toBeVisible();
+  await expect(page.getByTestId('qsm-row')).toHaveCount(0);
 });

@@ -248,6 +248,78 @@ def test_build_qsm_aggregate_sources_plus_inline_points(client, cloud_points, tm
     assert body["points_used"] == len(pts)
 
 
+def test_build_qsm_aggregate_refuses_two_separate_trees(client, cloud_points, tmp_path, make_file_session):
+    """Fusing two SEPARATE trees used to return success: the skeleton roots on
+    the largest connected piece, so the QSM modeled one tree and the other was
+    silently left out (and the result was named after the first scan). The
+    build must fail instead, naming the scan it could not reach and saying to
+    build one QSM per scan."""
+    pts = np.asarray(cloud_points, dtype=np.float64)
+    # tree_a is the sparser scan, so tree_b, the same tree 5 m to the side, is
+    # the LARGER piece: the skeleton keeps it and drops tree_a, the FIRST scan,
+    # which is the mislabeled case users saw.
+    a = _write_xyz(tmp_path / "tree_a.xyz", pts[::2])
+    b = _write_xyz(tmp_path / "tree_b.xyz", pts + np.array([5.0, 0.0, 0.0]))
+
+    body = build_qsm(client, {"sources": [{"session_id": make_file_session(a)},
+                                          {"session_id": make_file_session(b)}],
+                              "max_points": None})
+    assert body["success"] is False
+    assert "tree_a (0% reached)" in body["error"], body["error"]
+    assert "tree_b" not in body["error"], body["error"]
+    assert "one QSM per scan" in body["error"]
+    assert body["cylinders"] == []
+
+
+def test_build_qsm_aggregate_refuses_separate_inline_clouds(client, cloud_points):
+    """The same check for clouds the renderer holds (no session): they arrive
+    concatenated in `points`, and `point_part_sizes` / `point_part_names` say
+    where each starts. Before these existed, inline clouds were one anonymous
+    part and a fusion of separate trees still dropped one silently."""
+    pts = np.asarray(cloud_points, dtype=np.float64)
+    a = pts[::2]
+    b = pts + np.array([5.0, 0.0, 0.0])
+    body = build_qsm(client, {"points": np.vstack([a, b]).tolist(),
+                              "point_part_sizes": [len(a), len(b)],
+                              "point_part_names": ["flat_a", "flat_b"],
+                              "max_points": None})
+    assert body["success"] is False
+    assert "flat_a (0% reached)" in body["error"], body["error"]
+    assert "flat_b" not in body["error"], body["error"]
+
+
+def test_build_qsm_aggregate_inline_parts_of_one_tree_fuse(client, cloud_points, tmp_path, make_file_session):
+    """Inline parts that are views of ONE tree, mixed with a session source,
+    still fuse: every point is used and nothing is refused."""
+    pts = np.asarray(cloud_points, dtype=np.float64)
+    third = len(pts) // 3
+    src = _write_xyz(tmp_path / "view_src.xyz", pts[:third])
+    inline = pts[third:]
+    sizes = [len(inline) // 2, len(inline) - len(inline) // 2]
+    body = build_qsm(client, {"sources": [{"session_id": make_file_session(src)}],
+                              "points": inline.tolist(),
+                              "point_part_sizes": sizes,
+                              "point_part_names": ["flat_1", "flat_2"],
+                              "max_points": None})
+    assert body["success"] is True, body.get("error")
+    assert body["points_used"] == len(pts)
+
+
+def test_build_qsm_rejects_part_sizes_that_do_not_add_up(client, cloud_points):
+    body = build_qsm(client, {"points": cloud_points[:100], "point_part_sizes": [40, 50]})
+    assert body["success"] is False
+    assert "adds up to 90" in body["error"] and "100 points" in body["error"]
+
+
+def test_build_qsm_single_source_with_two_trees_is_not_refused(client, cloud_points, tmp_path, make_file_session):
+    """The fused-scan check is about SCANS that do not meet. One scan holding
+    two trees is a single source and still builds, as before."""
+    pts = np.asarray(cloud_points, dtype=np.float64)
+    both = _write_xyz(tmp_path / "two_trees.xyz", np.vstack([pts, pts + np.array([5.0, 0.0, 0.0])]))
+    body = build_qsm(client, {"source": {"session_id": make_file_session(both)}, "max_points": None})
+    assert body["success"] is True, body.get("error")
+
+
 def test_build_qsm_too_few_points(client):
     body = build_qsm(client, {"points": [[0, 0, 0], [0, 0, 1]]})
     assert body["success"] is False

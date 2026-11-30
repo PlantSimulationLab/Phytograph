@@ -47,6 +47,36 @@ export function seedQSMSelection(
   return new Set([...incoming].filter(id => eligibleSet.has(id)));
 }
 
+type Box3Tuple = { min: [number, number, number]; max: [number, number, number] };
+
+// The multi-scan mode a selection starts in. "One QSM from all scans" is for
+// several views of ONE tree, which must overlap; scans whose boxes do not touch
+// are separate trees, and fusing them used to model only the largest one and
+// drop the rest. So: fuse only when every scan's box is linked to the others
+// through overlaps. The boxes are the hits-only percentile boxes the backend
+// measures at import (`robustBounds`): the raw `bounds` hold sky/miss points
+// ~1 km out and would make every scan "overlap". A scan without one (a cloud
+// built in the renderer) leaves the old default, fusing; the backend still
+// refuses a fused build that cannot reach one of its scans (renderer-built
+// clouds included: each travels as its own `point_part_sizes` entry).
+export function defaultQSMMultiMode(
+  boxes: Array<Box3Tuple | undefined>,
+): 'aggregate' | 'per-scan' {
+  if (boxes.length < 2 || boxes.some(b => !b)) return 'aggregate';
+  const bs = boxes as Box3Tuple[];
+  const touch = (a: Box3Tuple, b: Box3Tuple) =>
+    [0, 1, 2].every(k => a.min[k] <= b.max[k] && b.min[k] <= a.max[k]);
+  const reached = new Set([0]);
+  const frontier = [0];
+  while (frontier.length) {
+    const i = frontier.pop()!;
+    bs.forEach((b, j) => {
+      if (!reached.has(j) && touch(bs[i], b)) { reached.add(j); frontier.push(j); }
+    });
+  }
+  return reached.size === bs.length ? 'aggregate' : 'per-scan';
+}
+
 // QSM build setup. Models BackfillMissesPopup / TriangulationPopup: a scan picker
 // that auto-selects from the current Scans-panel selection, plus the QSM-specific
 // controls (multi-scan mode + twig radius). QSM needs point data, so every scan
@@ -65,7 +95,8 @@ export function QSMPopup({
   const [selectedScanIds, setSelectedScanIds] = useState<Set<string>>(new Set());
   // Multi-scan mode: fuse multi-view scans of one tree, or one QSM per scan. Only
   // surfaced when >1 scan is selected (a single selection always builds one QSM).
-  const [multiMode, setMultiMode] = useState<'aggregate' | 'per-scan'>('aggregate');
+  // Follows the selection (defaultQSMMultiMode) until the user picks one.
+  const [modeChoice, setModeChoice] = useState<'aggregate' | 'per-scan' | null>(null);
   const [twigRadiusMm, setTwigRadiusMm] = useState(4.23);
   // Axis continuation strictness = the aRchi fork test threshold. 0.75 is the
   // published default and is what terminates the redbud 'Y' and the almond head.
@@ -78,6 +109,7 @@ export function QSMPopup({
     if (!isOpen) return;
     setSelectedScanIds(seedQSMSelection(
       eligible.map(s => s.id), initialSelectedIds ?? new Set<string>()));
+    setModeChoice(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
 
@@ -100,6 +132,13 @@ export function QSMPopup({
   }, []);
   const selectAll = useCallback(() => setSelectedScanIds(new Set(eligible.map(s => s.id))), [eligible]);
   const deselectAll = useCallback(() => setSelectedScanIds(new Set()), []);
+
+  const suggestedMode = useMemo(
+    () => defaultQSMMultiMode(selectedScans.map(s => s.data?.robustBounds)),
+    [selectedScans],
+  );
+  const multiMode = modeChoice ?? suggestedMode;
+  const setMultiMode = setModeChoice;
 
   const multi = selectedScans.length > 1;
   const aggregate = multi && multiMode === 'aggregate';
@@ -208,6 +247,11 @@ export function QSMPopup({
             <div data-testid="qsm-multi-mode" className="border-t border-neutral-700 pt-4">
               <div className="text-[10px] text-neutral-400 mb-2">
                 {selectedScans.length} scans selected
+                {suggestedMode === 'per-scan' && (
+                  <span data-testid="qsm-separate-trees" className="block text-neutral-500">
+                    These scans do not overlap, so they look like separate trees.
+                  </span>
+                )}
               </div>
               <label className="flex items-start gap-2 mb-1.5 cursor-pointer">
                 <input

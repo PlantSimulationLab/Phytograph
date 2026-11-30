@@ -231,6 +231,20 @@ radius accuracy on otherwise one-sided trunks. **Align the scans first**:
 the fuse concatenates them in world coordinates and trusts that
 registration.
 
+The dialog picks the starting mode from where the scans are. Views of one
+tree overlap, so it starts on **One QSM from all scans** when every
+selected scan's bounding box overlaps the others (sky/miss points aside).
+When they do not, it starts on **One QSM per scan** and says *These scans
+do not overlap, so they look like separate trees.* You can still pick
+either mode.
+
+A fused build checks that it reached every scan. If most of one scan is
+not connected to the rest (separate trees, or views that were never
+aligned), the build fails instead of quietly modeling only the largest
+piece, and the error names the scan it could not reach, e.g. *These scans
+do not form one tree: Tree_1 (0% reached) is not connected to the rest*.
+A fused QSM is listed as **Fused N scans: A + B**.
+
 ## Export
 
 A QSM lives in the current viewer session and is **not** persisted when

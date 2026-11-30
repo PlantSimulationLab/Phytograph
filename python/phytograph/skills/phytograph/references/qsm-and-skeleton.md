@@ -47,6 +47,9 @@ Part of the `phytograph` skill. Parameters named here are keywords of `Cloud.qsm
 - Several registered scans of ONE tree: `cloud.qsm(also=[other, ...])` fuses them into one QSM
   (the app's "One QSM from all scans"); they are thinned once, after merging. Register first:
   the points are concatenated as they stand. Different trees get one QSM each.
+- `cloud.qsm(also=[...])` raises when a scan is not connected to the others (separate trees,
+  or views never registered), naming it: `Tree_1 (0% reached) is not connected to the rest`.
+  For separate trees call `qsm()` on each cloud; for views of one tree, register them first.
 - `be.open_qsm(path)` reads a QSM CSV back (the app's, `to_treeqsm_csv`'s, or another
   SimpleForest/TreeQSM-family tool's); the metrics are recomputed.
 - `qsm.to_obj(path, color_mode=..., leaves=...)` and `qsm.to_ply(path)` write the tube mesh the

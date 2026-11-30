@@ -6294,6 +6294,11 @@ export interface QSMBuildRequest {
   // whose display positions are empty client-side). Takes precedence over
   // points/source.
   sources?: BackendPointSource[];
+  // When `points` concatenates several flat clouds in a fused build: how many
+  // points belong to each, in order, and their names. The backend uses them to
+  // refuse a fusion that leaves one of the clouds unconnected (separate trees).
+  point_part_sizes?: number[];
+  point_part_names?: string[];
   twig_radius_mm?: number;      // tip radius anchor, default 4.23 mm
   w_growthlength?: number;      // continuation weights; default (1, 0, 0)
   w_area?: number;

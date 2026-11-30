@@ -22542,10 +22542,17 @@ class QSMBuildRequest(BaseModel):
     tree fused into a single QSM), pass `sources`: each is read and the points
     concatenated in world space (each source's own translation applied). This
     is the only way to fuse octree-backed clouds, whose display positions are
-    empty client-side. `sources` takes precedence over `points`/`source`."""
+    empty client-side. `sources` takes precedence over `points`/`source`.
+
+    When `points` concatenates several clouds (a fused build of clouds the
+    renderer holds), `point_part_sizes` gives how many of them belong to each,
+    in order, and `point_part_names` their names, so the fused-scan check can
+    tell which one the skeleton could not reach."""
     points: Optional[List[List[float]]] = None
     source: Optional[PointSource] = None
     sources: Optional[List[PointSource]] = None
+    point_part_sizes: Optional[List[int]] = None
+    point_part_names: Optional[List[str]] = None
     # Per-species measured twig radius (mm) the radius taper is anchored to as
     # growth length -> 0. Orchard cultivars are absent from rTwig's DB, so this is
     # user-supplied; default 4.23 mm is rTwig's published example.
@@ -22777,12 +22784,62 @@ class _QSMEmpty(Exception):
     skeleton actually reached."""
 
 
-def _qsm_pipeline(points: np.ndarray, request: "QSMBuildRequest", report):
+# A FUSED build (several scans, one tree) fails when the skeleton reaches less
+# than this share of any one scan's points. The skeleton grows from the base of
+# the largest connected piece and leaves every piece it cannot reach out of the
+# model, so fusing two separate trees used to return a "successful" QSM of the
+# bigger one, named after the first scan, with the other tree silently gone.
+# Measured on the walnut leaf-off pair (two trees ~8 m apart): the dropped tree
+# is 0% reached and the kept one 100%; interleaved views of one tree, and a
+# tree's two halves, are 100% each. Any real overlap clears this by a mile.
+_QSM_FUSED_MIN_REACHED = 0.5
+
+
+def _qsm_part_name(src: "PointSource", index: int) -> str:
+    """A scan's name for a fused-build error: its file's base name, else the
+    session's source file's, else its position in the selection."""
+    path = src.source_path or ""
+    if not path and src.session_id:
+        with _cloud_session_lock:
+            sess = _cloud_sessions.get(src.session_id)
+            path = getattr(sess, "source_path", "") or ""
+    stem = os.path.splitext(os.path.basename(path))[0] if path else ""
+    return stem or f"scan {index + 1}"
+
+
+def _qsm_check_fused_parts(graph, part_of: np.ndarray, names: List[str]) -> None:
+    """Raise _QSMEmpty when the skeleton of a fused cloud left most of one scan
+    unreachable: the scans are not views of one tree (or are not registered),
+    and building on would quietly model only some of them."""
+    geo = graph.point_geodesic
+    if geo is None or len(geo) != len(part_of):
+        return
+    reached = np.isfinite(geo)
+    cut = []
+    for i, name in enumerate(names):
+        mine = part_of == i
+        n = int(mine.sum())
+        if n == 0:
+            continue
+        frac = float(reached[mine].sum()) / n
+        if frac < _QSM_FUSED_MIN_REACHED:
+            cut.append(f"{name} ({frac:.0%} reached)")
+    if cut:
+        raise _QSMEmpty(
+            f"These scans do not form one tree: {', '.join(cut)} "
+            f"{'is' if len(cut) == 1 else 'are'} not connected to the rest, so a "
+            f"fused QSM would leave {'it' if len(cut) == 1 else 'them'} out. "
+            "If they are separate trees, build one QSM per scan; if they are views "
+            "of one tree, register them first.")
+
+
+def _qsm_pipeline(points: np.ndarray, request: "QSMBuildRequest", report, on_skeleton=None):
     """Stages B-F of the QSM build on `points`, returning (qsm, metrics).
     `report(fraction, message)` is called at every stage boundary (and is where
     callers put their cancel checkpoint). Shared by the single-tree build and the
     per-tree batch over a session's `tree_instance` labels, so the two can never
-    drift apart. Raises _QSMEmpty when no cylinders come out."""
+    drift apart. Raises _QSMEmpty when no cylinders come out. `on_skeleton(graph)`
+    (optional) sees the skeleton before the costly stages, and may raise."""
     from qsm.skeleton import extract_skeleton
     from qsm.segments import segments_to_qsm, SegmentOptions
     from qsm.cylinders import fit_qsm_cylinders
@@ -22793,6 +22850,8 @@ def _qsm_pipeline(points: np.ndarray, request: "QSMBuildRequest", report):
     # B: skeleton.
     report(0.15, "Extracting skeleton")
     graph = extract_skeleton(points)
+    if on_skeleton is not None:
+        on_skeleton(graph)
 
     def _empty():
         # A 1-node skeleton used to sail through as a "successful" QSM with zero
@@ -22880,25 +22939,52 @@ def _do_qsm_build(request: QSMBuildRequest, progress=None) -> dict:
                 error=(f"{est:,} points is far more than one tree; crop to a single "
                        f"tree first (QSM reads at most {_QSM_READ_MAX_POINTS:,})."),
             ).dict()
-        if request.sources:
+        parts: list = []
+        if request.sources or request.point_part_sizes:
             # Aggregate: read each source and concatenate in world space, plus any
             # inline `points` (a mixed selection of octree-backed and flat clouds
             # sends both). Each source carries its own translation, so the merged
             # cloud is already registered if the caller aligned the scans first.
-            parts = [_read_points_from_source(s)[0] for s in request.sources]
+            fused_srcs = request.sources or []
+            parts = [_read_points_from_source(s)[0] for s in fused_srcs]
+            part_names = [_qsm_part_name(s, i) for i, s in enumerate(fused_srcs)]
             if request.points:
-                parts.append(np.array(request.points, dtype=np.float64))
-            parts = [p for p in parts if len(p) > 0]
+                inline = np.array(request.points, dtype=np.float64).reshape(-1, 3)
+                sizes = request.point_part_sizes or [len(inline)]
+                if any(int(k) < 0 for k in sizes) or sum(int(k) for k in sizes) != len(inline):
+                    return QSMBuildResponse(
+                        success=False,
+                        error=(f"point_part_sizes adds up to {sum(int(k) for k in sizes):,} "
+                               f"but {len(inline):,} points were sent"),
+                    ).dict()
+                names = list(request.point_part_names or [])
+                bounds = np.cumsum([0] + [int(k) for k in sizes])
+                for j in range(len(sizes)):
+                    parts.append(inline[bounds[j]:bounds[j + 1]])
+                    part_names.append(names[j] if j < len(names) and names[j]
+                                      else ("the in-memory scans" if len(sizes) == 1
+                                            else f"scan {len(fused_srcs) + j + 1}"))
+            keep = [i for i, p in enumerate(parts) if len(p) > 0]
+            parts = [parts[i] for i in keep]
+            part_names = [part_names[i] for i in keep]
             points = np.concatenate(parts, axis=0) if parts else np.empty((0, 3), dtype=np.float64)
+            # Which scan each point came from, so a fused build can tell which
+            # one the skeleton could not reach (_qsm_check_fused_parts).
+            part_of = np.repeat(np.arange(len(parts)), [len(p) for p in parts])
         elif request.source is not None:
             points, _, _ = _read_points_from_source(request.source)
         else:
             points = np.array(request.points or [], dtype=np.float64)
 
         # Thin ONCE, after merging (qsm/thin.py): the same rule on every path.
-        from qsm.thin import QSM_THIN_METHOD, thin_points
+        from qsm.thin import QSM_THIN_METHOD, thin_indices
         points_read = len(points)
-        points = thin_points(points, request.max_points, request.thin_seed)
+        kept = thin_indices(len(points), request.max_points, request.thin_seed)
+        points = points[kept]
+        on_skeleton = None
+        if len(parts) > 1:
+            part_of = part_of[kept]
+            on_skeleton = lambda graph: _qsm_check_fused_parts(graph, part_of, part_names)
         thin_info = dict(points_read=points_read,
                          thin_method=QSM_THIN_METHOD if len(points) < points_read else "none",
                          thin_seed=request.thin_seed)
@@ -22925,7 +23011,7 @@ def _do_qsm_build(request: QSMBuildRequest, progress=None) -> dict:
             ).dict()
 
         try:
-            qsm, m = _qsm_pipeline(points, request, _report)
+            qsm, m = _qsm_pipeline(points, request, _report, on_skeleton)
         except _QSMEmpty as e:
             return QSMBuildResponse(
                 success=False, points_used=len(points), error=str(e),

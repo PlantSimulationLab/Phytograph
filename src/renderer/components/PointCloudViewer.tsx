@@ -19209,18 +19209,20 @@ export default function PointCloudViewer({
         const resolved = await Promise.all(
           targets.map(async c => ({ cloud: c, ps: await buildPointSource(c) })));
         const sources: BackendPointSource[] = [];
-        const inlineParts: number[][] = [];
-        for (const { ps } of resolved) {
+        // One entry per flat cloud, kept apart so the backend can tell which
+        // cloud a fusion failed to reach (point_part_sizes / point_part_names).
+        const inlineClouds: Array<{ name: string; points: number[][] }> = [];
+        for (const { cloud, ps } of resolved) {
           if (ps.kind === 'source') {
             sources.push({ ...ps.source });
           } else {
-            // Flat cloud: concatenate its HIT points. They come from the display
-            // copy, which already carries any pending translation
-            // (getDisplayData applies it); adding it here as well moved the
-            // cloud twice as far as drawn. Scans are assumed pre-registered
-            // (e.g. ICP-aligned). Misses are dropped per-cloud, before the
-            // concat, so the shared budget below is spent entirely on real returns.
-            for (const pt of ps.hits.points) inlineParts.push(pt);
+            // Flat cloud: its HIT points. They come from the display copy,
+            // which already carries any pending translation (getDisplayData
+            // applies it); adding it here as well moved the cloud twice as far
+            // as drawn. Scans are assumed pre-registered (e.g. ICP-aligned).
+            // Misses are dropped per-cloud, before the concat, so the shared
+            // budget below is spent entirely on real returns.
+            inlineClouds.push({ name: cloud.data.fileName ?? 'Scan', points: ps.hits.points });
           }
         }
 
@@ -19230,8 +19232,11 @@ export default function PointCloudViewer({
         // separately, so N scans could reach N x the budget). Inline points are
         // only capped for transport. When there are no sources, `sources` is
         // omitted and this is a pure inline build.
-        const skip = inlineParts.length > INLINE_TRANSPORT_CAP ? Math.ceil(inlineParts.length / INLINE_TRANSPORT_CAP) : 1;
-        const points = skip > 1 ? inlineParts.filter((_, i) => i % skip === 0) : inlineParts;
+        const inlineTotal = inlineClouds.reduce((n, c) => n + c.points.length, 0);
+        const skip = inlineTotal > INLINE_TRANSPORT_CAP ? Math.ceil(inlineTotal / INLINE_TRANSPORT_CAP) : 1;
+        const strided = inlineClouds.map(c =>
+          (skip > 1 ? c.points.filter((_, i) => i % skip === 0) : c.points));
+        const points: number[][] = strided.flat();
         // Single fused build: the streamed fraction IS the overall bar.
         const report: BinaryFrameProgress = (p, msg) =>
           setQSMProgress({ label: msg, value: p });
@@ -19240,28 +19245,35 @@ export default function PointCloudViewer({
           response = await buildQSM({
             sources: sources.length > 0 ? sources : undefined,
             points: points.length > 0 ? points : undefined,
+            point_part_sizes: points.length > 0 ? strided.map(p => p.length) : undefined,
+            point_part_names: points.length > 0 ? inlineClouds.map(c => c.name) : undefined,
             twig_radius_mm: twigRadiusMm,
             fork_symmetry: forkSymmetry,
           }, abort.signal, report);
         } catch (err) {
           if (abort.signal.aborted) return;
-          const msg = err instanceof Error ? err.message : 'QSM build failed';
-          setQSMError(prettifyQSMError(msg));
-          showToast({ title: 'Aggregate QSM build failed', type: 'error' });
+          const msg = prettifyQSMError(err instanceof Error ? err.message : 'QSM build failed');
+          setQSMError(msg);
+          showToast({ title: 'Fused QSM build failed', message: msg, type: 'error' });
           return;
         }
         if (abort.signal.aborted) return;
         if (!response.success) {
-          setQSMError(prettifyQSMError(response.error || 'QSM build failed'));
-          showToast({ title: 'Aggregate QSM build failed', type: 'error' });
+          // The popup closed on Build, so the reason must ride on the toast:
+          // e.g. scans that are separate trees, which the backend refuses to fuse.
+          const msg = prettifyQSMError(response.error || 'QSM build failed');
+          setQSMError(msg);
+          showToast({ title: 'Fused QSM build failed', message: msg, type: 'error' });
           return;
         }
 
-        const firstName = targets[0].data.fileName ?? 'Scan';
+        // Leads with "Fused": the row truncates the name, and "<first scan> + N
+        // more" read exactly like a QSM of the first scan alone.
+        const names = targets.map(t => t.data.fileName ?? 'Scan');
         const entry: QSMEntry = {
           id: crypto.randomUUID(),
           sourceCloudId: targets[0].id,
-          sourceLabel: `${firstName} + ${targets.length - 1} more`,
+          sourceLabel: `Fused ${targets.length} scans: ${names.join(' + ')}`,
           cylinders: response.cylinders,
           shoots: response.shoots,
           metrics: response.metrics,
@@ -27961,7 +27973,11 @@ export default function PointCloudViewer({
                   >
                     <div className="flex items-center gap-2">
                       <div className="flex-1 min-w-0">
-                        <div className="text-xs text-neutral-200 truncate" data-testid="qsm-row-name">
+                        <div
+                          className="text-xs text-neutral-200 truncate"
+                          data-testid="qsm-row-name"
+                          title={qsm.sourceLabel || sourceCloud?.data.fileName || 'QSM'}
+                        >
                           {qsm.sourceLabel || sourceCloud?.data.fileName || 'QSM'}
                         </div>
                         <div className="text-[10px] text-neutral-500" data-testid="qsm-row-stats">

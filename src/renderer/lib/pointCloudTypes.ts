@@ -882,7 +882,7 @@ export interface QSMEntry {
   // sourceLabel overrides the displayed name; visibility/lookup still resolve
   // through this id.
   sourceCloudId: string;
-  // Display name override. Set for aggregate QSMs ("scanA + N more"); when
+  // Display name override. Set for aggregate QSMs ("Fused 2 scans: A + B"); when
   // absent the results panel falls back to the source scan's fileName.
   sourceLabel?: string;
   // The worldShift the cylinder coordinates are expressed against, for a QSM with
