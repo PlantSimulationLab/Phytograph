@@ -60,6 +60,55 @@ def test_bundled_model_labels_the_synthetic_tomato(tomato):
     assert abs(m["n_pred"] - m["n_true"]) <= 0.25 * m["n_true"]
 
 
+def test_an_upright_plant_in_meters_raises_no_frame_warning(tomato):
+    """The frame check (ml.frame_check) must stay quiet on a cloud that is
+    right, or users learn to ignore it. The beet test below covers a real scan."""
+    *_, meta = tomato
+    assert meta["warnings"] == []
+    f = meta["frame_check"]
+    assert f["stem_vote"] == "Z" and f["confidence_vote"] == "Z" and f["up_axis"] == "Z"
+    assert f["soil_below_leaves"] is True
+
+
+def _rot_x(deg):
+    r = np.deg2rad(deg)
+    return np.array([[1, 0, 0], [0, np.cos(r), -np.sin(r)], [0, np.sin(r), np.cos(r)]])
+
+
+# (how the tomato is moved, a phrase its one warning must contain). Measured on
+# this fixture, each of these costs the model accuracy: lying on its side
+# stem/leaf IoU 0.66/0.73, tilted 45 degrees 0.74/0.27, upside down stem 0.70
+# (and leaflets numbered top first), a tenth of its size stem 0.39.
+FRAME_CASES = [
+    ("lying_on_y", lambda p: p @ _rot_x(-90).T, "runs along the cloud's Y axis"),
+    ("tilted_45", lambda p: p @ _rot_x(45).T, "leans about"),
+    ("upside_down", lambda p: p @ _rot_x(180).T, "upside down"),
+    ("tenth_size", lambda p: p * 0.1, "several times too small"),
+]
+
+
+@pytest.mark.parametrize("name,move,phrase", FRAME_CASES, ids=[c[0] for c in FRAME_CASES])
+def test_frame_check_warns_when_the_tomato_is_not_upright_or_not_in_meters(name, move, phrase):
+    xyz, _, _ = _load("potted_tomato_synth")
+    _, _, meta = organs.label_plant(move(xyz), device="cpu")
+    assert len(meta["warnings"]) == 1, meta["warnings"]
+    assert phrase in meta["warnings"][0], meta["warnings"][0]
+    if name == "tilted_45":
+        # The stem's long axis is an estimate: within 10 degrees of the tilt.
+        import re
+        assert abs(int(re.search(r"leans about (\d+)", meta["warnings"][0]).group(1)) - 45) <= 10
+    if name == "lying_on_y":
+        # The soil says which end is up: +Y after a -90 degree turn about X.
+        assert "+Y is up" in meta["warnings"][0]
+
+
+def test_frame_check_can_be_turned_off_and_never_changes_the_labels(tomato):
+    xyz, *_ , po, pl, _ = tomato
+    po2, pl2, meta = organs.label_plant(xyz, device="cpu", check_frame=False)
+    assert "frame_check" not in meta
+    assert np.array_equal(po, po2) and np.array_equal(pl, pl2)
+
+
 def test_leaflet_ids_are_dense_and_numbered_by_height(tomato):
     """1..N with no gaps, only on leaf points, and ordered lowest first:
     PlantCloudFit reads increasing leaflet labels as increasing age."""

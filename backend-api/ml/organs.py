@@ -20,6 +20,10 @@ in millimeters, and nothing in an XYZ file says which. :func:`resolve_units`
 reads it from the cloud's size (``units="auto"``) unless the caller says, and
 warns when the size it implies is not a plant's, or could be read either way.
 
+The model also needs the plant upright (+Z up). :mod:`ml.frame_check` looks
+at every result for a cloud lying on its side, tilted, upside down, or about
+10x off in scale, and adds what it finds to the warnings.
+
 This module imports torch only inside :func:`label_plant`, so the server can
 import :func:`resolve_units` without paying for torch.
 """
@@ -82,10 +86,17 @@ def resolve_units(points: np.ndarray, units: str = "auto") -> tuple[str, list[st
 
 
 def label_plant(points: np.ndarray, model_id: str | None = None, units: str = "auto",
-                device: str | None = None, cluster_kw: dict | None = None) -> tuple[np.ndarray, np.ndarray, dict]:
+                device: str | None = None, cluster_kw: dict | None = None,
+                check_frame: bool = True) -> tuple[np.ndarray, np.ndarray, dict]:
     """``(plant_organ, leaflet_id, meta)`` for ``points`` (N, 3), in the cloud's
     own units. ``meta`` holds the model id, the units used, counts and
-    warnings."""
+    warnings.
+
+    With ``check_frame`` (the default) the result is also checked for a cloud
+    that is not upright or not in meters (:mod:`ml.frame_check`), which costs a
+    few more passes of the model over at most 40,000 voxels. What it finds is
+    added to ``warnings``, and its measurements to ``meta["frame_check"]``;
+    the labels are never changed."""
     from . import registry
     from .device import best_device
     from .infer import predict
@@ -98,7 +109,8 @@ def label_plant(points: np.ndarray, model_id: str | None = None, units: str = "a
     device = best_device(device)
     model = load_model(pkg, device)
     xyz = points * UNIT_SCALE[units]
-    values, offsets, radii = predict(model, pkg, xyz, device=device, return_offsets=True)
+    values, probs, offsets, radii = predict(model, pkg, xyz, device=device, return_probs=True,
+                                            return_offsets=True)
 
     # Classes by NAME, never by position: an imported package may order them
     # differently, and a name we do not know is a package this code cannot map.
@@ -126,9 +138,31 @@ def label_plant(points: np.ndarray, model_id: str | None = None, units: str = "a
         rank[np.argsort(z, kind="stable")] = np.arange(1, len(ids) + 1)
         leaflet[has] = rank[dense]
 
+    frame = None
+    # A cloud the size check already called the wrong size gets only that
+    # warning: orientation read off a mis-scaled cloud means nothing.
+    if check_frame and not any("not the size of a plant" in w for w in warnings):
+        from .frame_check import check_frame as _check_frame
+
+        def predict_probs(p):
+            return predict(model, pkg, p, device=device, return_probs=True)[1]
+
+        frame_warnings, frame = _check_frame(
+            xyz, values, probs, predict_probs, {"soil": _value_of(by_value, SOIL),
+                                         "stem": _value_of(by_value, STEM),
+                                         "leaf": leaf_values[0]}, pkg.hierarchy.voxel)
+        warnings = warnings + frame_warnings
+
     meta = {
         "model_id": pkg.id, "units": units, "device": device, "warnings": warnings,
         "num_soil": int((organ == SOIL).sum()), "num_stem": int((organ == STEM).sum()),
         "num_leaf": int((organ == LEAF).sum()), "num_leaflets": int(len(ids)),
     }
+    if frame is not None:
+        meta["frame_check"] = frame
     return organ, leaflet, meta
+
+
+def _value_of(by_value: dict, code: int):
+    """The model's class value for an app organ code, or None if it has none."""
+    return next((v for v, c in by_value.items() if c == code), None)

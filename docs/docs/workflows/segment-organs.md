@@ -69,6 +69,53 @@ second message appears when the units deserve a look:
   the size cannot tell them apart. The message says which reading was taken; if
   the cloud is in centimeters, pick **Centimeters** and run it again.
 
+### When the cloud is not upright or not in meters
+
+The model learned from upright plants (+Z up) in meters, and a cloud in another
+frame is segmented worse without any error. On a test tomato, lying the plant
+on its side cut leaf accuracy from 0.97 to 0.73 IoU, and tilting it 45° cut it
+to 0.27. A cloud 10 times too large lost every stem. So after each run the tool
+also checks the cloud's frame. It never changes the result; it only adds a
+message saying what looks wrong:
+
+- **The plant looks like it is lying on its side**: the main stem runs along X
+  or Y instead of Z. This is common in point clouds from deep-learning datasets
+  and from other software. When soil is present, the message also says which
+  end is up (for example **+X is up**). Rotate the cloud so the stem points up
+  (+Z) and run again.
+- **The main stem leans N° from vertical**: if the plant grew upright, the
+  cloud is tilted. Level it and run again. This appears from 40°, or from 30°
+  when the model is also less confident with Z up, since a stem's branches can
+  make an upright stem read as leaning a little.
+- **The cloud looks upside down**: soil was found above the leaves. Besides
+  hurting the stems, this reverses the leaflet numbering, which counts from the
+  bottom.
+- **The cloud may be several times too large (or too small)**: the model was
+  clearly more confident with the cloud read at a tenth (or ten times) its size,
+  and that size is still a plant's (2 cm to 5 m). This catches a wrong unit that
+  still gives a plant-sized cloud, and clouds scaled to unit size, as
+  deep-learning datasets often are. Pick the real units, or scale the cloud, and
+  run again. Only the scale message is shown when it appears, because a
+  mis-scaled cloud's orientation cannot be judged.
+
+The tool finds the up direction from the **main stem** the model labeled, and
+checks it against how confident the model is with each axis turned up. It
+needs a straight stretch of stem but not its base, so a base hidden by leaves
+or a pot is fine. When there is too little straight stem, it relies on the
+confidence alone. It does not use leaf angles, which mislead on plants whose
+leaves stand upright or track the sun. Only soil can tell which end is up, so
+an upside-down cloud without soil is not caught.
+
+What the check cannot catch:
+
+- an upside-down cloud with no soil in it;
+- a scale error on a very small plant. A 10 cm seedling covers so few of the
+  model's 2 mm cells that its confidence barely changes with scale.
+
+The check runs the model a few more times, on at most 40,000 of its 2 mm cells.
+That roughly doubles the time on a potted plant on the CPU (1.3 s to 2.9 s for
+88,000 points).
+
 ## The result
 
 Two attributes are added to every point, and both are kept with the cloud:
