@@ -281,6 +281,19 @@ class Backend:
         except BaseException:
             self.close()
             raise
+        if client is None:  # not the engine's one-shot mode, which runs in a confined harness
+            self._show_agent_hint()
+
+    def _show_agent_hint(self) -> None:
+        """Point an agent at the version-matched skill (see _agent_files.startup_hint)."""
+        from ._agent_files import startup_hint
+        msg = startup_hint()
+        if msg is None:
+            return
+        if self._startup_progress is not None:
+            self._startup_progress(None, msg)
+        else:
+            print(msg, file=sys.stderr, flush=True)
 
     @property
     def identity(self) -> Optional[Dict[str, Any]]:

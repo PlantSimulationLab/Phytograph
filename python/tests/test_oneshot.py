@@ -436,7 +436,7 @@ def test_help_and_the_docs_name_every_recipe_and_step_op(tmp_path):
     proc = run(tmp_path, "--help")
     assert proc.returncode == 0, proc.stderr
     docs = (ROOT / "docs" / "docs" / "guide" / "headless.md").read_text()
-    skill = (ROOT / "python" / "phytograph" / "skills" / "phytograph" / "references"
+    skill = (ROOT / "python" / "phytograph" / ".agents" / "skills" / "phytograph" / "references"
              / "headless-run.md").read_text()
     for name, files in oneshot.SUPPORTED.items():
         assert name in proc.stdout and f"`{name}`" in docs and f"`{name}`" in skill

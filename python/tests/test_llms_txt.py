@@ -55,7 +55,7 @@ def test_llms_full_txt_holds_the_pages_and_the_skill():
     _, _, full = _render()
     scripting = (DOCS / "guide" / "scripting.md").read_text().strip()
     assert scripting in full
-    skill = ROOT / "python" / "phytograph" / "skills" / "phytograph"
+    skill = ROOT / "python" / "phytograph" / ".agents" / "skills" / "phytograph"
     for f in [skill / "SKILL.md", *(skill / "references").glob("*.md")]:
         assert f.read_text().strip() in full, f.name
     assert "--8<--" not in full

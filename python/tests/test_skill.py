@@ -121,7 +121,7 @@ def test_the_skill_ships_in_the_wheel(tmp_path):
     whl = build_wheel.build(tmp_path)
     with zipfile.ZipFile(whl) as z:
         for md in ALL_MD:
-            entry = "phytograph/skills/" + md.relative_to(pg.skills_dir()).as_posix()
+            entry = "phytograph/" + md.relative_to(Path(pg.__file__).parent).as_posix()
             assert z.read(entry) == md.read_bytes(), entry
 
 
@@ -130,9 +130,9 @@ def test_setuptools_package_data_covers_every_skill_file():
     # must reach every file the skill has.
     import fnmatch
     text = (ROOT / "python" / "pyproject.toml").read_text()
-    globs = re.findall(r'"(skills/[^"]+)"', text.split("[tool.setuptools.package-data]")[1])
+    globs = re.findall(r'"(\.agents/skills/[^"]+)"', text.split("[tool.setuptools.package-data]")[1])
     for md in ALL_MD:
-        rel = md.relative_to(pg.skills_dir().parent).as_posix()
+        rel = md.relative_to(Path(pg.__file__).parent).as_posix()
         assert any(fnmatch.fnmatch(rel, g) and rel.count("/") == g.count("/") for g in globs), rel
 
 

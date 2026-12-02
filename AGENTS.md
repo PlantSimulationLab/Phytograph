@@ -25,7 +25,7 @@ with pg.Backend() as be, be.open("tree.laz") as cloud:   # starts a private engi
   it (~400 MB, cached per version); `python -m phytograph download` fetches it ahead of time.
 - **Read the skill before writing code.** It holds the recipes, the order of operations, where
   the defaults differ from the app's, and how to read each result. In this repository:
-  `python/phytograph/skills/phytograph/SKILL.md` (and its `references/`). From an installed
+  `python/phytograph/.agents/skills/phytograph/SKILL.md` (and its `references/`). From an installed
   package: `python -m phytograph skills path`. The installed copy matches the installed version;
   prefer it.
 - **Start from a recipe** (`python/phytograph/recipes.py`), not from the individual tools.

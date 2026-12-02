@@ -114,3 +114,83 @@ def test_skills_install_refuses_a_folder_it_did_not_install(tmp_path, capsys):
     assert (mine / "SKILL.md").read_text() == "mine"
     assert _run("skills", "install", "--to", tmp_path, "--force") == 0
     assert (mine / "SKILL.md").read_bytes() == (SKILL_DIR / "SKILL.md").read_bytes()
+
+
+# -- hints: what an agent that only ran `pip install phytograph` gets to see --
+@pytest.fixture
+def fresh_hint(monkeypatch, tmp_path):
+    monkeypatch.setattr(af, "_hint_shown", False)
+    monkeypatch.delenv(af.ENV_OPT_OUT, raising=False)
+    monkeypatch.setenv("PHYTOGRAPH_BACKEND_CACHE", str(tmp_path / "cache"))
+    project = tmp_path / "project" / "src"
+    project.mkdir(parents=True)
+    monkeypatch.chdir(project)
+    return project
+
+
+def test_a_project_without_guidance_gets_the_startup_hint_once(fresh_hint, monkeypatch):
+    msg = af.startup_hint()
+    assert msg and af.skill_entry().as_posix() in msg and "agent-files" in msg
+    assert af.skill_entry().is_file()
+    assert af.startup_hint() is None, "once per process"
+    monkeypatch.setattr(af, "_hint_shown", False)   # a later process, same project
+    assert af.startup_hint() is None, "once per project"
+
+
+def test_the_hint_is_once_per_project_not_per_folder(fresh_hint, monkeypatch, tmp_path):
+    # `src/` and `tests/` under one pyproject.toml are one project...
+    (tmp_path / "project" / "pyproject.toml").write_text("[project]\nname = 'demo'\n")
+    assert af.startup_hint() is not None
+    monkeypatch.setattr(af, "_hint_shown", False)
+    (tmp_path / "project" / "tests").mkdir()
+    monkeypatch.chdir(tmp_path / "project" / "tests")
+    assert af.startup_hint() is None
+    # ...and another project still gets it.
+    other = tmp_path / "other"
+    (other / ".git").mkdir(parents=True)
+    monkeypatch.chdir(other)
+    assert af.startup_hint() is not None
+
+
+def test_an_unwritable_cache_still_shows_the_hint(fresh_hint, monkeypatch, tmp_path):
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("")
+    monkeypatch.setenv("PHYTOGRAPH_BACKEND_CACHE", str(blocker))
+    assert af.startup_hint() is not None
+
+
+def test_agent_files_silences_the_startup_hint(fresh_hint):
+    assert _run("agent-files", fresh_hint.parent) == 0  # a folder ABOVE the cwd counts
+    assert af.startup_hint() is None
+
+
+@pytest.mark.parametrize("rel", [".claude/skills/phytograph", ".agents/skills/phytograph"])
+def test_an_installed_skill_silences_the_startup_hint(fresh_hint, rel):
+    (fresh_hint / rel).mkdir(parents=True)
+    (fresh_hint / rel / "SKILL.md").write_text("---\nname: phytograph\n---\n")
+    assert af.startup_hint() is None
+
+
+def test_an_unrelated_agents_md_does_not_silence_the_hint(fresh_hint):
+    (fresh_hint / "AGENTS.md").write_text("# Use tabs.\n")
+    assert af.startup_hint() is not None
+
+
+def test_the_opt_out_silences_the_startup_hint(fresh_hint, monkeypatch):
+    monkeypatch.setenv(af.ENV_OPT_OUT, "0")
+    assert af.startup_hint() is None
+
+
+@pytest.mark.parametrize("status,hinted", [(400, True), (422, True), (409, False), (500, False)])
+def test_a_refused_request_points_at_the_skill_only_for_caller_errors(status, hinted):
+    import httpx
+    from phytograph._transport import Transport
+
+    client = httpx.Client(base_url="http://test", transport=httpx.MockTransport(
+        lambda req: httpx.Response(status, json={"detail": "bad voxel_size"})))
+    t = Transport("http://test", None, client=client)
+    with pytest.raises(pg.PhytographError) as e:
+        t.get_json("/api/x")
+    assert e.value.status == status and e.value.detail == "bad voxel_size"
+    assert str(e.value).startswith("/api/x: bad voxel_size")
+    assert (af.skill_entry().as_posix() in str(e.value)) is hinted

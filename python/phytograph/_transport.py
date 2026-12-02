@@ -7,7 +7,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 import httpx
 import numpy as np
 
-from . import _frames
+from . import _agent_files, _frames
 from .errors import Canceled, CostWarning, PhytographError
 
 ProgressFn = Callable[[Optional[float], str], None]
@@ -64,7 +64,8 @@ class Transport:
     def _check(self, resp: httpx.Response, path: str) -> httpx.Response:
         if resp.status_code >= 400:
             d = _detail(resp)
-            raise PhytographError(f"{path}: {_message(d)}", status=resp.status_code, detail=d)
+            hint = _agent_files.error_hint() if resp.status_code in (400, 422) else ""
+            raise PhytographError(f"{path}: {_message(d)}{hint}", status=resp.status_code, detail=d)
         return resp
 
     def get_json(self, path: str, **params: Any) -> Any:

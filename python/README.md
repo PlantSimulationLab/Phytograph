@@ -25,8 +25,10 @@ same version is installed, its engine is used instead. See
 the user guide, and `docs/docs/developers/architecture/scripting-client.md` for how it works.
 
 **AI coding agents.** The package ships an agent skill that matches its version.
-Run `python -m phytograph agent-files` in your project to write an `AGENTS.md` (and a
-`CLAUDE.md` that imports it) for Claude Code, Codex and Cursor, or
-`python -m phytograph skills install` to copy the skill into `.claude/skills/`.
+The most reliable way to give it to an agent is to run `python -m phytograph agent-files`
+in your project: it writes an `AGENTS.md` (and a `CLAUDE.md` that imports it), which
+Claude Code, Codex and Cursor read at the start of every session. Alternatively,
+`python -m phytograph skills install` copies the skill into `.claude/skills/`, and
+`uvx library-skills` finds it at `phytograph/.agents/skills/` in the installed package.
 
 Run the tests with `npm run test:python` from the repo root. They launch a real backend.

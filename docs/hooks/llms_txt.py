@@ -24,7 +24,7 @@ SECTIONS = [
     ("Concepts", ("concepts/",), True),
     ("Optional", ("workflows/", "reference/"), False),
 ]
-SKILL = Path("python/phytograph/skills/phytograph")   # relative to the repo root
+SKILL = Path("python/phytograph/.agents/skills/phytograph")   # relative to the repo root
 
 INSTALLED_FIRST = (
     "If the `phytograph` Python package is installed, its own agent skill matches the installed "

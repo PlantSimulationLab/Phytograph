@@ -12,6 +12,11 @@ Run Phytograph's point-cloud processing headless, from a script::
 
 The package is pure Python (httpx + numpy). The compute runs in the same backend
 the desktop app ships, located automatically (see :class:`Backend`).
+
+AI coding agents: read the guide shipped with this version before writing code.
+``python -m phytograph skills path`` prints where it is (``SKILL.md`` and its
+``references/``), and ``python -m phytograph agent-files`` puts it in a project's
+``AGENTS.md`` and ``CLAUDE.md``. Start from :mod:`phytograph.recipes`.
 """
 from pathlib import Path as _Path
 
@@ -28,9 +33,11 @@ from . import recipes  # noqa: E402  (after the classes it names in its type hin
 
 def skills_dir() -> _Path:
     """The agent skills shipped with this version (agentskills.io ``SKILL.md``
-    folders, one per kind of work). A harness copies them into an agent's
-    skills directory, so the instructions it reads match the package it calls."""
-    return _Path(__file__).resolve().parent / "skills"
+    folders, one per kind of work), at ``<package>/.agents/skills/`` where
+    ``library-skills`` and similar tools look for a library's own skills. A
+    harness links or copies them into an agent's skills directory, so the
+    instructions it reads match the package it calls."""
+    return _Path(__file__).resolve().parent / ".agents" / "skills"
 
 
 __all__ = ["recipes", "skills_dir", "engine_identity", "Backend", "Cloud", "PhytographError", "BackendNotFound", "BackendStartError",

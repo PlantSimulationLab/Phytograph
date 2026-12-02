@@ -304,10 +304,11 @@ versions. Keep it with your results. A result that fails a check raises
 The package ships guidance for AI coding agents (Claude Code, Codex, Cursor,
 Gemini CLI, …): an agent skill describing the recipes, the order of
 operations, where the defaults differ from the app's, and what a failed result
-looks like. It always matches the installed version. There are three ways to
-give it to an agent:
+looks like. It always matches the installed version. Pip cannot put anything in
+your project when it installs a package, so an agent finds this guidance only
+if it is pointed at it. There are four ways, and the first is the most reliable:
 
-- **Write it into your project.** From your project folder, run
+- **Write it into your project (recommended).** From your project folder, run
   `python -m phytograph agent-files`. This writes `AGENTS.md`, which Codex,
   Cursor and Claude Code read, and a one-line `CLAUDE.md` that points Claude
   Code at it. Run it again after upgrading the package. A file is updated only
@@ -315,11 +316,19 @@ give it to an agent:
   line to keep your own edits, and the command never touches the file again.
   Set `PHYTOGRAPH_AGENT_FILES=0` to turn the command off. If you already have
   a `CLAUDE.md`, add the line `@AGENTS.md` to it. Gemini CLI reads `AGENTS.md`
-  once you add it to its `context.fileName` setting.
+  once you add it to its `context.fileName` setting. An agent reads these
+  files at the start of every session, so it never has to decide to look the
+  guidance up. A skill, by contrast, is loaded only when the agent chooses to,
+  and agents sometimes don't.
 - **Install the skill** into an agent's skills folder:
   `python -m phytograph skills install` copies it into `.claude/skills/`;
   pass `--to` for another folder. `python -m phytograph skills path` (or
   `pg.skills_dir()`) shows where the installed package keeps it.
+- **[Library Skills](https://library-skills.io/).** The skill sits at
+  `phytograph/.agents/skills/phytograph/` inside the installed package, where
+  `uvx library-skills` looks for the skills of a project's dependencies. It
+  links them into `.agents/skills/` (add `--claude` for `.claude/skills/`), so
+  an upgrade updates the skill too.
 - **Claude Code plugin.** In Claude Code, run
   `/plugin install phytograph --marketplace PlantSimulationLab/Phytograph`
   (or, from a shell,
@@ -327,6 +336,14 @@ give it to an agent:
   `claude plugin install phytograph@plantsimulationlab-phytograph`). The plugin finds the
   installed package's skill and reads that, so it always matches your
   version.
+
+Until one of these is in place, the package points agents at the guidance
+itself: `help(phytograph)` names it, and `pg.Backend()` prints a one-line note
+with its path the first time it starts in a project that has none of the above
+(a parent folder counts). A project is the nearest folder holding `.git` or
+`pyproject.toml`; the note is shown once per project. Set
+`PHYTOGRAPH_AGENT_FILES=0` to turn it off everywhere. A request the engine refuses as malformed (HTTP 400 or 422)
+ends with the same path.
 
 When something in that guidance is wrong, an agent is told to end its reply
 with a one-line suggested correction. Please send it to us as an issue.

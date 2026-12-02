@@ -16,7 +16,7 @@ Every recipe returns a :class:`RecipeRecord` naming what it ran, with which
 parameters, on which package and backend version, and what each step reported.
 Keep it beside the outputs: it is the provenance of the numbers.
 
-The knowledge behind these choices is in ``skills/phytograph/SKILL.md`` (shipped
+The knowledge behind these choices is in ``.agents/skills/phytograph/SKILL.md`` (shipped
 in the wheel, see :func:`phytograph.skills_dir`) and in the user guide's
 workflow pages.
 """

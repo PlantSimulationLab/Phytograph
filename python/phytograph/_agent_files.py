@@ -40,12 +40,109 @@ STAMP = ".phytograph-managed"
 
 
 def _skills_dir() -> Path:
-    return Path(__file__).resolve().parent / "skills"
+    from . import skills_dir
+    return skills_dir()
+
+
+def skill_entry() -> Path:
+    """The installed ``SKILL.md``: the file every hint points an agent at."""
+    return _skills_dir() / "phytograph" / "SKILL.md"
 
 
 def disabled_by_env() -> bool:
     v = os.environ.get(ENV_OPT_OUT)
     return v is not None and v.strip().lower() in ("0", "off", "false", "no", "")
+
+
+# --------------------------------------------------------------------------
+# Hints: the only text an agent that has just run `pip install phytograph`
+# is sure to see is what the package prints, so the package points at its own
+# skill from there (Backend startup and caller-error messages).
+# --------------------------------------------------------------------------
+_GUIDANCE_FILES = ("AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md")
+_GUIDANCE_SKILL_DIRS = (".claude/skills/phytograph", ".agents/skills/phytograph")
+_hint_shown = False
+
+
+def project_has_guidance(start: Optional[Path] = None) -> bool:
+    """True when ``start`` (default: the working directory) or a folder above it
+    already gives an agent the phytograph guidance: an installed skill folder,
+    or an agent file that mentions phytograph (``agent-files`` writes one)."""
+    try:
+        here = Path(start or Path.cwd()).resolve()
+    except OSError:
+        return False
+    for folder in (here, *here.parents):
+        for rel in _GUIDANCE_SKILL_DIRS:
+            if (folder / rel / "SKILL.md").is_file():
+                return True
+        for rel in _GUIDANCE_FILES:
+            try:
+                if "phytograph" in (folder / rel).read_text(encoding="utf-8", errors="replace").lower():
+                    return True
+            except OSError:
+                continue
+    return False
+
+
+_PROJECT_MARKERS = (".git", "pyproject.toml")
+
+
+def project_root(start: Optional[Path] = None) -> Path:
+    """The nearest folder from ``start`` (default: the working directory) up that
+    holds ``.git`` or ``pyproject.toml``; ``start`` itself when none does."""
+    here = Path(start or Path.cwd()).resolve()
+    for folder in (here, *here.parents):
+        if any((folder / m).exists() for m in _PROJECT_MARKERS):
+            return folder
+    return here
+
+
+def _hint_stamp(project: Path) -> Path:
+    """Where the note records that it was shown for ``project``: one empty file per
+    project in the per-user cache (``PHYTOGRAPH_BACKEND_CACHE`` moves it too)."""
+    import hashlib
+    from ._download import cache_root
+    key = hashlib.sha256(project.as_posix().encode("utf-8")).hexdigest()[:32]
+    return cache_root() / "agent-hints" / key
+
+
+def startup_hint() -> Optional[str]:
+    """The note a Backend prints when it starts in a project with no phytograph
+    guidance, or None. Once per project (see :func:`project_root`): the first
+    showing leaves a stamp in the user cache. If the stamp cannot be written the
+    note still shows, at most once per process. Never with ``PHYTOGRAPH_AGENT_FILES=0``."""
+    global _hint_shown
+    if _hint_shown or disabled_by_env():
+        return None
+    try:
+        if project_has_guidance():
+            return None
+        entry = skill_entry()
+        stamp = _hint_stamp(project_root())
+        if stamp.exists():
+            return None
+    except Exception:  # a hint must never stop a backend
+        return None
+    _hint_shown = True
+    try:
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        stamp.touch()
+    except OSError:  # a read-only cache (a confined harness): show it anyway
+        pass
+    return (f"phytograph {__version__}: AI coding agents, read the guide for this version before "
+            f"writing code: {entry.as_posix()}. `python -m phytograph agent-files` puts it in "
+            f"this project's AGENTS.md and CLAUDE.md. Shown once per project.")
+
+
+def error_hint() -> str:
+    """One line appended to a request the backend refused as malformed (400/422)."""
+    try:
+        entry = skill_entry().as_posix()
+    except Exception:
+        return ""
+    return (f"\n(phytograph {__version__}: the order of operations and every tool's parameters are "
+            f"in {entry}; help(pg.Cloud.<tool>) shows one tool.)")
 
 
 def skill_body(skill_dir: Path) -> str:

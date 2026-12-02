@@ -202,15 +202,26 @@ taking `**params`.
   keyword is in the docstring. Adding a field to a request model therefore
   fails that test until the client exposes it or says why not.
 - **The skill is the one source of guidance.** It is
-  `phytograph/skills/phytograph/SKILL.md` plus `references/`, and it ships in
-  the wheel. Everything else derives from it:
+  `phytograph/.agents/skills/phytograph/SKILL.md` plus `references/`, and it
+  ships in the wheel. The `.agents/skills/` folder inside the package is the
+  [Library Skills](https://library-skills.io/) convention (FastAPI and
+  Streamlit use it too), so that tool finds it in a user's environment.
+  `pg.skills_dir()` is the one resolver; nothing else spells the path.
+  Everything else derives from it:
     - `python -m phytograph agent-files` writes it into a user's project as
       `AGENTS.md`, in `_agent_files.py`, following the same marker-line rule as
       Helios's `generate_agent_files.cmake`;
     - `skills install` copies it;
     - the Claude Code plugin (`python/claude-plugin/`, listed in
       `.claude-plugin/marketplace.json`) only points at the installed copy;
-    - `docs/hooks/llms_txt.py` puts it in `llms-full.txt`.
+    - `docs/hooks/llms_txt.py` puts it in `llms-full.txt`;
+    - the package points at it on its own (`_agent_files.startup_hint` and
+      `error_hint`): `pg.Backend()` prints its path once per project (the
+      nearest folder up holding `.git` or `pyproject.toml`, stamped under
+      the backend cache's `agent-hints/`) when no folder from the working
+      directory up holds an agent file that mentions phytograph or an
+      installed `phytograph` skill, and a 400/422 refusal ends with it. That is the only route that reaches an agent
+      before anyone has run a command.
 - **Docs and skill stay honest.** `python/tests/_snippets.py` binds every call
   written in the skill, its references, the root `AGENTS.md` and the scripting
   guide against the real signature (`test_skill.py`, `test_docs_scripting.py`).
