@@ -1,6 +1,6 @@
 ---
 name: phytograph
-description: Process LiDAR point clouds of plants and trees headless with the phytograph Python package - clean, segment ground/trees/wood/organs, DEM and heights, QSM, skeleton, inventory, registration, leaf area density. Use when a task needs measurements from a point cloud (.las/.laz/.e57/.ply/.pcd/.ptx/.xyz) or a cloud from a simulation reduced the way a real scan would be.
+description: Process LiDAR point clouds of plants and trees headless with the phytograph Python package - clean, segment ground/trees/wood/organs, DEM and heights, QSM, skeleton, inventory, registration, leaf area density. Use when a task needs measurements from a point cloud (.las/.laz/.e57/.ply/.pcd/.ptx/.xyz/.pth) or a cloud from a simulation reduced the way a real scan would be.
 ---
 
 # Phytograph from Python
@@ -58,9 +58,9 @@ below.
 ## Rules that hold for every tool
 
 - **Units.** Everything is meters after import. `be.open()` converts the unit a file declares,
-  as the app does (a LAS/LAZ whose coordinate system is in feet). PLY, PCD, PTX and ASCII files
-  declare none and are read as meters, so pass `be.open(path, source_units="mm")` for a
-  millimeter scan (`be.preview(path)` shows what was detected). A cloud imported in the wrong
+  as the app does (a LAS/LAZ in feet). PLY, PCD, PTX, PTH and ASCII declare none and are read as
+  meters: `source_units="mm"` for a millimeter scan (`be.preview(path)` shows what was detected);
+  a deep-learning `.pth` is often normalized to unit size per scene. A cloud imported in the wrong
   units is wrong in every later step, and nothing warns. Compare
   `cloud.defaults()["robust_extent"]` (m) with the plant's real size before going on.
 - **Multiple scans.** `be.open()` raises on a multi-scan E57 or multi-block PTX. Use
@@ -68,8 +68,8 @@ below.
   RIEGL: `be.open_riegl(path)` (refused under ~2 GB free disk); no Docker: `pg.Backend.attach_app()`.
 - **Results are columns, not new clouds.** Segmentation never deletes points. Isolate a class
   with `cloud.extract(where={"wood_class": [pg.WOOD]})`, `filter(...)` (in place) or
-  `split("tree_instance")`, which skips 0 by default. Your own NumPy values go back as a
-  column with `cloud.set_column(name, values)` (`to_numpy` order), not via `from_numpy`.
+  `split("tree_instance")`, which skips 0 by default; `cloud.fields()` (a call) lists columns.
+  NumPy values go back with `cloud.set_column(name, values)` (`to_numpy` order), not `from_numpy`.
 - **Edits are permanent in the session and never touch the file.** `export()` what you keep.
 - **Sky/miss points** (beams that hit nothing) are excluded from every tool except `be.lad()`,
   which needs them. `cloud.info()["row_count"] > len(cloud)` means misses are present.

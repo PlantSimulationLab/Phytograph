@@ -1,6 +1,6 @@
 ---
 name: phytograph
-description: Process LiDAR point clouds of plants and trees headless with the phytograph Python package - clean, segment ground/trees/wood/organs, DEM and heights, QSM, skeleton, inventory, registration, leaf area density. Use when a task needs measurements from a point cloud (.las/.laz/.e57/.ply/.pcd/.ptx/.xyz) or a cloud from a simulation reduced the way a real scan would be.
+description: Process LiDAR point clouds of plants and trees headless with the phytograph Python package - clean, segment ground/trees/wood/organs, DEM and heights, QSM, skeleton, inventory, registration, leaf area density. Use when a task needs measurements from a point cloud (.las/.laz/.e57/.ply/.pcd/.ptx/.xyz/.pth) or a cloud from a simulation reduced the way a real scan would be.
 ---
 
 # Phytograph from Python (plugin entry)
