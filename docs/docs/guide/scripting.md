@@ -161,17 +161,51 @@ with pg.Backend(progress=True) as be:
     plot.segment_trees(seeds=plot.detect_stems())   # adds tree_instance
     plot.tree_inventory().to_csv("trees.csv")       # DBH, height, crown, ...
     plot.segment_wood(method="ml")                  # QSMs want wood only
-    with warnings.catch_warnings(record=True) as failed:
+    with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         qsms = plot.tree_qsms()                     # a failed tree is a warning
     for tree_id, qsm in qsms.items():
         qsm.to_csv(f"qsm-{tree_id}.csv")
+    failed = [w for w in caught if issubclass(w.category, pg.advisories.QSMFailedWarning)]
     print(len(failed), "tree(s) without a QSM")
 ```
 
 Each segmentation tool writes its result as a **column** on the cloud, just as
 the app does. Read the column with `cloud.column(...)`, filter on it, or split by
 it.
+
+### Warnings
+
+When a tool's result deserves a second look, the app shows a yellow warning
+toast. A script gets the same message as a Python warning, printed once to
+stderr and pointing at the line of your script that called the tool. For
+example, segmenting trees with no ground labels prints:
+
+```text
+plot.py:12: GroundLabelsWarning: segment_trees: This cloud hasn't been through segment_ground(). If it still contains ground, run that first; otherwise ground under each crown is counted as part of that tree.
+```
+
+Each kind has its own class in `phytograph.advisories`, all under
+`BackendWarning`: `TreeFusionWarning` (trees merged, so the count is a
+minimum), `GroundLabelsWarning`, `QualityWarning`, `SceneAdvisoryWarning`
+(registration) and `GridWarning` (no grid box given). To turn them into
+errors, or to silence one kind, use Python's own filters:
+
+```python
+import warnings
+from phytograph.advisories import BackendWarning, TreeFusionWarning
+
+warnings.filterwarnings("error", category=BackendWarning)          # stop on any
+warnings.filterwarnings("ignore", category=TreeFusionWarning)      # or hide one kind
+```
+
+An error raised this way comes after the tool has run: the cloud already holds
+its result, such as the new column.
+
+Warnings the app works out in the viewer itself, such as a tiled tree
+segmentation that may have cut trees at a tile edge, or a triangulation that
+was downsampled, are not raised. Their numbers are in the tool's return value.
+Recipes (below) collect every warning into their record.
 
 Every tool lists its parameters, with units, defaults and which way to move
 them, in its signature: `help(pg.Cloud.segment_trees)`. A misspelled keyword, or

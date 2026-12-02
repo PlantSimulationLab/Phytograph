@@ -1083,6 +1083,8 @@ class Backend:
         out.crs_epsg = scans[0].cloud.info(refresh=False).get("crs_epsg") if scans else None
         if spacing.get("likely_bridging") and spacing.get("message"):
             out.warnings.append(spacing["message"])
+            from .advisories import BackendWarning, warn
+            warn(BackendWarning, spacing["message"], "lad")
         out.raw["lmax_used"] = lmax
         return out
 

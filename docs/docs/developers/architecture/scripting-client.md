@@ -124,6 +124,24 @@ backend to commit the edit anyway, and a retry would apply it twice. A 409 `cost
 with `acknowledge_cost: true` unless the backend was created with
 `confirm_costly=False`.
 
+Every POST response passes through `_transport._warned`, which raises one
+Python warning per warning field it carries. The fields, and the class each one
+raises, are listed once in `advisories.RESPONSE_FIELDS` (`warning`, `warnings`,
+`advisories`, `quality_warning`, `fusion_warning`, `ground_warning`,
+`scene_advisory`, `grid_warning` with its `grid_message`). These are the fields
+the renderer turns into warning toasts. GETs are skipped, since a read would
+repeat a tool's warning every time it is called. So is `/api/pointcloud/preview`
+(`_NOT_TOASTS`): its warnings are notes about the file, which the import panel
+shows inline, and `open()` previews every file it imports. `advisories.warn` attributes
+the warning to the first frame outside the package, which is the line of the
+caller's script. Recipes record the same fields from each step's response
+under the same codes. `recipes._absorb` drops a captured warning whose message
+the record already holds, so each event is recorded once. A new response field
+that the renderer shows as a toast belongs in `RESPONSE_FIELDS`, with a code in
+`ADVISORIES`. Toasts the renderer computes from numbers (tile truncation,
+triangulation downsampling, the Lmax separation estimate) have no Python
+counterpart yet.
+
 ## Tests
 
 Run them with `npm run test:python`. They use a real backend launched from

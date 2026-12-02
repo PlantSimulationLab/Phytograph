@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional,
 import numpy as np
 
 from ._version import __version__
-from .advisories import Advisory, PhytographWarning
+from .advisories import RESPONSE_FIELDS, Advisory, PhytographWarning, response_warnings
 from .errors import PhytographError
 from .results import GROUND, NOISE_CLEAN, NON_GROUND, WOOD
 
@@ -101,7 +101,7 @@ class RecipeRecord:
 
     def _step(self, op: str, params: Dict[str, Any], res: Any = None) -> Any:
         self.steps.append(Step(op, dict(params), _summary(res)))
-        for code, message in _advisories(res):
+        for code, message in _advisories(res, op):
             self._advise(code, message, op)
         return res
 
@@ -124,32 +124,29 @@ def _start(recipe: str, cloud: "Cloud", params: Dict[str, Any]) -> RecipeRecord:
                "source_path": info.get("source_path") or info.get("file_path")})
 
 
-# Response fields that carry an advisory, and the code each maps to.
-_ADVISORY_KEYS = {
-    "warning": "backend.warning",
-    "warnings": "backend.warning",
-    "advisories": "backend.warning",
-    "quality_warning": "backend.quality_warning",
-    "fusion_warning": "backend.fusion_warning",
-    "scene_advisory": "registration.scene",
-    "ground_warning": "backend.ground_warning",
-}
-_GROUND_WARNING_TEXT = "tree segmentation ran without usable ground labels"
+# Response fields that carry an advisory, and the code each maps to: the
+# same table the client warns from (advisories.RESPONSE_FIELDS).
+_ADVISORY_KEYS = {k: cls.code for k, cls in RESPONSE_FIELDS.items()}
 
 
-def _advisories(res: Any) -> List[Tuple[str, str]]:
-    if not isinstance(res, dict):
-        return []
-    out: List[Tuple[str, str]] = []
-    for k, code in _ADVISORY_KEYS.items():
-        v = res.get(k)
-        if v is True and k == "ground_warning":
-            out.append((code, _GROUND_WARNING_TEXT))
-        elif isinstance(v, str) and v:
-            out.append((code, v))
-        elif isinstance(v, (list, tuple)):
-            out.extend((code, str(w)) for w in v if w)
-    return out
+def _advisories(res: Any, step: Optional[str] = None) -> List[Tuple[str, str]]:
+    return [(cls.code, text) for cls, text in response_warnings(res, step)]
+
+
+def _absorb(advisories: List[Dict[str, Any]], found: List[Dict[str, Any]],
+            step: Optional[str] = None) -> None:
+    """Add advisories captured from warnings to a record's list, skipping any
+    whose message is already there. Every tool call warns for the warning
+    fields of its response, and a step records the same fields from that
+    response under its own name (or a recipe re-words a tool's warning under a
+    code of its own), so the warning is the same event a second time.
+    ``step`` replaces a captured warning's own step when given."""
+    seen = {a["message"] for a in advisories}
+    for a in found:
+        if a["message"] in seen:
+            continue
+        seen.add(a["message"])
+        advisories.append(a if step is None else {**a, "step": step})
 
 
 def _records_warnings(fn: Callable) -> Callable:
@@ -173,11 +170,10 @@ def _records_warnings(fn: Callable) -> Callable:
         _reemit(caught)
         if error is not None:
             if isinstance(error.detail, dict):
-                adv = error.detail.setdefault("advisories", [])
-                adv.extend(a for a in found if a not in adv)
+                _absorb(error.detail.setdefault("advisories", []), found)
             raise error
         rec = out[-1] if isinstance(out, tuple) else out
-        rec.advisories.extend(a for a in found if a not in rec.advisories)
+        _absorb(rec.advisories, found)
         return out
     return wrapper
 
@@ -189,7 +185,9 @@ def _warning_advisories(caught) -> List[Dict[str, Any]]:
         # engine's own run in this process); they are shown but not recorded.
         if _is_deprecation(w.category):
             continue
-        if issubclass(w.category, PhytographWarning):
+        if isinstance(w.message, PhytographWarning):
+            a = Advisory(w.category.code, w.message.text, w.message.step)
+        elif issubclass(w.category, PhytographWarning):
             a = Advisory(w.category.code, str(w.message))
         else:
             a = Advisory("python.warning", f"{w.category.__name__}: {w.message}")

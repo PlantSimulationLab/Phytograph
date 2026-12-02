@@ -7,7 +7,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 import httpx
 import numpy as np
 
-from . import _agent_files, _frames
+from . import _agent_files, _frames, advisories
 from .errors import Canceled, CostWarning, PhytographError
 
 ProgressFn = Callable[[Optional[float], str], None]
@@ -30,6 +30,34 @@ def _message(detail: Any) -> str:
     if isinstance(detail, list):  # pydantic validation errors
         return "; ".join(str(d.get("msg", d)) if isinstance(d, dict) else str(d) for d in detail)
     return str(detail)
+
+
+def _step_name(path: str) -> str:
+    """The tool a request path names, for a warning: ``segment_trees`` for
+    ``/api/cloud/session/<id>/segment_trees``, ``lad/compute`` for
+    ``/api/lad/compute``."""
+    parts = [p for p in path.split("?", 1)[0].split("/") if p]
+    if parts[:1] == ["api"]:
+        parts = parts[1:]
+    if parts[:2] == ["cloud", "session"] and len(parts) >= 4:
+        parts = parts[3:]   # drop the session id
+    return "/".join(parts) or path
+
+
+# Endpoints whose warning fields are not toasts. The preview's describe the
+# file for the import options panel, which shows them inline (and one names a
+# viewer toggle); open() previews every file it imports, so warning there would
+# print a note on every import. preview() returns them to a caller who asks.
+_NOT_TOASTS = {"pointcloud/preview"}
+
+
+def _warned(path: str, res: Any) -> Any:
+    """Raise the response's warning fields as Python warnings, as the app
+    raises them as toasts, and hand the response back."""
+    step = _step_name(path)
+    if step not in _NOT_TOASTS:
+        advisories.warn_response(res, step)
+    return res
 
 
 class Transport:
@@ -77,9 +105,12 @@ class Transport:
     def delete(self, path: str) -> Any:
         return self._check(self._client.delete(path), path).json()
 
+    # Every POST answer passes through _warned: the tool results that carry
+    # warning fields all come back from a POST. GETs are reads (info, columns)
+    # and would repeat a tool's warning on every look.
     def post_json(self, path: str, body: Dict[str, Any]) -> Any:
-        return self._with_cost_gate(path, body, lambda b: self._check(
-            self._client.post(path, json=b, **self._post_kw), path).json())
+        return _warned(path, self._with_cost_gate(path, body, lambda b: self._check(
+            self._client.post(path, json=b, **self._post_kw), path).json()))
 
     def post_frame(self, path: str, meta: Dict[str, Any], buffers: List[Any]) -> Any:
         """POST a PHB1 request frame (``meta`` + raw buffers, as the renderer
@@ -87,14 +118,14 @@ class Transport:
         resp = self._client.post(path, content=_frames.encode_frame(meta, buffers),
                                  headers={"Content-Type": "application/octet-stream"},
                                  **self._post_kw)
-        return self._check(resp, path).json()
+        return _warned(path, self._check(resp, path).json())
 
     def post_bytes(self, path: str, content: bytes, *, params: Optional[Dict[str, Any]] = None) -> Any:
         """POST a raw binary body (e.g. an .npz archive); JSON response."""
         resp = self._client.post(path, content=content, params=params or None,
                                  headers={"Content-Type": "application/octet-stream"},
                                  **self._post_kw)
-        return self._check(resp, path).json()
+        return _warned(path, self._check(resp, path).json())
 
     # -- streaming runs ----------------------------------------------------
     def post_stream(self, path: str, body: Dict[str, Any],
@@ -108,7 +139,8 @@ class Transport:
 
         With ``buffers`` (``[(name, array), ...]``) the request is a PHB1 frame
         with ``body`` as its meta, as the renderer sends a mesh it reuses."""
-        return self._with_cost_gate(path, body, lambda b: self._stream_once(path, b, buffers))
+        return _warned(path, self._with_cost_gate(
+            path, body, lambda b: self._stream_once(path, b, buffers)))
 
     def _stream_once(self, path: str, body: Dict[str, Any],
                      buffers: Optional[List[Any]] = None) -> StreamResult:
@@ -163,8 +195,6 @@ class Transport:
                 raise
             if not self.confirm_costly:
                 raise CostWarning(f"{path}: {_message(e.detail)}", status=409, detail=warning) from None
-            import warnings
-            from .advisories import CostAcknowledgedWarning
-            warnings.warn(f"{path}: confirmed automatically: {_message(e.detail)}",
-                          CostAcknowledgedWarning, stacklevel=2)
+            advisories.warn(advisories.CostAcknowledgedWarning,
+                            f"{path}: confirmed automatically: {_message(e.detail)}")
             return send({**body, "acknowledge_cost": True})

@@ -485,8 +485,8 @@ def run(app: Any, opts: argparse.Namespace) -> int:
                         _apply_steps(cloud, steps, pre)
                     finally:
                         seen = list(caught)
-                        for a in recipes._warning_advisories(seen):
-                            pre._advise(a["code"], a["message"], "steps")
+                        recipes._absorb(pre.advisories,
+                                        recipes._warning_advisories(seen), "steps")
                 recipes._reemit(seen)
                 pre.input["prepared_points"] = len(cloud)
                 pre.input["prepared_columns"] = cloud.columns

@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 import phytograph as pg
+from phytograph.advisories import GroundLabelsWarning
 from conftest import E2E_FIXTURES
 
 STEMS = [  # (x, y, dbh, height)
@@ -437,3 +438,17 @@ def test_ctrl_c_during_a_tool_cancels_it_in_the_engine(backend, forest_plot):
         time.sleep(full * 2 + 1)
         assert "tree_instance" not in c.columns
         assert backend.health()["status"] == "healthy"
+
+
+def test_tree_segmentation_without_ground_warns_as_the_app_does(backend, forest_plot):
+    """The app's yellow toast for trees segmented with no ground labels is a
+    Python warning from the bare call, and only when the labels are missing."""
+    import warnings
+    with backend.open(forest_plot) as c:
+        with pytest.warns(GroundLabelsWarning, match="segment_trees: .*ground"):
+            c.segment_trees()
+        c.segment_ground()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            c.segment_trees()
+        assert not [w for w in caught if issubclass(w.category, GroundLabelsWarning)]

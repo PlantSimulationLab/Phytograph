@@ -38,8 +38,8 @@ parameters, units, defaults and which way to move them. A misspelled keyword, or
 the app's settings where the bare API's default differs, checks its own result, and returns a
 `RecipeRecord` (`.to_dict()` is JSON) saying what ran, with what, on which version, and what
 each step reported. Keep the record beside the outputs. `RecipeError` means the result failed a
-check, and its message says what to change. Read `rec.advisories`: they are the warnings the app
-would show as toasts, and the API shows them nowhere else.
+check, and its message says what to change. `rec.advisories` are the app's warning toasts, by
+`code`; a bare tool call raises them as Python warnings (`phytograph.advisories.BackendWarning`).
 
 | Recipe | For | Notes |
 |---|---|---|
@@ -110,8 +110,8 @@ The recipes already correct the first two. Correct them yourself when calling th
      closed canopy.
    - Re-segmenting renumbers the trees.
 5. **Wood/leaf** before any QSM or skeleton, and before thinning.
-6. **Per-tree products**: `tree_inventory`, `tree_qsms` (failures are Python *warnings* and the
-   tree is left out; catch them), `qsm` and `skeleton` on one extracted tree.
+6. **Per-tree products**: `tree_inventory`, `tree_qsms` (a failed tree is left out and raised as
+   `advisories.QSMFailedWarning`; count only those), `qsm` and `skeleton` on one extracted tree.
 
 ## Reading results: load the reference you need
 

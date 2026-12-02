@@ -4,10 +4,13 @@ helpers, export). Against a real backend; every call that takes or returns a
 coordinate is also run under a large world_shift."""
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 
 import phytograph as pg
+from phytograph.advisories import BackendWarning
 from conftest import E2E_FIXTURES, in_both_frames
 
 BACKFILL = E2E_FIXTURES / "lad-leafcube-backfill" / "leafcube_backfill.xyz"
@@ -128,7 +131,11 @@ def test_lad_reusing_a_mesh_agrees_with_triangulating_at_the_same_lmax(backend):
         # "auto" is the reuse of the mesh at its own estimate. On this cube the
         # estimate bridges (15x the point spacing), as the backend documents for
         # it, and the result says so instead of passing as a fine LAD.
-        auto = backend.lad([scan], grid, lmax="auto", max_aspect_ratio=10, min_voxel_hits=1)
+        with pytest.warns(BackendWarning, match="bridging") as shown:
+            auto = backend.lad([scan], grid, lmax="auto", max_aspect_ratio=10, min_voxel_hits=1)
+        # Raised at this line, not inside the client.
+        assert any(Path(w.filename).resolve() == Path(__file__).resolve() for w in shown
+                   if "bridging" in str(w.message))
         at_est = backend.lad([scan], grid, lmax=tri.estimate["lmax"], max_aspect_ratio=10,
                              min_voxel_hits=1, mesh=tri)
         np.testing.assert_allclose(auto.lad, at_est.lad, rtol=1e-6)

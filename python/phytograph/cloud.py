@@ -717,8 +717,12 @@ class Cloud:
 
     def _post_tool(self, tool: str, body: Dict[str, Any], *, stream: bool = False) -> Any:
         path = f"/api/cloud/session/{self.session_id}/{tool}"
-        res = self._t.post_stream(path, body) if stream else self._t.post_json(path, body)
-        self._info = None
+        try:
+            res = self._t.post_stream(path, body) if stream else self._t.post_json(path, body)
+        finally:
+            # Also when a warnings filter turned the response's warning into an
+            # error: the tool has run by then and the cloud has its result.
+            self._info = None
         if isinstance(res, dict) and res.get("success") is False:
             raise PhytographError(f"{tool} failed: {res.get('error')}", detail=res)
         return res
@@ -1061,8 +1065,10 @@ class Cloud:
                   axis_termination: bool = True, fork_symmetry: float = 0.75) -> Dict[int, "QSM"]:
         """One QSM per segmented tree, ``{tree_id: QSM}``.
 
-        A tree whose QSM fails is left out of the result and named in a Python
-        *warning* with the backend's reason, so catch warnings when counting.
+        A tree whose QSM fails is left out of the result and named in a
+        :class:`~phytograph.advisories.QSMFailedWarning` with the backend's
+        reason; count those (other warnings, such as a missing wood column, are
+        not failures).
 
         Parameters
         ----------

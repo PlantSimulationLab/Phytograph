@@ -180,3 +180,107 @@ def test_an_injected_client_is_never_handed_a_per_request_timeout():
     t.post_bytes("/api/y", b"")
     assert sent == [("post", "absent"), ("post", "absent")]
     assert all(s["read"] == 7.0 for s in seen)
+
+
+def _mock_transport(body):
+    import httpx
+    client = httpx.Client(base_url="http://in-process",
+                          transport=httpx.MockTransport(lambda r: httpx.Response(200, json=body)))
+    return Transport("http://in-process", None, client=client)
+
+
+def test_a_tool_response_s_warning_fields_are_python_warnings_at_the_callers_line():
+    """What the app shows as a warning toast, a low-level call raises through
+    `warnings`: one coded warning per field, named for the tool, and attributed
+    to this file, not to the client's internals."""
+    t = _mock_transport({"success": True, "warnings": ["w1", "w2"],
+                         "fusion_warning": "two trunks in segment 4", "ground_warning": True,
+                         "grid_warning": True, "grid_message": "No grid box was specified"})
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        t.post_json("/api/cloud/session/abc/segment_trees", {})
+    got = [(w.category, str(w.message)) for w in caught]
+    assert got == [
+        (advisories.BackendWarning, "segment_trees: w1"),
+        (advisories.BackendWarning, "segment_trees: w2"),
+        (advisories.TreeFusionWarning, "segment_trees: two trunks in segment 4"),
+        (advisories.GroundLabelsWarning,
+         "segment_trees: This cloud hasn't been through segment_ground(). If it still "
+         "contains ground, run that first; otherwise ground under each crown is counted "
+         "as part of that tree."),
+        (advisories.GridWarning, "segment_trees: No grid box was specified"),
+    ]
+    assert {Path(w.filename).resolve() for w in caught} == {Path(__file__).resolve()}
+    assert all(issubclass(w.category, advisories.BackendWarning) for w in caught)
+    assert caught[2].message.text == "two trunks in segment 4"
+    assert caught[2].message.step == "segment_trees"
+
+
+def test_a_read_and_a_quiet_response_raise_nothing():
+    t = _mock_transport({"success": True, "warnings": [], "ground_warning": False,
+                         "warning": None, "points": 5})
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        t.post_json("/api/cloud/session/abc/segment_ground", {})
+    assert caught == []
+    preview = _mock_transport({"warnings": ["PTX structured scan, 1 position"]})
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        preview.post_json("/api/pointcloud/preview", {})  # the options panel's notes
+    assert caught == []
+    loud = _mock_transport({"warnings": ["stale"]})
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        loud.get_json("/api/cloud/session/abc/info")      # a read repeats nothing
+    assert caught == []
+
+
+def test_a_frame_s_meta_is_read_for_warnings():
+    found = advisories.response_warnings(({"quality_warning": "poor fit"}, {"xyz": None}))
+    assert found == [(advisories.QualityWarning, "poor fit")]
+
+
+def test_every_response_field_is_registered_and_recipes_use_the_same_table():
+    assert recipes._ADVISORY_KEYS == {k: c.code for k, c in advisories.RESPONSE_FIELDS.items()}
+    assert {c.code for c in advisories.RESPONSE_FIELDS.values()} <= set(ADVISORIES)
+
+
+def test_a_recipe_records_a_tool_s_warning_once():
+    """A step records its response's warning fields, and the same call raised
+    them as Python warnings: the record holds each once, under the step's name.
+    A tool warning a recipe re-words under its own code (as plot_inventory does
+    with tree_inventory's) is not recorded a second time either."""
+    res = {"warnings": ["base looks like ground"], "fusion_warning": "two trunks"}
+
+    @recipes._records_warnings
+    def recipe():
+        rec = _record()
+        advisories.warn_response(res, "segment_wood")    # what the transport does
+        rec._step("segment_wood", {}, res)
+        advisories.warn_response({"warnings": ["a stem was occluded"]}, "tree_inventory")
+        rec._step("tree_inventory", {}, {"trees": 3})     # a summary, no warning fields
+        rec._advise("inventory.tool_warning", "a stem was occluded", "tree_inventory")
+        advisories.warn(advisories.BackendWarning, "only a warning", "lad")
+        return None, rec
+
+    with warnings.catch_warnings(record=True) as shown:
+        warnings.simplefilter("always")
+        _, rec = recipe()
+    assert [(a["code"], a["message"], a["step"]) for a in rec.advisories] == [
+        ("backend.warning", "base looks like ground", "segment_wood"),
+        ("backend.fusion_warning", "two trunks", "segment_wood"),
+        ("inventory.tool_warning", "a stem was occluded", "tree_inventory"),
+        ("backend.warning", "only a warning", "lad"),
+    ]
+    assert len(shown) == 4      # still shown, once each
+
+
+def test_the_ground_reminder_is_worded_for_the_tool_and_recipes_agree():
+    """`ground_warning` carries no text, so the tool picks the app's reminder;
+    a recipe step of the same tool gets the same sentence, which is what lets
+    the record keep it once."""
+    wood = advisories.response_warnings({"ground_warning": True}, "segment_wood")
+    assert wood[0][1].endswith("ground points are classified as wood or leaf.")
+    assert recipes._advisories({"ground_warning": True}, "steps.segment_wood")[0][1] == wood[0][1]
+    trees = advisories.response_warnings({"ground_warning": True}, "segment/trees")
+    assert trees[0][1].endswith("counted as part of that tree.")

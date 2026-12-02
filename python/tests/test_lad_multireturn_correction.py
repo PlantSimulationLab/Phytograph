@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 import phytograph as pg
+from phytograph.advisories import BackendWarning
 
 ORIGIN = [-2.5, 0.0, 1.5]
 GRID = pg.Grid(center=[0.0, 0.0, 1.5], size=[1.0, 1.0, 1.0], n=[4, 4, 4])
@@ -111,9 +112,10 @@ def test_lad_refuses_the_correction_on_single_return_data(backend, scene):
                             world_shift=None) as c:
         dem = c.dem(surface="dtm", cell_size=0.5)
         scan = _scan(c, scene)
-        res = backend.lad([scan], GRID, gtheta_spec={"spatial": "constant",
-                                                     "spec": {"kind": "constant", "value": 0.5}},
-                          dem=dem, multireturn_correction=True)
+        with pytest.warns(BackendWarning, match="Multi-return correction not applied"):
+            res = backend.lad([scan], GRID, gtheta_spec={"spatial": "constant",
+                                                         "spec": {"kind": "constant", "value": 0.5}},
+                              dem=dem, multireturn_correction=True)
         assert res.correction is not None and not res.correction["applied"]
         assert "multi-return" in res.correction["reason"]
         assert res.lad_corrected is None

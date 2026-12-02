@@ -10,11 +10,21 @@ the :mod:`warnings` module while a recipe runs are captured into its record
 too: a :class:`PhytographWarning` under its own ``code``, any other warning as
 ``python.warning`` with the category in the message. Deprecation warnings are
 not recorded: they describe code, not results.
+
+Outside a recipe, every tool call warns too: a backend response that carries a
+warning field (:data:`RESPONSE_FIELDS`, the fields the app turns into a warning
+toast) raises a :class:`BackendWarning` subclass through :mod:`warnings`,
+attributed to the line of your script that made the call. Silence one kind
+with ``warnings.filterwarnings("ignore", category=TreeFusionWarning)``, or all
+of them with ``category=BackendWarning``.
 """
 from __future__ import annotations
 
+import os
+import sys
+import warnings
 from dataclasses import asdict, dataclass
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 #: code -> what it means. A new code must be added here (a test enforces it).
 ADVISORIES: Dict[str, str] = {
@@ -58,7 +68,11 @@ ADVISORIES: Dict[str, str] = {
         "Tree segmentation found more than one trunk in a segment: trees merged, "
         "so the count is a minimum.",
     "backend.ground_warning":
-        "Tree segmentation ran without usable ground labels.",
+        "Tree or wood/leaf segmentation ran on a cloud with no ground labels; if it "
+        "still contains ground, the result counts it as tree, wood or leaf.",
+    "backend.grid_warning":
+        "No grid box was given, so the tool fit one to every point; ground and "
+        "trunk should already be segmented or cropped.",
     "backend.cost_acknowledged":
         "A tool stopped at the backend's cost estimate and the script confirmed it "
         "automatically (confirm_costly=True); the message carries the estimate.",
@@ -92,8 +106,16 @@ STDERR_PREFIX = "PHYTOGRAPH ADVISORY"
 
 
 class PhytographWarning(UserWarning):
-    """A warning a recipe records under a stable advisory ``code``."""
+    """A warning a recipe records under a stable advisory ``code``.
+
+    ``text`` is the advisory's message and ``step`` the tool that reported it
+    (or ``None``); the warning prints as ``"<step>: <text>"``."""
     code = "python.warning"
+
+    def __init__(self, text: Any = "", *, step: Optional[str] = None):
+        self.text = str(text)
+        self.step = step
+        super().__init__(f"{step}: {self.text}" if step else self.text)
 
 
 class CostAcknowledgedWarning(PhytographWarning):
@@ -104,3 +126,112 @@ class CostAcknowledgedWarning(PhytographWarning):
 class QSMFailedWarning(PhytographWarning):
     """``tree_qsms``: one tree's QSM failed and is missing from the result."""
     code = "qsm.tree_failed"
+
+
+class BackendWarning(PhytographWarning):
+    """A non-fatal warning a backend tool returned with its result: what the
+    app shows as a warning toast. The subclasses name the specific fields."""
+    code = "backend.warning"
+
+
+class QualityWarning(BackendWarning):
+    """A result-quality warning (``quality_warning``), e.g. a mesh registration
+    that converged on a poor fit."""
+    code = "backend.quality_warning"
+
+
+class TreeFusionWarning(BackendWarning):
+    """Tree segmentation found more than one trunk in a segment: trees merged,
+    so the count is a minimum (``fusion_warning``)."""
+    code = "backend.fusion_warning"
+
+
+class GroundLabelsWarning(BackendWarning):
+    """Tree or wood/leaf segmentation ran on a cloud that has not been through
+    ``segment_ground`` (``ground_warning``): any ground left in it is counted
+    as part of a tree, or classified as wood or leaf."""
+    code = "backend.ground_warning"
+
+
+class SceneAdvisoryWarning(BackendWarning):
+    """Registration's scene-type advisory (``scene_advisory``)."""
+    code = "registration.scene"
+
+
+class GridWarning(BackendWarning):
+    """No grid box was given and the tool fit one to every point
+    (``grid_warning``)."""
+    code = "backend.grid_warning"
+
+
+#: Response field -> the warning class it raises. The recipes record the same
+#: fields under each class's ``code``.
+RESPONSE_FIELDS: Dict[str, type] = {
+    "warning": BackendWarning,
+    "warnings": BackendWarning,
+    "advisories": BackendWarning,
+    "quality_warning": QualityWarning,
+    "fusion_warning": TreeFusionWarning,
+    "scene_advisory": SceneAdvisoryWarning,
+    "ground_warning": GroundLabelsWarning,
+    "grid_warning": GridWarning,
+}
+
+# The app's reminders for `ground_warning` (TREE_/WOOD_GROUND_REMINDER in the
+# renderer), worded for a script. The flag carries no text of its own.
+_GROUND_PREFIX = ("This cloud hasn't been through segment_ground(). If it still contains "
+                  "ground, run that first; otherwise ")
+_GROUND_TEXT = {
+    "wood": _GROUND_PREFIX + "ground points are classified as wood or leaf.",
+    "tree": _GROUND_PREFIX + "ground under each crown is counted as part of that tree.",
+    None: _GROUND_PREFIX + "ground points are counted as part of the result.",
+}
+
+
+def _flag_text(key: str, res: Dict[str, Any], step: Optional[str]) -> str:
+    if key == "grid_warning":
+        return str(res.get("grid_message") or (
+            "No grid box was specified; the tool fit one to every point, which assumes "
+            "ground and trunk are already segmented or cropped."))
+    s = step or ""   # "segment_wood", "steps.segment_trees", "segment/trees", ...
+    return _GROUND_TEXT["wood" if "wood" in s else "tree" if "tree" in s else None]
+
+
+def response_warnings(res: Any, step: Optional[str] = None) -> List[Tuple[type, str]]:
+    """The warnings a backend response carries: ``[(warning class, text), ...]``.
+    ``step`` names the tool, which picks the wording of a flag that has no text
+    of its own (``ground_warning``)."""
+    if isinstance(res, tuple) and res and isinstance(res[0], dict):
+        res = res[0]   # a (meta, buffers) frame
+    if not isinstance(res, dict):
+        return []
+    out: List[Tuple[type, str]] = []
+    for key, cls in RESPONSE_FIELDS.items():
+        v = res.get(key)
+        if v is True and key in ("ground_warning", "grid_warning"):
+            out.append((cls, _flag_text(key, res, step)))
+        elif isinstance(v, str) and v:
+            out.append((cls, v))
+        elif isinstance(v, (list, tuple)):
+            out.extend((cls, str(w)) for w in v if w)
+    return out
+
+
+_PKG_DIR = os.path.dirname(os.path.abspath(__file__)) + os.sep
+
+
+def warn(cls: type, text: str, step: Optional[str] = None) -> None:
+    """Raise ``cls(text, step=step)`` through :mod:`warnings`, attributed to the
+    first frame outside this package: the line of the caller's script, however
+    deep in the client the warning was found."""
+    level, f = 2, sys._getframe(1)   # stacklevel=2 is warn()'s caller
+    while f is not None and os.path.abspath(f.f_code.co_filename).startswith(_PKG_DIR):
+        level += 1
+        f = f.f_back
+    warnings.warn(cls(text, step=step), stacklevel=level)
+
+
+def warn_response(res: Any, step: Optional[str]) -> None:
+    """Warn once for every warning field in a backend response."""
+    for cls, text in response_warnings(res, step):
+        warn(cls, text, step)
