@@ -958,6 +958,12 @@ describe('parsePointCloud (auto-detect)', () => {
     await expect(parsePointCloud(file)).rejects.toThrow(/PTX structured scan.*read from disk/s);
   });
 
+  it('does not hand a path-less PyTorch .pth to a renderer parser', async () => {
+    // Only the backend decodes a torch.save archive (zip + pickle).
+    const file = textFile('PK\u0003\u0004', 'scene.pth');
+    await expect(parsePointCloud(file)).rejects.toThrow(/PyTorch point cloud.*read from disk/s);
+  });
+
   // Structural, not a spot check. This replaced `toContain('.ptx')`, which was
   // itself the residue of the LAST time these lists drifted — and which could
   // not have caught the next one ('.ascii', missing from all eight places, so a
@@ -973,6 +979,19 @@ describe('parsePointCloud (auto-detect)', () => {
       .map(f => f.ext.slice(1))
       .filter(e => !(IMPORTABLE_EXTENSIONS as readonly string[]).includes(e));
     expect(missing).toEqual([]);
+  });
+
+  // The E2E import helper keeps its own copy (it runs in Node and can't import
+  // this module). A format missing there imports fine but leaves
+  // completeImportWizard() waiting 30 s for a wizard that never opens.
+  it('agrees with the E2E import helper on which files are point clouds', () => {
+    const src = readFileSync(
+      join(__dirname, '..', '..', '..', 'tests', 'e2e', 'helpers', 'importFiles.ts'),
+      'utf-8',
+    );
+    const m = /const POINT_CLOUD_EXT = \/\\\.\(([^)]*)\)\$\/i;/.exec(src);
+    expect(m, 'could not find POINT_CLOUD_EXT in tests/e2e/helpers/importFiles.ts').toBeTruthy();
+    expect(m![1].split('|').sort()).toEqual(POINT_CLOUD_FORMATS.map(f => f.ext.slice(1)).sort());
   });
 
   it("registers every supported format in package.json's fileAssociations", () => {

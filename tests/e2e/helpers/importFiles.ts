@@ -99,8 +99,9 @@ export async function importFiles(
   if (asPointCloud && paths.some((p) => POINT_CLOUD_EXT.test(p))) importedViaBrowser.add(page);
 }
 
-// Mirrors POINT_CLOUD_FORMATS (src/renderer/lib/pointCloudParsers.ts).
-const POINT_CLOUD_EXT = /\.(las|laz|e57|ptx|ply|pcd|xyz|txt|csv|pts|asc|ascii)$/i;
+// Mirrors POINT_CLOUD_FORMATS (src/renderer/lib/pointCloudParsers.ts); pinned
+// equal by pointCloudParsers.test.ts.
+const POINT_CLOUD_EXT = /\.(las|laz|e57|ptx|ply|pcd|xyz|txt|csv|pts|asc|ascii|pth)$/i;
 
 // The list renders only the rows in view (folders can hold thousands of
 // files), so scroll it, as a user would, until the row exists.

@@ -168,6 +168,12 @@
         "icon": "build/icon"
       },
       {
+        "ext": "pth",
+        "name": "PyTorch Point Cloud",
+        "role": "Viewer",
+        "icon": "build/icon"
+      },
+      {
         "ext": "obj",
         "name": "OBJ Mesh",
         "role": "Viewer",

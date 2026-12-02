@@ -1,8 +1,8 @@
 # Your first import
 
 Let's load a scan and look at it in 3D. You'll need a point cloud
-file — any `.las`, `.laz`, `.ply`, `.pcd`, `.xyz`, `.txt`, `.csv`,
-`.pts`, `.asc`, or `.ascii` will do. A small scan from a single tripod position
+file — any `.las`, `.laz`, `.e57`, `.ptx`, `.ply`, `.pcd`, `.xyz`, `.txt`,
+`.csv`, `.pts`, `.asc`, `.ascii` or `.pth` will do. A small scan from a single tripod position
 is the easiest way to see how the app works before moving on to large
 multi-position datasets.
 
@@ -10,8 +10,8 @@ multi-position datasets.
 
 When you launch Phytograph you land directly in the **3D viewer**. With
 nothing loaded yet, the empty viewport shows a hint with the file
-extensions you can drop here: `.las`, `.laz`, `.ply`, `.pcd`, `.xyz`,
-`.txt`, `.csv`, `.pts`, `.asc`, `.ascii`, `.obj`, `.stl`, `.json`.
+extensions you can drop here: `.las`, `.laz`, `.e57`, `.ptx`, `.ply`, `.pcd`,
+`.xyz`, `.txt`, `.csv`, `.pts`, `.asc`, `.ascii`, `.pth`, `.obj`, `.stl`, `.json`.
 
 ![Empty Phytograph viewer](../assets/screenshots/01-empty-viewer.png){ width="900" }
 

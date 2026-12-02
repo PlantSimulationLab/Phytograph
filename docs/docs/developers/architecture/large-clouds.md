@@ -77,7 +77,10 @@ its own streaming reader (`_pcd_to_las`): ASCII through pandas' C parser in
 blocks, binary through a memory map, two passes (count/offset/intensity
 range, then write), every single-valued field kept. Only `binary_compressed`
 (LZF, one compressed block per column) still goes through open3d's
-whole-file read.
+whole-file read. A PyTorch `.pth` (`_pth_to_las`, `pth_reader.py`) is not
+streamed either: each tensor is read whole from the zip archive, so a scene
+costs about its file size in RAM plus the float64 positions. That is fine for
+the training-scene sizes the format is used for (a few million points).
 
 **Positions go straight to their destination.** A converted format's LAS is
 1 mm-quantized, so the session's positions come from the source. They used

@@ -180,7 +180,7 @@ dropdowns in; you correct anything that's wrong before importing:
   checkbox because a cloud can't be imported without them.
 
     The checkbox works for **every** format, including the ones whose roles
-    are fixed (`.ply`, `.pcd`, `.e57`, `.ptx`). For ASCII files it is the same
+    are fixed (`.ply`, `.pcd`, `.e57`, `.ptx`, `.pth`). For ASCII files it is the same
     thing as choosing the **Skip** role (the two controls stay in sync).
 
     Unticking a field that other tools read — **Miss Flag**, the scan grid
@@ -261,7 +261,7 @@ dropdowns in; you correct anything that's wrong before importing:
 - **Rename fields** — a column set to **Scalar** or **Label** shows a name
   box under its dropdown; the name you give it is what appears later in the
   color-by picker and the Scans panel. For formats that define their own
-  layout (`.las`, `.laz`, `.ply`, `.pcd`, `.e57`, `.ptx`) the rename changes
+  layout (`.las`, `.laz`, `.ply`, `.pcd`, `.e57`, `.ptx`, `.pth`) the rename changes
   only the displayed name. The field keeps the file's own name underneath.
 - **Global shift** — scans in a projected coordinate system (UTM, state plane)
   carry very large coordinates — hundreds of thousands to millions of meters
@@ -310,7 +310,7 @@ dropdowns in; you correct anything that's wrong before importing:
   but you can give any scan its own trajectory, and an explicit per-scan choice is
   never overwritten by the default.
 
-For `.ply`, `.pcd`, `.las`, `.laz` and `.ptx`, the column layout is defined
+For `.ply`, `.pcd`, `.las`, `.laz`, `.ptx` and `.pth`, the column layout is defined
 inside the file, so X/Y/Z and color roles can't be reassigned — but you can still
 preview the fields, rename scalars, and switch any scalar between **Scalar**
 and **Label**. For `.las`, `.laz` and RIEGL projects you can additionally assign a
@@ -341,8 +341,8 @@ What you see depends on what the file can tell us:
   system knows whether it is in meters, US survey feet, or something else, and
   the control shows *detected from file*. An `.e57` or a RIEGL project is
   meters by specification — those formats have no other option.
-- **The file cannot say.** An ASCII `.xyz`/`.csv`, a `.ply`, a `.pcd` and a
-  `.ptx` carry no unit information at all — they are just numbers. The control
+- **The file cannot say.** An ASCII `.xyz`/`.csv`, a `.ply`, a `.pcd`, a
+  `.ptx` and a `.pth` carry no unit information at all — they are just numbers. The control
   defaults to **meters**, which is what Phytograph has always assumed, and you
   can change it if your data is in something else.
 

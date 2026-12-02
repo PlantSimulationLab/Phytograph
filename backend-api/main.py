@@ -38,6 +38,7 @@ import scalar_fields
 import param_defaults
 import session_store
 import las_precision
+import pth_reader
 import tiled
 import label_segments
 import open3d_warmup
@@ -10503,7 +10504,7 @@ class LADComputeResponse(BaseModel):
 
 
 def _is_binary_scan_file(file_path: str) -> bool:
-    """True when `file_path` is a BINARY point-cloud container (LAS/LAZ/PLY/PCD)
+    """True when `file_path` is a BINARY point-cloud container (LAS/LAZ/PLY/PCD/PTH)
     rather than an ASCII column file.
 
     Decided by extension, not by sniffing bytes: the extension is what
@@ -10513,7 +10514,7 @@ def _is_binary_scan_file(file_path: str) -> bool:
     belongs on the binary side of this split either way.)
     """
     ext = os.path.splitext(file_path)[1].lower().lstrip('.')
-    return ext in (_OPEN3D_EXTENSIONS | _LAS_EXTENSIONS)
+    return ext in (_OPEN3D_EXTENSIONS | _LAS_EXTENSIONS | {'pth'})
 
 
 def _require_ascii_scan_file(file_path: str, what: str) -> None:
@@ -29990,12 +29991,14 @@ def _load_pointcloud_arrays(
         return _load_ply_pcd_arrays(file_path)
     if ext in _LAS_EXTENSIONS:
         return _load_las_arrays(file_path)
+    if ext == 'pth':
+        return _load_pth_arrays(file_path)
 
     raise HTTPException(
         status_code=400,
         detail=(
             f"Unsupported extension for path-based import: .{ext}. "
-            f"Supported: {sorted(_PANDAS_EXTENSIONS | _OPEN3D_EXTENSIONS | _LAS_EXTENSIONS)}"
+            f"Supported: {sorted(_PANDAS_EXTENSIONS | _OPEN3D_EXTENSIONS | _LAS_EXTENSIONS | {'pth'})}"
         ),
     )
 
@@ -30050,6 +30053,12 @@ def _file_miss_mask(file_path: str, ascii_format: Optional[str]) -> Optional[np.
                 skiprows=_ascii_skiprows(file_path), on_bad_lines='skip',
             )
             return df[_MISS_SLUG].to_numpy() != 0
+        if ext == 'pth':
+            # Same rows `_load_pth_arrays` returns (non-finite coords dropped).
+            with pth_reader.PthArchive(file_path) as archive:
+                if _pth_column_plan(archive)["miss_key"] is None:
+                    return None
+            return _pth_read_columns(_Path(file_path))["is_miss"]
         # PLY/PCD: open3d drops scalar fields on read, so the positions we get
         # back carry no miss column to align against.
         return None
@@ -31746,6 +31755,274 @@ def _pcd_to_las_open3d(source_path: _Path, out_las: _Path,
     return n
 
 
+# ---- PyTorch .pth (torch.save'd per-point tensor dicts) ---------------------
+#
+# Point-cloud deep-learning datasets (Pointcept / Point Transformer and the ones
+# prepared for them) store one scene per `.pth`: a dict such as
+# {coord (N,3), color (N,3), normal (N,3), segment (N,), instance (N,), ...}.
+# `pth_reader` decodes the archive without torch and without executing the
+# pickle. ONE plan (`_pth_column_plan`) decides every column's role, slug and
+# type, and the preview, the LAS converter and the path loaders all read it: the
+# wizard's drop/role choices travel BY SLUG for fixed-layout formats, so a preview
+# slug that differed from the written one would be ignored silently.
+
+# An integer field under one of these names holds class/instance ids, so the
+# wizard offers it as a Label (categorical) rather than a gradient.
+_PTH_CLASS_NAME_RE = re.compile(
+    r'(label|segment|semantic|instance|class|cls|category|organ)', re.IGNORECASE)
+
+
+def _pth_column_plan(archive: "pth_reader.PthArchive") -> dict:
+    """What a `.pth` contributes, as a plan both preview and import follow.
+
+    Keys: n, coord_key, color_key, normal_key, intensity_key, miss_key,
+    fields (list of {col, comp, name, slug, label, role, kind}) and skipped
+    (human-readable names of arrays that are not per-point). `comp` is the column
+    of a 2-D array (None for a 1-D one). Normals keep the canonical nx/ny/nz
+    slugs so they are recognized as normals; extra columns of an (N, k>3)
+    position array become fields `<key>_3`, `<key>_4`, ...
+    """
+    points = pth_reader.find_point_dict(archive.obj)
+    ck = pth_reader.coord_key(points)
+    n, ncol = pth_reader.shape_of(points[ck])[:2]
+    lower = {str(k).lower(): k for k in points}
+
+    def per_point(k, width=None, numeric=True) -> bool:
+        v = points.get(k)
+        if not pth_reader._is_array(v):
+            return False
+        shp = pth_reader.shape_of(v)
+        if not shp or shp[0] != n:
+            return False
+        if numeric and pth_reader.dtype_of(v).kind not in 'biuf':
+            return False
+        if width == 1:
+            return len(shp) == 1 or (len(shp) == 2 and shp[1] == 1)
+        if width is not None:
+            return len(shp) == 2 and shp[1] >= width
+        return True
+
+    def first(names, width):
+        return next((lower[nm] for nm in names if nm in lower and lower[nm] != ck
+                     and per_point(lower[nm], width)), None)
+
+    color_key = first(pth_reader.COLOR_KEYS, 3)
+    normal_key = first(pth_reader.NORMAL_KEYS, 3)
+    intensity_key = first(pth_reader.INTENSITY_KEYS, 1)
+    miss_key = next((k for k in points if str(k).lower() in _MISS_ALIASES and k != ck
+                     and per_point(k, 1)), None)
+    reserved = {ck, color_key, normal_key, intensity_key, miss_key} - {None}
+
+    fields: List[dict] = []
+    skipped: List[str] = []
+    used: set = set()
+
+    def add(col, comp, name, slug=None, label=None):
+        v = points[col]
+        kind = pth_reader.dtype_of(v).kind
+        slug = slug or _sanitize_extra_dim_name(name)
+        base, i = slug, 1
+        while slug in used:
+            slug = f"{base[:29]}_{i}"
+            i += 1
+        used.add(slug)
+        is_class = kind in 'biu' and (_PTH_CLASS_NAME_RE.search(name) is not None
+                                      or _is_class_field_name(name))
+        fields.append({"col": col, "comp": comp, "name": name, "slug": slug,
+                       "label": label or _humanize_extra_dim_label(name),
+                       "role": 'label' if is_class else 'extra', "kind": kind})
+
+    if normal_key is not None:
+        normal_labels = dict(normals_mod.COLUMNS)
+        for comp, s in enumerate(("nx", "ny", "nz")):
+            add(normal_key, comp, f"{normal_key}_{s[1]}", slug=s, label=normal_labels.get(s))
+    for comp in range(3, ncol):
+        add(ck, comp, f"{ck}_{comp}")
+    for k, v in points.items():
+        if k in reserved:
+            continue
+        if not pth_reader._is_array(v):
+            continue  # scene_id, a name string, ...: metadata, not a field
+        shp = pth_reader.shape_of(v)
+        if not per_point(k):
+            skipped.append(f"{k} {list(shp)}")
+            continue
+        if len(shp) == 1:
+            add(k, None, str(k))
+        elif len(shp) == 2 and shp[1] == 1:
+            add(k, 0, str(k))
+        elif len(shp) == 2 and shp[1] <= 16:
+            for comp in range(shp[1]):
+                add(k, comp, f"{k}_{comp}")
+        else:
+            skipped.append(f"{k} {list(shp)}")
+    return {"n": int(n), "coord_key": ck, "color_key": color_key,
+            "normal_key": normal_key, "intensity_key": intensity_key,
+            "miss_key": miss_key, "fields": fields, "skipped": skipped,
+            "points": points}
+
+
+def _pth_column(archive, plan: dict, col, comp, rows: Optional[int] = None) -> np.ndarray:
+    a = pth_reader.read_array(archive, plan["points"][col], rows)
+    if comp is None:
+        return a.reshape(-1) if a.ndim > 1 else a
+    return a[:, comp]
+
+
+def _pth_field_dtype(values: np.ndarray) -> np.dtype:
+    """The type a field is stored as. Floats keep float32/float64 (half and
+    bfloat16 widen to float32). Integers keep their width up to 32 bits; a 64-bit
+    integer (torch's default `long`, which every label tensor is) narrows to int32
+    when its values fit, since no other importer sends int64 through the LAS
+    extra-dim / octree path, and otherwise becomes float64 (exact to 2**53)."""
+    dt = values.dtype
+    if dt.kind == 'b':
+        return np.dtype('uint8')
+    if dt.kind == 'f':
+        return np.dtype('float64') if dt.itemsize == 8 else np.dtype('float32')
+    if dt.itemsize <= 4:
+        return np.dtype(dt.name)
+    if values.size == 0:
+        return np.dtype('int32')
+    lo, hi = int(values.min()), int(values.max())
+    i32 = np.iinfo(np.int32)
+    if i32.min <= lo and hi <= i32.max:
+        return np.dtype('int32')
+    return np.dtype('float64')
+
+
+def _pth_rgb8(values: np.ndarray) -> np.ndarray:
+    """(N,3) color in any of the conventions datasets use -> uint8 0..255.
+    Floats whose finite maximum is <= 1 are 0..1 (Pointcept's normalized color);
+    larger floats and integers are 0..255; integers above 255 are 16-bit."""
+    c = np.asarray(values[:, :3])
+    if c.dtype.kind == 'f':
+        finite = c[np.isfinite(c)]
+        scale = 255.0 if finite.size and float(finite.max()) <= 1.0 else 1.0
+        c = np.nan_to_num(c.astype(np.float64) * scale)
+        return np.clip(np.rint(c), 0, 255).astype(np.uint8)
+    c = c.astype(np.int64)
+    if c.size and int(c.max()) > 255:
+        c = c >> 8
+    return np.clip(c, 0, 255).astype(np.uint8)
+
+
+def _pth_read_columns(source_path: _Path) -> dict:
+    """Every column of a `.pth` point cloud, read once, rows with non-finite
+    coordinates dropped. Keys: xyz (float64), rgb8 (uint8 or None), intensity
+    (float64 or None), is_miss (bool or None), fields (plan fields each with
+    `values` and `dtype`), skipped. Shared by the octree converter and the
+    path loaders so they agree row for row."""
+    try:
+        with pth_reader.PthArchive(str(source_path)) as archive:
+            plan = _pth_column_plan(archive)
+            coord = pth_reader.read_array(archive, plan["points"][plan["coord_key"]])
+            xyz = np.asarray(coord[:, :3], dtype=np.float64)
+            keep = np.isfinite(xyz).all(axis=1)
+            sel = None if keep.all() else keep
+
+            def take(a):
+                return a if sel is None else a[sel]
+
+            out = {"xyz": take(xyz), "skipped": plan["skipped"]}
+            out["rgb8"] = (take(_pth_rgb8(pth_reader.read_array(
+                archive, plan["points"][plan["color_key"]])))
+                if plan["color_key"] is not None else None)
+            out["intensity"] = (take(_pth_column(archive, plan, plan["intensity_key"], None)
+                                     .astype(np.float64))
+                                if plan["intensity_key"] is not None else None)
+            out["is_miss"] = (take(_pth_column(archive, plan, plan["miss_key"], None) != 0)
+                              if plan["miss_key"] is not None else None)
+            fields = []
+            cache: Dict[Any, np.ndarray] = {}
+            for f in plan["fields"]:
+                if f["col"] == plan["coord_key"]:
+                    arr = coord
+                else:
+                    if f["col"] not in cache:
+                        cache[f["col"]] = pth_reader.read_array(archive, plan["points"][f["col"]])
+                    arr = cache[f["col"]]
+                vals = arr if f["comp"] is None else arr.reshape(len(arr), -1)[:, f["comp"]]
+                vals = take(vals.reshape(-1))
+                dt = _pth_field_dtype(vals)
+                fields.append({**f, "values": vals.astype(dt, copy=False), "dtype": dt.name})
+            out["fields"] = fields
+            return out
+    except pth_reader.PthError as e:
+        raise HTTPException(status_code=400, detail=f"{source_path.name}: {e}") from e
+
+
+def _pth_to_las(source_path: _Path, out_las: _Path,
+                positions_sink: "Optional[_PositionSink]" = None) -> tuple[int, List[dict]]:
+    """Convert a PyTorch `.pth` point cloud to LAS for the octree, keeping every
+    per-point field: color as LAS RGB, an intensity/strength column as LAS
+    intensity, normals as nx/ny/nz, and every other per-point tensor (labels,
+    instance ids, features) as a scalar field of its own type (see
+    `_pth_field_dtype`). Positions go into `positions_sink` at the file's own
+    precision. Returns (total_points, extra_dims)."""
+    import laspy
+
+    cols = _pth_read_columns(source_path)
+    xyz = cols["xyz"]
+    n = int(len(xyz))
+    extra_dims = [{"col": f["slug"], "slug": f["slug"], "label": f["label"], "dtype": f["dtype"]}
+                  for f in cols["fields"]]
+    values = {f["slug"]: f["values"] for f in cols["fields"]}
+    extra_dims, ts_dim = _split_timestamp_extra_dim(extra_dims)
+    if cols["is_miss"] is not None:
+        extra_dims.append({"col": None, "slug": _MISS_SLUG, "label": _MISS_LABEL})
+
+    header = laspy.LasHeader(point_format=3, version="1.4")
+    if n:
+        _set_las_precision(header, xyz.min(axis=0), xyz.max(axis=0))  # octree input: no `sample`
+    else:
+        _set_las_precision(header, np.zeros(3), np.zeros(3))
+    for ed in extra_dims:
+        header.add_extra_dim(laspy.ExtraBytesParams(
+            name=ed["slug"], type=np.dtype(ed.get("dtype") or "float32")))
+    if ts_dim is not None:
+        tv = np.asarray(values[ts_dim["col"]], dtype=np.float64)
+        if tv.size and np.nanmax(np.abs(tv)) > _GPS_WEEK_SECONDS:
+            _mark_gps_time_absolute(header)
+    intensity = (_intensity_to_las_uint16(cols["intensity"])
+                 if cols["intensity"] is not None else None)
+
+    if positions_sink is not None:
+        positions_sink.allocate(n)
+    with laspy.open(str(out_las), mode="w", header=header) as writer:
+        for a in range(0, n, _LAS_WRITE_CHUNK):
+            b = min(n, a + _LAS_WRITE_CHUNK)
+            blk = xyz[a:b]
+            if positions_sink is not None:
+                positions_sink.write(blk)
+            record = laspy.ScaleAwarePointRecord.zeros(b - a, header=header)
+            record.x, record.y, record.z = blk[:, 0], blk[:, 1], blk[:, 2]
+            if cols["rgb8"] is not None:
+                rgb = cols["rgb8"][a:b].astype(np.uint16) * 256
+                record.red, record.green, record.blue = rgb[:, 0], rgb[:, 1], rgb[:, 2]
+            if intensity is not None:
+                record.intensity = intensity[a:b]
+            if ts_dim is not None:
+                record.gps_time = np.asarray(values[ts_dim["col"]][a:b], dtype=np.float64)
+            for ed in extra_dims:
+                if ed["slug"] == _MISS_SLUG and ed.get("col") is None:
+                    record[_MISS_SLUG] = cols["is_miss"][a:b].astype(np.float32)
+                else:
+                    record[ed["slug"]] = values[ed["col"]][a:b]
+            writer.write_points(record)
+            del record
+    return n, [{"slug": ed["slug"], "label": ed["label"]} for ed in extra_dims]
+
+
+def _load_pth_arrays(file_path: str) -> tuple[np.ndarray, Optional[np.ndarray], Optional[np.ndarray]]:
+    """(positions float64, colors 0..1 float32 or None, intensity or None) for the
+    flat path-based loaders (`_load_pointcloud_arrays`)."""
+    cols = _pth_read_columns(_Path(file_path))
+    colors = cols["rgb8"].astype(np.float32) / 255.0 if cols["rgb8"] is not None else None
+    intensity = cols["intensity"].astype(np.float32) if cols["intensity"] is not None else None
+    return cols["xyz"], colors, intensity
+
+
 # Scanner pose recovered from the most recent header-bearing conversion, keyed by
 # the absolute output LAS path. Written by `_pcd_to_las` (VIEWPOINT origin only),
 # `_e57_to_las` and `_ptx_to_las`; `create_cloud_session` pops it right after
@@ -33169,6 +33446,11 @@ def _source_to_las(source_path: _Path, ascii_format: Optional[str], work_dir: _P
         sink = positions_sink if positions_sink is not None else _PositionSink()
         _, extra_dims = _pcd_to_las(source_path, out, positions_sink=sink)
         return out, True, extra_dims, sink.result(), None
+    if ext == "pth":
+        out = work_dir / (source_path.stem + ".las")
+        sink = positions_sink if positions_sink is not None else _PositionSink()
+        _, extra_dims = _pth_to_las(source_path, out, positions_sink=sink)
+        return out, True, extra_dims, sink.result(), None
     if ext == "e57":
         out = work_dir / (source_path.stem + ".las")
         sink = positions_sink if positions_sink is not None else _PositionSink()
@@ -34494,6 +34776,55 @@ def _preview_pcd(file_path: str) -> PointCloudPreviewResponse:
     )
 
 
+def _preview_pth(file_path: str, max_rows: int) -> PointCloudPreviewResponse:
+    """Wizard preview of a PyTorch `.pth` point cloud. Parses only the pickle
+    (a few hundred bytes) plus the first `max_rows` rows of each tensor; the
+    columns are `_pth_column_plan`'s, so every slug shown is the slug written."""
+    try:
+        archive = pth_reader.PthArchive(file_path)
+    except pth_reader.PthError as e:
+        return PointCloudPreviewResponse(kind='pth', delimiter=None, has_header=True,
+                                         columns=[], sample_rows=[], warning=str(e))
+    with archive:
+        try:
+            plan = _pth_column_plan(archive)
+        except pth_reader.PthError as e:
+            return PointCloudPreviewResponse(kind='pth', delimiter=None, has_header=True,
+                                             columns=[], sample_rows=[], warning=str(e))
+        ck = plan["coord_key"]
+        # (header, role, label, slug, type_hint, values)
+        spec: List[tuple] = []
+        coord = pth_reader.read_array(archive, plan["points"][ck], max_rows)
+        for i, axis in enumerate("xyz"):
+            spec.append((f"{ck}[{i}]", axis, axis, '', 'float', coord[:, i]))
+        if plan["color_key"] is not None:
+            rgb = _pth_rgb8(pth_reader.read_array(archive, plan["points"][plan["color_key"]], max_rows))
+            for i, role in enumerate(("r255", "g255", "b255")):
+                spec.append((f"{plan['color_key']}[{i}]", role, role[0], '', 'integer', rgb[:, i]))
+        if plan["intensity_key"] is not None:
+            spec.append((str(plan["intensity_key"]), 'intensity', 'Intensity', '', 'float',
+                         _pth_column(archive, plan, plan["intensity_key"], None, max_rows)))
+        for f in plan["fields"]:
+            vals = _pth_column(archive, plan, f["col"], f["comp"], max_rows)
+            hint = ('categorical' if f["role"] == 'label'
+                    else 'integer' if f["kind"] in 'biu' else 'float')
+            header = f"{f['col']}[{f['comp']}]" if f["comp"] is not None else str(f["col"])
+            spec.append((header, f["role"], f["label"], f["slug"], hint, vals))
+
+    rows = min([len(v) for *_, v in spec] or [0])
+    sample_rows = [[(f"{float(v[r]):.6g}" if np.asarray(v).dtype.kind == 'f' else str(v[r]))
+                    for *_, v in spec] for r in range(rows)]
+    columns = [PreviewColumn(index=i, header_name=h, detected_role=role, suggested_label=label,
+                             suggested_slug=slug, type_hint=hint, remappable=False)
+               for i, (h, role, label, slug, hint, _v) in enumerate(spec)]
+    notes = []
+    if plan["skipped"]:
+        notes.append("Not per-point, so not imported: " + ", ".join(plan["skipped"]) + ".")
+    return PointCloudPreviewResponse(kind='pth', delimiter=None, has_header=True,
+                                     columns=columns, sample_rows=sample_rows,
+                                     warning=" ".join(notes) or None)
+
+
 def _preview_las(file_path: str, max_rows: int) -> PointCloudPreviewResponse:
     import laspy
     columns: List[PreviewColumn] = []
@@ -35014,6 +35345,8 @@ def preview_pointcloud(request: PointCloudPreviewRequest) -> PointCloudPreviewRe
             resp = _preview_ply(str(source))
         elif ext == 'pcd':
             resp = _preview_pcd(str(source))
+        elif ext == 'pth':
+            resp = _preview_pth(str(source), max_rows)
         elif ext == 'e57':
             resp = _preview_e57(str(source))
         elif ext == 'ptx':
@@ -48430,10 +48763,24 @@ def _load_cloud_for_segmentation(
             scalars["b255"] = (colors[:, 2] * 255.0).astype(np.float32)
         return xyz, scalars, []
 
+    if ext == "pth":
+        cols = _pth_read_columns(source_path)
+        scalars = {}
+        if cols["rgb8"] is not None:
+            for i, c in enumerate(("r255", "g255", "b255")):
+                scalars[c] = cols["rgb8"][:, i].astype(np.float32)
+        if cols["intensity"] is not None:
+            scalars["intensity"] = cols["intensity"].astype(np.float32)
+        extra_dims = []
+        for f in cols["fields"]:
+            scalars[f["slug"]] = f["values"].astype(np.float32)
+            extra_dims.append({"col": f["slug"], "slug": f["slug"], "label": f["label"]})
+        return cols["xyz"], scalars, extra_dims
+
     raise HTTPException(
         status_code=400,
         detail=(f"segment_trees/apply: unsupported source extension .{ext}. "
-                f"Supported: {sorted(_PANDAS_EXTENSIONS | _OPEN3D_EXTENSIONS)}"),
+                f"Supported: {sorted(_PANDAS_EXTENSIONS | _OPEN3D_EXTENSIONS | {'pth'})}"),
     )
 
 

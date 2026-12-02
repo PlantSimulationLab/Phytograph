@@ -10,6 +10,7 @@
 | `.ply` | ✅ | ✅ | **Import** preserves arbitrary scalar fields; **export** offers a field picker, so any scalar column — including [normals](#normals) — can be written alongside x/y/z and RGB. Structured/organized PLYs recover sky/miss points (see below). |
 | `.ptx` | ✅ | ✅ | Leica Cyclone's structured-scan ASCII format (also written by RiSCAN and FARO). A **multi-block** `.ptx` imports as one scan per block, each with its own pose. Carries intensity and RGB, and recovers **sky/miss points** from the grid (see below), so **single-return** LAD works. **Not for multi-return data:** one line per grid cell means each pulse is collapsed to a single echo, and the fixed schema has no room for `timestamp` / `target_index` / `target_count`, so the scan re-imports as genuinely single-return with no warning — which biases LAD high ([see below](#multi-return-data-and-ptx)). Export is per-object via the batch export's **Data only** mode; PTX always writes the full grid with no-return cells left empty, so misses round-trip whether or not the *write misses* box is ticked. |
 | `.pcd` | ✅ | ✅ | Point Cloud Data format (PCL), ASCII. Parsed via Open3D, which drops non-standard scalar fields — so **export carries position and color only** and shows no field picker. Color is packed into a single `rgb` field, as the format requires. Use `.ply` or `.las` to keep intensity and scalars. |
+| `.pth` | ✅ | — | **PyTorch** point cloud, as saved by `torch.save` for deep-learning datasets (Pointcept / Point Transformer layout): a dict of per-point tensors such as `coord`, `color`, `normal`, `segment`, `instance`. Every per-point tensor is imported, and integer label tensors arrive as **Labels** (see [below](#pytorch-pth)). Read without PyTorch and without running the file's pickle code. **Import only.** |
 | `.riproject` | ✅ | — | RIEGL **raw scanner project** — a *directory* of scan positions, not a file. Windows, Linux (x86_64) and macOS, and needs a user-supplied RiVLib (plus Docker on macOS only, where RiVLib has no native build): see **[Import a RIEGL project](../workflows/import-riegl-project.md)**. Carries reflectance, amplitude, deviation and per-pulse return numbering; scans arrive **unregistered**, though each position can be **leveled** using the instrument's own inclinometer (tilt only — not aligned to north or to each other); sky/miss points are recovered from the scanner's per-shot record, so LAD works (on Windows and Linux that recovery needs a C++ compiler; the scan imports without one, but with no sky shell). |
 | `.PROJ` | ✅ | — | RIEGL **on-instrument project** from a newer scanner (e.g. VZ-2000i) — also a *directory*. Same requirements and same columns as `.riproject`, but it also carries the instrument's **own registration**, so scans can land already aligned, level and north-oriented. Registration is often partial; each position reports whether it was registered or only placed from a meter-level prior. The `.rdbx` files beside each `.rxp` are not used. |
 | `.xyz` / `.txt` | ✅ | ✅ | Whitespace-separated. First three columns = x, y, z. |
@@ -160,6 +161,39 @@ empty pixels of an organized cloud) are dropped. A `binary_compressed` PCD
 cannot be streamed, so it is read through open3d and carries position and
 color only. `.las`/`.laz` clouds retain their native extra dimensions.
 
+<a id="pytorch-pth"></a>
+`.pth` files are PyTorch `torch.save` archives holding one scene as a dict of
+per-point tensors, the layout Pointcept and Point Transformer datasets use.
+The positions are the first `(N, 3)` tensor named `coord` (or `coords`, `xyz`,
+`points`, `pos`, `positions`, `vertices`); a bare tensor works too. If the
+position tensor has more than three columns, the extra ones become scalar
+fields (`coord_3`, …). The other keys map like this:
+
+- `color` / `colors` / `rgb` become color. Values of at most 1 are read as
+  0–1, larger ones as 0–255.
+- `normal` / `normals` become `nx`/`ny`/`nz`.
+- `strength` / `intensity` / `reflectance` become intensity.
+- Every other per-point tensor becomes a scalar field under its own name. An
+  `(N, k)` tensor with up to 16 columns becomes `name_0` … `name_k-1`; a wider
+  one is not imported.
+- Integer tensors whose names look like class or instance ids (`segment`,
+  `semantic…`, `instance…`, `label`, `class`, …) are offered as **Labels**, so
+  they color as discrete classes. Negative ids such as Pointcept's `-1` ignore
+  label are kept. 64-bit integers are stored as 32-bit when they fit.
+- Tensors that are not one value per point are named in a note in the import
+  wizard and not imported. Non-tensor entries (a `scene_id` string, say) are
+  skipped.
+
+The archive is decoded directly, without PyTorch, and only tensors, NumPy
+arrays and plain containers are accepted from its pickle. A file that would
+run other code is refused, and so is a model checkpoint (it has no point
+positions) or a file in PyTorch's pre-1.6 format (re-save it with a current
+PyTorch). Coordinates are imported **as stored**. Datasets prepared for
+training are often centered, rotated and scaled to unit size per scene. The
+transform that undoes that lives in the dataset's own files (a manifest, say),
+not in the `.pth`, so Phytograph can't apply it, and the unit control can only
+rescale the whole cloud.
+
 Point positions keep the **source file's own precision** for every format,
 `.e57` included. Scalar fields keep their source type too: an `int` PLY
 property, a PCD `I4` field or a LAS `double` extra dimension is held exactly,
@@ -203,7 +237,7 @@ asked:
 | **E57** | Fixed by the spec | Always meters; the format has no other option |
 | **RIEGL** `.rxp` / `.riproject` | Fixed by the format | Always meters (scanner-local) |
 | **PTX** | No | Defaults to meters; change it in the wizard |
-| **PLY / PCD** | No | Defaults to meters; change it in the wizard |
+| **PLY / PCD / PTH** | No | Defaults to meters; change it in the wizard |
 | **ASCII** (`.xyz`, `.csv`, `.txt`, `.pts`, `.asc`, `.ascii`) | No | Defaults to meters; change it in the wizard |
 
 A LAS/LAZ **without** a CRS carries no unit either, and is treated like the
@@ -789,6 +823,7 @@ file *doesn't* record is left at its default (blank), exactly as before.
 | `.pcd` | ✅ `VIEWPOINT`, when non-identity | — | — | — |
 | `.las` / `.laz` | — | — | — | — |
 | `.ply` | — | — | — | — |
+| `.pth` | — | — | — | — |
 | ASCII (`.xyz`, …) | — | — | — | — |
 
 - **E57** is the richest source: each scan's pose (origin + rotation) is applied

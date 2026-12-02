@@ -795,6 +795,7 @@ export const POINT_CLOUD_FORMATS = [
   { ext: '.pts', name: 'PTS', desc: 'Points format' },
   { ext: '.asc', name: 'ASC', desc: 'ASCII point cloud' },
   { ext: '.ascii', name: 'ASCII', desc: "RiSCAN PRO's ASCII export, treated like .xyz" },
+  { ext: '.pth', name: 'PTH', desc: 'PyTorch point dict (Pointcept / Point Transformer)' },
 ];
 
 export const MESH_FORMATS = [
@@ -1427,6 +1428,15 @@ export async function parsePointCloud(file: File): Promise<PointCloudData> {
         `"${file.name}" is a PTX structured scan, which has to be read from disk ` +
         `so its scan grid and scanner pose can be recovered. Drag the file in, or ` +
         `use File → Import — a PTX with no file path can't be imported.`,
+      );
+
+    case 'pth':
+      // A torch.save archive (zip + pickle) is decoded only by the backend,
+      // which reads it without torch and without executing the pickle.
+      throw new Error(
+        `"${file.name}" is a PyTorch point cloud, which has to be read from disk ` +
+        `by the backend. Drag the file in, or use File → Import — a .pth with no ` +
+        `file path can't be imported.`,
       );
 
     case 'xml':

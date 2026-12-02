@@ -36,6 +36,8 @@ export const FEEDBACK_EMAIL = 'baileylabshared@gmail.com';
 export const IMPORTABLE_EXTENSIONS = [
   // point clouds
   'las', 'laz', 'e57', 'ptx', 'ply', 'pcd', 'xyz', 'txt', 'csv', 'pts', 'asc', 'ascii',
+  // PyTorch tensor dict (Pointcept / Point Transformer datasets)
+  'pth',
   // meshes (ply already listed)
   'obj', 'stl',
   // skeletons
