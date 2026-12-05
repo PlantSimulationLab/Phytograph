@@ -689,8 +689,9 @@ class Backend:
         reads ``.rxp``. On Windows and Linux the backend calls it directly; on macOS
         it runs the Linux build in Docker, in a reader image built locally from
         your RiVLib download (:meth:`build_riegl_reader`). Keys include
-        ``available``, ``runtime`` (``"docker"`` or ``"native"``), ``docker_state``,
-        ``image_built`` and ``reason`` (why it is unavailable).
+        ``available``, ``runtime`` (``"docker"`` or ``"native"``), ``image_built`` and
+        ``reason`` (why it is unavailable); under the Docker runtime also
+        ``docker_state``.
 
         rivlib_path : path, optional
             Your RiVLib download. Default: ``PHYTOGRAPH_RIVLIB_PATH``, then the

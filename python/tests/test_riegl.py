@@ -15,8 +15,12 @@ from phytograph.errors import PhytographError
 
 def test_riegl_status_reports_the_settings_fields(backend):
     st = backend.riegl_status()
-    for key in ("available", "platform_supported", "runtime", "docker_state", "reason"):
+    for key in ("available", "platform_supported", "runtime", "reason"):
         assert key in st, f"riegl_status() lacks {key!r}: {sorted(st)}"
+    # Only the Docker runtime (macOS) has a daemon to report on; Windows and Linux
+    # call RiVLib directly and their status carries no docker_state.
+    if st["runtime"] == "docker":
+        assert "docker_state" in st, f"riegl_status() lacks 'docker_state': {sorted(st)}"
     assert isinstance(st["available"], bool)
     assert isinstance(st["reason"], str) and st["reason"]
 
