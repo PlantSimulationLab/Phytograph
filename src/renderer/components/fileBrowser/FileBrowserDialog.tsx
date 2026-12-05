@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import {
   AlertTriangle, ArrowUp, ChevronLeft, ChevronRight, Clock, Cloud,
   File as FileIcon, Folder, HardDrive, House, Monitor, Search, X,
@@ -184,20 +185,26 @@ export function FileBrowserDialog({
       return;
     }
     if (seq !== navSeq.current) return; // a later navigation won
-    setBusy(false);
     locRef.current = res.dir; // the resolved spelling (a typed file -> its folder)
-    setListing(res);
-    // Don't overwrite what the user is typing in the path bar. Checking focus
-    // HERE is not enough: the update commits a moment later, and if the user
-    // focused the bar and selected its text in between, the commit puts the
-    // caret at the end and their typing is appended to the old path (seen as
-    // '<start folder>/Users/...'). So a listing may rewrite the bar only if
-    // the bar has not been focused since this navigation began.
-    if (opts.fromPathBar || pathFocusSeq.current < seq) setPathDraft(res.dir);
-    setQuery('');
     const hit = select && res.ok ? res.entries.find((e) => e.name === select) : undefined;
-    setSel(hit ? { selected: [hit.path], anchor: hit.path, focus: hit.path } : EMPTY_SELECTION);
-    setScrollTop(0);
+    // Don't overwrite what the user is typing in the path bar. If a rewrite
+    // lands after they focused the bar and selected its text, it drops the
+    // selection, so their typing is appended to the old path (seen as
+    // '<start folder>/Users/...'). So a listing may rewrite the bar only if
+    // the bar is not focused now and has not been since this navigation began
+    // (they may have typed and clicked away). The check and the DOM write
+    // must happen in ONE task: a batched update commits in a later task, so a
+    // focus+select that lands in between still sees the bar rewritten, which
+    // is how this kept failing E2E under load after the seq check was added.
+    flushSync(() => {
+      setBusy(false);
+      setListing(res);
+      const barFocused = document.activeElement === pathInputRef.current;
+      if (opts.fromPathBar || (pathFocusSeq.current < seq && !barFocused)) setPathDraft(res.dir);
+      setQuery('');
+      setSel(hit ? { selected: [hit.path], anchor: hit.path, focus: hit.path } : EMPTY_SELECTION);
+      setScrollTop(0);
+    });
     if (listRef.current) listRef.current.scrollTop = 0;
   }, [api]);
 
