@@ -15,7 +15,10 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync, unlinkSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { hashBackendSources, hashLibhelios, pyheliosSubmoduleRevisions } from './backend-version.mjs';
+import {
+  BUNDLED_EXTRA_DIRS, BUNDLED_EXTRA_SOURCES, BUNDLED_SOURCE_DIRS,
+  hashBackendSources, hashLibhelios, pyheliosSubmoduleRevisions,
+} from './backend-version.mjs';
 
 const MAIN_PY = join(process.cwd(), 'backend-api', 'main.py');
 
@@ -235,4 +238,34 @@ describe('hashBackendSources — PyHelios inputs', () => {
   it('is deterministic — the same tree hashes identically', () => {
     expect(hashBackendSources()).toBe(hashBackendSources());
   });
+});
+
+// The workflows restore the PyInstaller bundle from a cache keyed on
+// hashFiles(...), and then check:backend recomputes the sources digest. A digest
+// input the key leaves out turns every commit touching only that input into a
+// red CI run (the cache hands back the previous bundle and the check rejects
+// it), and in release.yml, which has no such check after a restore, into a
+// stale shipped binary. python/phytograph and backend-api/ml were both missing
+// from all three keys until a client-only commit failed CI's prepare job.
+describe('backend cache keys cover every bundle-digest input', () => {
+  const inputDirs = [
+    ...BUNDLED_SOURCE_DIRS.map((d) => (d ? `backend-api/${d}` : 'backend-api')),
+    ...BUNDLED_EXTRA_DIRS,
+  ];
+  const keyGlobs = (file) => {
+    const yml = readFileSync(join(process.cwd(), '.github', 'workflows', file), 'utf8');
+    const line = yml.split('\n').find((l) => /backend-\$\{\{ runner\.os \}\}/.test(l) && l.includes('hashFiles('));
+    expect(line, `${file}: no backend cache key with hashFiles(...)`).toBeTruthy();
+    return [...line.match(/hashFiles\(([^)]*)\)/)[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  };
+  const covers = (globs, dir) => globs.some((g) =>
+    g === `${dir}/*.py` || (g.endsWith('/**/*.py') && (dir + '/').startsWith(g.slice(0, -'**/*.py'.length))));
+
+  for (const file of ['ci.yml', 'platform.yml', 'release.yml']) {
+    it(`${file} hashes every bundled source directory and file`, () => {
+      const globs = keyGlobs(file);
+      for (const dir of inputDirs) expect(covers(globs, dir), `${file} key misses ${dir}/*.py`).toBe(true);
+      for (const f of BUNDLED_EXTRA_SOURCES) expect(globs, `${file} key misses ${f}`).toContain(f);
+    });
+  }
 });

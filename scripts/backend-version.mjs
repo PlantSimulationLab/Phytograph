@@ -60,7 +60,7 @@ export const BACKEND_LIBHELIOS_HASH_FILE = 'phytograph_backend_libhelios.sha256'
 // pointless 10-minute rebuilds.
 // The walk is NOT recursive, so every bundled subpackage must be listed; a
 // new one left out here (as ml/ nearly was) is invisible to the check.
-const BUNDLED_SOURCE_DIRS = [
+export const BUNDLED_SOURCE_DIRS = [
   '', 'qsm', 'qsm/validation', 'vendor/treeiso', 'ml', 'ml/data', 'ml/models',
 ];
 
@@ -111,7 +111,7 @@ const LIBHELIOS_NAME =
 // the miss-recovery DLL built on the user's machine.
 //
 // Paths are relative to the repo root, and hashed under that spelling.
-const BUNDLED_EXTRA_SOURCES = [
+export const BUNDLED_EXTRA_SOURCES = [
   'docker/riegl/rxp_reader.py',
   'docker/riegl/rxp_shim.cpp',
   'docker/riegl/rxpshim.def',
@@ -120,7 +120,7 @@ const BUNDLED_EXTRA_SOURCES = [
 // Bundled Python packages that live outside backend-api/, walked like
 // BUNDLED_SOURCE_DIRS (non-recursive, .py only). The scripting client runs
 // inside the engine in one-shot mode (backend-api/oneshot.py).
-const BUNDLED_EXTRA_DIRS = ['python/phytograph'];
+export const BUNDLED_EXTRA_DIRS = ['python/phytograph'];
 
 export function backendBundleDir() {
   return join(root, 'resources', 'phytograph_backend');
