@@ -22801,9 +22801,10 @@ def _qsm_part_name(src: "PointSource", index: int) -> str:
     session's source file's, else its position in the selection."""
     path = src.source_path or ""
     if not path and src.session_id:
-        with _cloud_session_lock:
-            sess = _cloud_sessions.get(src.session_id)
-            path = getattr(sess, "source_path", "") or ""
+        # Through the lookup chokepoint, so a spilled session still names itself;
+        # the caller has just read the source, so it is resident and this is cheap.
+        sess = _peek_cloud_session(src.session_id)
+        path = getattr(sess, "source_path", "") or ""
     stem = os.path.splitext(os.path.basename(path))[0] if path else ""
     return stem or f"scan {index + 1}"
 

@@ -48,8 +48,11 @@ TOOLS = [
     (pg.Cloud.denoise, main.SessionDenoiseRequest, {}, {}),
     (pg.Cloud.tree_inventory, main.TreeInventoryRequest, {}, {}),
     (pg.Cloud.tree_qsms, main.TreeQSMRequest, {}, {}),
-    (pg.Cloud.qsm, main.QSMBuildRequest, {"also": "sources"},
-     {k: v for k, v in _INPUT.items() if k != "sources"}),
+    (pg.Cloud.qsm, main.QSMBuildRequest, {"also": "sources"}, {
+        **{k: v for k, v in _INPUT.items() if k != "sources"},
+        "point_part_sizes": "splits inline `points` by scan; the client sends `sources`",
+        "point_part_names": "goes with point_part_sizes",
+    }),
     (pg.Cloud.skeleton, main.SkeletonRequest, {"max_points": "source.max_points"}, {
         **_INPUT, "dominant_axis": "legacy, unused by the algorithm",
     }),
