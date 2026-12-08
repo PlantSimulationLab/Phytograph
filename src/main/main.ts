@@ -8,6 +8,10 @@ import { registerIpc } from './ipc.js';
 import { authorizeOpenPaths, extractFilePathsFromArgv } from './openPaths.js';
 import { installApplicationMenu, applyMenuState } from './menu.js';
 import { setupAutoUpdater, setInstallConfirm, setInstallAborted } from './updater.js';
+import { detectPendingMacInstall } from './pendingMacUpdate.js';
+import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { homedir } from 'node:os';
 import { IPC, type FileDropPayload, type MenuStatePayload, type SceneDirtyPayload } from '../shared/ipc.js';
 import { setSceneDirty, resetSceneDirty, shouldAllowClose, currentSceneDirty } from './quitConfirm.js';
 import { RENDERER_DEV_PORT, EXPECTED_BACKEND_VERSION } from '../shared/constants.js';
@@ -170,12 +174,71 @@ let mainWindow: BrowserWindow | null = null;
 // handleOpenPaths(), which queues anything that arrives before the renderer is
 // ready (the window/backend take ~10-20s) and flushes on IPC.RendererReady.
 
+// A launch during a macOS update install must get out of the way. After
+// "Restart now" the app is gone for ~30-90 s while ShipIt verifies and swaps the
+// bundle, and ShipIt CANCELS the update if any instance is running when it goes
+// to swap — so clicking the Dock icon in that window used to relaunch the old
+// version, cancel the update, and re-offer it (see pendingMacUpdate.ts). Quit
+// before the backend or a window exists; ShipIt reopens the app when it's done.
+// The notice closes itself: a dialog left open would keep this instance alive
+// and cancel the update exactly as before.
+const PENDING_UPDATE_NOTICE_MS = 3000;
+let exitingForPendingUpdate = false;
+if (!isE2E && app.isPackaged && process.platform === 'darwin') {
+  let result;
+  try {
+    result = detectPendingMacInstall({
+      homeDir: homedir(),
+      bundleId: 'com.phytograph.app',
+      currentVersion: app.getVersion(),
+      probe: {
+        readFile: (p) => {
+          try {
+            return readFileSync(p, 'utf8');
+          } catch {
+            return null;
+          }
+        },
+        launchctlList: (label) => {
+          const r = spawnSync('/bin/launchctl', ['list', label], { encoding: 'utf8', timeout: 2000 });
+          return r.status === 0 ? r.stdout : null;
+        },
+      },
+    });
+  } catch (err) {
+    result = { pending: false, reason: `probe failed: ${String(err)}` };
+  }
+  if (result.pending) {
+    exitingForPendingUpdate = true;
+    log.warn(`[updater] ${result.reason}; this launch exits so the install can finish.`);
+    const version = 'updateVersion' in result && result.updateVersion ? ` v${result.updateVersion}` : '';
+    void app.whenReady().then(async () => {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), PENDING_UPDATE_NOTICE_MS);
+      try {
+        await dialog.showMessageBox({
+          type: 'info',
+          buttons: ['OK'],
+          title: 'Update in progress',
+          message: `Phytograph${version} is still being installed.`,
+          detail: 'It will reopen on its own when the update finishes.',
+          signal: ctrl.signal,
+        });
+      } catch {
+        // Aborted by the timer, or no dialog could be shown: exit either way.
+      }
+      clearTimeout(timer);
+      app.exit(0);
+    });
+  }
+}
+
 // Single-instance lock: the user's chosen behavior is "import into the existing
 // window" rather than spawning a second app (each would launch its own Python
 // backend). Skipped under E2E — the Playwright suite launches several apps that
 // all run `electron .` from the same userData dir, so a lock would make every
 // app after the first quit immediately and break the suite.
-if (!isE2E) {
+if (!isE2E && !exitingForPendingUpdate) {
   const gotLock = app.requestSingleInstanceLock();
   if (!gotLock) {
     // Another Phytograph instance already owns the lock (both share the same
@@ -507,6 +570,8 @@ async function restartBackendAndReload(): Promise<void> {
 }
 
 app.whenReady().then(async () => {
+  // Leave everything to ShipIt: no backend, no window (see exitingForPendingUpdate).
+  if (exitingForPendingUpdate) return;
   // Override the dev Dock icon (node_modules/electron ships generic Electron
   // artwork). icon-dock.png pads the logo into a 1024x1024 canvas at the
   // ~80% safe-area size macOS expects, so it doesn't appear oversized next

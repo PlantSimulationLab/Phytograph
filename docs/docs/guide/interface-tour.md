@@ -267,7 +267,10 @@ installs the update, and reopens it. The pill
 switches to *Restarting to install the update…* first, and on macOS it
 stays up for several seconds while the new version is unpacked before
 the window closes — that pause is normal. The window is then gone for
-up to a minute. Choosing **Later** keeps the downloaded update and
+up to a minute. You don't need to reopen it yourself. If you click the
+Phytograph icon while the update is still installing on macOS, a short
+*Update in progress* notice appears and that copy closes again, so the
+install can finish. Choosing **Later** keeps the downloaded update and
 installs it the next time you quit.
 
 ## Command palette
