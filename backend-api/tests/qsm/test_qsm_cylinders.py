@@ -36,7 +36,7 @@ from qsm.skeleton import extract_skeleton
 from qsm.validation.metrics import radius_agreement
 from qsm.validation.overlay import render_overlay
 from qsm.validation.resample import centerline_samples
-from qsm.validation.synthetic import sample_cloud, simple_tree
+from qsm.validation.synthetic import headed_tree, sample_cloud, simple_tree
 
 ARTIFACTS = Path(__file__).parent / "_artifacts"
 
@@ -301,9 +301,9 @@ def test_no_fitted_cylinder_grossly_longer_than_provisional():
 
 def test_child_shoots_are_connected_to_their_parent():
     """Every child shoot's base cylinder must sit ON its parent (physical
-    connection). The skeleton attaches them exactly, but the independent per-
-    cylinder fit drifts the shared node a few cm apart; the Phase-D reconnection
-    pass must snap it back so branches don't float off the trunk."""
+    connection). The skeleton attaches them exactly, and the fit must not move
+    them apart (it once took each cylinder's own fitted axis, which floated
+    child branches a few cm off the trunk)."""
     gt, cloud, prov, fitted = _provisional_and_fitted()
     bid = fitted.cylinder_by_id()
 
@@ -327,6 +327,61 @@ def test_child_shoots_are_connected_to_their_parent():
         assert gap < 1e-6, f"child shoot {s.shoot_id} base floats {gap:.4f} m off parent"
         n_checked += 1
     assert n_checked > 0  # the fixture actually has child shoots
+
+
+def _noisy_one_sided_fit():
+    """A scan the fit finds hard: 3 mm range noise, each branch seen from one side
+    only, about as sparse as a 60 000-point tree. Before the fit kept the skeleton's
+    endpoints, its joints opened a median 11 mm (max 57 mm) and it summed to 0.83 of
+    the true length while the skeleton held 0.94."""
+    gt = headed_tree()
+    cloud = sample_cloud(gt, seed=7, points_per_m2=4000, noise_sigma=0.003,
+                         occlusion_arc=np.pi / 2)
+    prov = segments_to_qsm(extract_skeleton(cloud))
+    return gt, prov, fit_qsm_cylinders(prov, cloud)
+
+
+def _within_shoot_gaps(q):
+    by = {c.cyl_id: c for c in q.cylinders}
+    return [float(np.linalg.norm(c.start - by[c.parent_id].end))
+            for c in q.cylinders
+            if c.parent_id in by and by[c.parent_id].shoot_id == c.shoot_id]
+
+
+@pytest.mark.parametrize("fixture", ["clean", "noisy_one_sided"])
+def test_consecutive_cylinders_of_a_shoot_share_their_joint(fixture):
+    """A shoot is ONE connected chain: each cylinder starts exactly where the one
+    before it on the same shoot ends. Every consumer that measures along a shoot
+    (shoot lengths, total length, laterals per meter, branch curvature, the CSV
+    export) reads the cylinders as given; the viewer used to hide the gaps by
+    averaging each joint, so only the data was broken. On a real walnut scan the
+    joints had opened a median 18 mm and the QSM read 82 m of a 104 m tree."""
+    if fixture == "clean":
+        _, _, _, fitted = _provisional_and_fitted()
+    else:
+        _, _, fitted = _noisy_one_sided_fit()
+    gaps = _within_shoot_gaps(fitted)
+    assert len(gaps) > 50  # the fixture has real chains to check
+    worst = max(gaps)
+    assert worst < 1e-9, (
+        f"{sum(g > 1e-9 for g in gaps)} of {len(gaps)} joints open, worst {worst * 1e3:.1f} mm")
+
+
+def test_fit_keeps_the_skeleton_geometry_and_length():
+    """The fit sets radii, never endpoints: a cylinder about as long as its branch
+    is thick does not pin down an axis direction, and taking the fitted axis cost
+    each cylinder cos(tilt) of its span. So the fitted QSM's geometry is the
+    skeleton's exactly, and its length holds against the truth on a noisy,
+    one-sided scan (0.94 of the true length here; the fitted axes gave 0.83)."""
+    gt, prov, fitted = _noisy_one_sided_fit()
+    pb = prov.cylinder_by_id()
+    for c in fitted.cylinders:
+        assert np.array_equal(c.start, pb[c.cyl_id].start), f"cyl {c.cyl_id} start moved"
+        assert np.array_equal(c.end, pb[c.cyl_id].end), f"cyl {c.cyl_id} end moved"
+    assert fitted.meta["n_fitted"] > 0.5 * len(fitted.cylinders)  # the fits did run
+    true_len = sum(c.length for c in gt.cylinders)
+    fit_len = sum(c.length for c in fitted.cylinders)
+    assert fit_len / true_len >= 0.90, f"QSM length {fit_len:.2f} m of a true {true_len:.2f} m"
 
 
 def test_divergence_guard_rejects_relocated_fit():

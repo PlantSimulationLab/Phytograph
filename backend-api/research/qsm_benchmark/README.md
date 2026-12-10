@@ -418,3 +418,59 @@ Timed: Phytograph and TreeQSM in-process (reconstruction only); AdTree and
   −9%). Its default output has no branch grouping (section_id unique per
   segment) and no ranks; AdTree exports a skeleton graph without branch ids or
   order, and a branch mesh in thousands of unjoined pieces.
+
+## Cylinders keep the skeleton's endpoints (v4, 2026-12-09)
+
+`fit_qsm_cylinders` used to give an accepted fit's cylinder the endpoints of its
+own fitted axis (the skeleton nodes projected onto it). A cylinder is about as
+long as its branch is thick, so the axis direction is barely constrained: on a
+real walnut scan (Heliades walnut calibration, 60k points) fitted axes leaned a
+median 36 deg off the skeleton, joints within a shoot opened a median 18 mm, and
+the cylinders summed to 82 m of a 104 m skeleton. Against the Helios ground
+truth, over spans matched to one true shoot, the skeleton chain reads
+1.001–1.009 of the true length, the fitted cylinders 0.67–0.97 (code 9a597c4)
+and the midpoint-joined path 1.015–1.035; the skeleton chord is within 2–3 deg
+of the true tangent, the fitted axes 10–50 deg. Rings fitted to the full walnut
+cloud (109 joints on the leader and six scaffolds) step 4.9 mm across a joint
+and 5.7 mm within a cylinder, while the fitted ends stepped 15.8 mm. The fit
+now sets radii only. `--fit-variant fitends` restores the old geometry
+(reproduces v3 exactly, checked on both datasets below).
+
+Final radii barely move (Stage E reads lengths through growth length and
+distance from base): median new/old 1.000 for anchored and inferred cylinders on
+the walnut Helios runs, 10th-90th percentile 0.99-1.00 on the real walnut, and
+volume-weighted +0.4% there under 9a597c4. Nearly every change below is length.
+Volume rises more than total length (walnut_6y noisy full: length +4%, volume
++28%) because the old axes shortened the thick cylinders most.
+
+### Demol (`results/demol_v4*.csv`; control = `v4_fitends`)
+
+| Config | before | after |
+|---|---|---|
+| app | −6.7% (MAPE 7.1, CCC 0.97) | −4.7% (MAPE 7.0, CCC 0.98) |
+| full | −3.8% (MAPE 7.7, CCC 0.98) | +2.3% (MAPE 8.5, CCC 0.99, rRMSE 11.2 → 9.7) |
+
+Every density, after (bias / MAPE / CCC): n30 −6.4 / 8.2 / 0.96; app −4.7 /
+7.0 / 0.98; r60 (the app's seeded random thinning) −4.0 / 7.1 / 0.98; n120
+−1.5 / 7.3 / 0.98; n250 +1.0 / 8.7 / 0.98; full +2.3 / 8.5 / 0.99; vox10 +3.3 /
+8.3 / 0.99; vox20 +3.1 / 8.8 / 0.99; vox40 −1.5 / 7.7 / 0.98. Spread 9.7 points
+(v3 5.5). Larch is most of it: +14 to +21% from n250 up. DBH unchanged.
+
+By species, app / full after: ash +0.9 / +6.6%, beech −1.4 / +5.8%, larch
+−1.3 / +17.9% (CCC 0.97 / 0.87; was +10.1%, 0.95 at full), pine A −12.2 /
+−8.0%, pine B −5.4 / +1.7%. The app-to-full spread grew from 2.9 to 7.0 points.
+
+### Synthetic trees (`results/helios_v4*_per_run.csv`)
+
+Volume bias before → after, app / full: hi +0.5 → +4.6% / +15.4 → +21.8%; lo
+−3.2 → +0.1% / +8.8 → +13.8%; hinoisy +12.1 → +20.8% / −2.2 → +10.9%. Median
+recon/true length rises 1–6% in every cell (hi full 0.85 → 0.91). The
+length-weighted branch radius error rises (hinoisy full +20% → +66%) because
+cylinders whose fitted radius was already inflated now count over their full
+span, not because their radii grew. Stem diameter, centerline error and rank
+accuracy are within a few points (rank on hinoisy full 0.66 → 0.62).
+
+Reading: the shortening was hiding part of the radius inflation the fit has
+on noisy and dense input (the 1–2 cm class reads +140 to +230% in both
+variants). The radius thresholds were tuned with the short lengths in place
+and have not been retuned.

@@ -283,7 +283,7 @@ to keep a QSM: that file imports straight back into Phytograph (see
     cap faces buried inside the joints.
 
     Consequently the mesh formats carry **per-node** radii, not one radius per
-    cylinder. If you need the raw fitted cylinder parameters (each with its own
+    cylinder. If you need the per-cylinder parameters (each with its own
     single radius, start, and end), export **CSV** — that's the format that
     preserves them.
 
@@ -408,6 +408,15 @@ them, and the hard-coded parameters you can't see in the UI.
    cylinder also gets two quality numbers: **surface coverage** (`surf_cov`
    — what fraction of its surface the scanner actually saw; low means
    one-sided/occluded) and **mad** (mean fit residual).
+
+    The fit sets each cylinder's **radius only**. Its axis stays on the
+    skeleton, so consecutive cylinders of a shoot share their joints and a
+    shoot is one connected chain whose length is the skeleton's. A cylinder is
+    about as long as its branch is thick, which barely constrains a fitted
+    axis direction: taking the fitted axes tilted cylinders a median 36° off
+    the branch on a real walnut scan, opened a gap at every joint, and summed
+    to 82 m of a 104 m tree. On synthetic walnuts with known geometry the
+    skeleton's length along each resolved branch is within 1% of the truth.
 
     Cylinders are fitted from the base outward, and a branch's fit is
     **bounded by the wood it grows from**: under area-preserving branching a

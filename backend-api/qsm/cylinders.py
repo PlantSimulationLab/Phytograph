@@ -235,9 +235,10 @@ def fit_cylinder(
     provisional (skeleton) cylinder. Returns None if there are too few points;
     otherwise a ``_FitResult`` (which may be flagged ``reliable=False``).
 
-    The fitted axis is re-projected onto the seed segment's axial extent so the
-    cylinder keeps its place along the shoot (we re-fit radius + local axis tilt,
-    not the segment's length / endpoints).
+    The seed endpoints are projected onto the fitted axis, and the result's
+    ``start``/``end`` are that segment: the frame the radius and the quality
+    metrics (SurfCov, angular coverage, band points) are measured in. The QSM
+    does NOT take them as the cylinder's geometry; see ``fit_qsm_cylinders``.
     """
     opts = opts or CylinderFitOptions()
     P = np.asarray(points, dtype=np.float64)
@@ -489,9 +490,24 @@ def fit_qsm_cylinders(
     opts: CylinderFitOptions | None = None,
 ) -> QSM:
     """Replace provisional cylinder radii in ``qsm`` with point-cloud fits, and
-    populate ``surf_cov`` / ``mad`` per cylinder. Topology, shoot membership, and
-    rank are preserved exactly -- only ``radius``, ``start``, ``end`` (axial
-    re-fit), ``surf_cov`` and ``mad`` change.
+    populate ``surf_cov`` / ``mad`` per cylinder. Topology, shoot membership,
+    rank AND GEOMETRY are preserved exactly -- only ``radius``, ``surf_cov``,
+    ``mad`` and the measured/anchor flags change.
+
+    Every cylinder keeps the skeleton's endpoints, so consecutive cylinders share
+    their nodes and a shoot is one connected chain. Taking the fitted axis
+    instead used to project each shared node onto two independently fitted axes,
+    leaving a gap at every joint and each cylinder only cos(tilt) of its span. A
+    cylinder is about as long as its branch is thick, so its axis direction is
+    barely constrained: on a real walnut scan the fitted axes leaned a median 36
+    deg off the branch (a PCA seed on a slab as wide as it is long points ACROSS
+    the limb) and joints opened a median 18 mm, so the cylinders summed to 82 m
+    of a 104 m skeleton. On synthetic Helios trees the skeleton runs within 2-3
+    deg of the true branch and its summed length within 1% of the true length;
+    the fitted axes were 10-50 deg off and summed 3-33% short. Rings fitted to
+    the full-density walnut scan showed the wood's centerline continuous through
+    the joints (4.9 mm between rings either side of a joint, 15.8 mm between the
+    fitted ends), so the steps were the fit's, not the tree's.
 
     Cylinders that can't be reliably fit (too few points, near-singular normal
     matrix, or a low-coverage radius runaway) KEEP their provisional radius and
@@ -572,8 +588,7 @@ def fit_qsm_cylinders(
             )
             nc.mad = None
         elif ok:
-            nc.start = fit.start
-            nc.end = fit.end
+            # Radius only: the endpoints stay the skeleton's (see the docstring).
             nc.radius = fit.radius
             nc.surf_cov = fit.surf_cov
             nc.mad = fit.mad
@@ -586,7 +601,6 @@ def fit_qsm_cylinders(
         done[cid] = nc
     new_cyls = [done[c.cyl_id] for c in qsm.cylinders]
 
-    _reconnect_child_bases(new_cyls, qsm)
     out = _rebuild(qsm, new_cyls, fitted=n_fit, reason="ok")
     out.meta["n_radius_measured"] = sum(1 for c in new_cyls if c.radius_measured)
     out.meta["n_radius_anchor"] = sum(1 for c in new_cyls if c.radius_anchor)
@@ -661,36 +675,6 @@ def _anchor_quality(fit: _FitResult, opts: CylinderFitOptions) -> bool:
     if opts.anchor_min_radius_over_mad > 0 and fit.radius < opts.anchor_min_radius_over_mad * fit.mad:
         return False
     return True
-
-
-def _reconnect_child_bases(cyls: list[Cylinder], qsm: QSM) -> None:
-    """In place: snap each CHILD-SHOOT base cylinder's start onto its parent so the
-    branch is physically connected.
-
-    The skeleton attaches every child branch's base EXACTLY to its parent (gap 0),
-    but Phase D fits each cylinder's axis independently, so the shared parent->child
-    node drifts a few cm apart -- leaving the child tube floating off the parent.
-    We move ONLY the base cylinder of each shoot whose parent is in a DIFFERENT
-    shoot (the cross-fork join; within-shoot joins are reconciled elsewhere),
-    setting its start to the nearest point on the parent cylinder's fitted axis
-    segment. This re-establishes connectivity in the QSM DATA so every consumer
-    (renderer, metrics, export) sees a connected model; it shifts one endpoint by a
-    few cm and never changes topology, radius, or any other cylinder."""
-    by_id = {c.cyl_id: c for c in cyls}
-    cyl_shoot = {c.cyl_id: c.shoot_id for c in cyls}
-    for c in cyls:
-        p = by_id.get(c.parent_id)
-        if p is None or cyl_shoot.get(p.cyl_id) == c.shoot_id:
-            continue  # root, or a within-shoot join (handled by joint averaging)
-        # Nearest point on the parent's segment to the child's current base.
-        ab = p.end - p.start
-        L2 = float(ab @ ab)
-        if L2 == 0:
-            attach = p.start
-        else:
-            t = float(np.clip((c.start - p.start) @ ab / L2, 0.0, 1.0))
-            attach = p.start + t * ab
-        c.start = attach
 
 
 _EMPTY = np.zeros((0, 3), dtype=np.float64)

@@ -7,16 +7,17 @@ radius, length and rank. Both are run with the same code the app uses, at the
 defaults you get when you click **Build QSM**.
 
 !!! summary "In short"
-    - On 65 harvested trees, total woody volume is within **−6.7%** of harvest
-      on average (mean absolute error 7.1%, concordance 0.97) at the app's
+    - On 65 harvested trees, total woody volume is within **−4.7%** of harvest
+      on average (mean absolute error 7.0%, concordance 0.98) at the app's
       default input, against +21.8% for the published TreeQSM models of the
       same trees and −11.7% for TreeQSM corrected with rTwig.
-    - The answer barely depends on how dense the input cloud is: the bias
-      stays between −7.3% and −1.8% from 30 000 points to every point.
+    - The answer depends only moderately on how dense the input cloud is: the
+      bias stays between −6.4% and +3.3% from 30 000 points to every point,
+      except larch, which reads up to 21% high from very dense input.
     - Trunk diameter at breast height is 3% low on average (4% mean absolute
       error), the same as TreeQSM.
-    - Scots pine reads 7–13% low, possibly partly because the pines were
-      weighed with needles; scaffold counts still rise with input density.
+    - Scots pine reads 5–12% low, possibly partly because the pines were
+      weighed with needles.
 
 ## Harvested trees
 
@@ -64,7 +65,7 @@ total woody volume:
 
 | Method | Bias | Mean abs. error | RMSE (rel.) | R² | Concordance (CCC) |
 |---|---|---|---|---|---|
-| **Phytograph** | **−6.7%** | **7.1%** | **13.1%** | **0.98** | **0.97** |
+| **Phytograph** | **−4.7%** | **7.0%** | **12.2%** | **0.98** | **0.98** |
 | TreeQSM | +21.8% | 25.9% | 35.1% | 0.85 | 0.86 |
 | TreeQSM + rTwig | −11.7% | 10.8% | 21.6% | 0.92 | 0.92 |
 
@@ -72,11 +73,11 @@ By species (bias, Phytograph / TreeQSM / TreeQSM + rTwig):
 
 | Species | Phytograph | TreeQSM | TreeQSM + rTwig |
 |---|---|---|---|
-| Ash | −3.1% | +35.3% | −0.1% |
-| Beech | −3.0% | +20.8% | −3.0% |
-| Larch | −4.0% | +111.0% | −9.7% |
-| Scots pine A | −13.4% | +3.2% | −20.5% |
-| Scots pine B | −7.3% | +10.9% | −19.1% |
+| Ash | +0.9% | +35.3% | −0.1% |
+| Beech | −1.4% | +20.8% | −3.0% |
+| Larch | −1.3% | +111.0% | −9.7% |
+| Scots pine A | −12.2% | +3.2% | −20.5% |
+| Scots pine B | −5.4% | +10.9% | −19.1% |
 
 ### Input density
 
@@ -85,14 +86,14 @@ from the same clouds thinned to different densities:
 
 | Input | Bias | Mean abs. error | CCC |
 |---|---|---|---|
-| 30 000 points | −7.3% | 8.1% | 0.96 |
-| 60 000 points (app) | −6.7% | 7.1% | 0.97 |
-| 120 000 points | −5.1% | 7.0% | 0.98 |
-| 250 000 points | −4.2% | 8.0% | 0.98 |
-| every point | −3.8% | 7.7% | 0.98 |
-| one point per 10 mm voxel | −2.6% | 7.1% | 0.98 |
-| one point per 20 mm voxel | −1.8% | 7.2% | 0.99 |
-| one point per 40 mm voxel | −3.5% | 7.0% | 0.98 |
+| 30 000 points | −6.4% | 8.2% | 0.96 |
+| 60 000 points (app) | −4.7% | 7.0% | 0.98 |
+| 120 000 points | −1.5% | 7.3% | 0.98 |
+| 250 000 points | +1.0% | 8.7% | 0.98 |
+| every point | +2.3% | 8.5% | 0.99 |
+| one point per 10 mm voxel | +3.3% | 8.3% | 0.99 |
+| one point per 20 mm voxel | +3.1% | 8.8% | 0.99 |
+| one point per 40 mm voxel | −1.5% | 7.7% | 0.98 |
 
 This was not always so. Before the fixes described in
 [Build a QSM → How it works](../workflows/build-qsm.md#how-it-works), the bias
@@ -101,6 +102,16 @@ more thin branches be "measured" at the scanner's noise level, with radii far
 too large. A second fix, a bound on each branch's radius from the wood it
 grows from, removed the larch error (+60% → +10% at full density), where
 unresolved spur shoots and twigs inflated thin branches.
+
+A third fix, in December 2026, made each cylinder keep the skeleton's
+endpoints (see [Build a QSM → How it works](../workflows/build-qsm.md#how-it-works)).
+Cylinders had been tilted off their branch and shortened, most of all the
+thick ones, so total length read short and so did volume. With true lengths
+the bias moved up by 2 points at the app default and by 6 at full density,
+and the remaining radius overestimate on dense input shows: larch reads
++18% at full density and up to +21% at 10–20 mm voxels (it was +10%). Ash
+and beech stay between −3% and +8% at every density, Scots pine between −14%
+and +3%.
 
 !!! note "How the settings were chosen"
     The thresholds of both fixes were chosen on the synthetic trees below and
@@ -127,8 +138,8 @@ single-threaded, from the same clouds at full resolution:
 
 | Tool | Time per tree (median) | All 65 trees | Bias | Mean abs. error | Concordance |
 |---|---|---|---|---|---|
-| **Phytograph** (app default, 60 000 points) | 4.8 s | 5.2 min | −6.5% | **7.0%** | 0.97 |
-| **Phytograph** (every point) | 15.7 s | 20.5 min | −3.8% | 7.7% | **0.98** |
+| **Phytograph** (app default, 60 000 points) | 4.8 s | 5.2 min | −4.0% | **7.1%** | **0.98** |
+| **Phytograph** (every point) | 15.7 s | 20.5 min | +2.3% | 8.5% | **0.99** |
 | raycloudtools | **1.0 s** | 1.3 min | −9.6% | 11.4% | 0.95 |
 | AdTree | 4.4 s | 5.9 min | +156% | 178% | 0.10 |
 | TreeQSM, one run | 61.8 s | 89 min | (see below) | | |
@@ -186,15 +197,21 @@ Total woody volume against the exact truth (all 13 trees):
 
 | Scan | 30k pts | 60k (app) | 120k | every point | 10 mm voxels | 20 mm voxels |
 |---|---|---|---|---|---|---|
-| fine | −10% | +1% | +7% | +15% | +13% | +19% |
-| coarse | −10% | −3% | +3% | +9% | +11% | +11% |
-| fine, noisy | +5% | +12% | +7% | −2% | −1% | +38% |
+| fine | −7% | +5% | +12% | +22% | +20% | +24% |
+| coarse | −8% | 0% | +8% | +14% | +15% | +15% |
+| fine, noisy | +10% | +21% | +16% | +11% | +11% | +51% |
 
 Stem diameter is within ±2% at 5 mm noise (but +32% at 15 mm noise, where
 the noise rivals the trunk radius of these young trees). Fine branches
 (1–2 cm diameter) are still overestimated, by roughly a factor of two to
 three in volume, while wood under 1 cm and 2–5 cm branches are
 underestimated; the errors partly cancel in the total.
+
+Branch length is right where the branches were resolved: along spans matched
+to one true branch (measured on the two walnuts), the reconstructed length is
+within 1% of the truth. The
+whole tree still reads 9–19% short at the app default and every point (median
+over the 13 trees), because the finest twigs are not resolved.
 
 ## Known limitations
 

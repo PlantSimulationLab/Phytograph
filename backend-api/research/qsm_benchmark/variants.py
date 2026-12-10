@@ -11,6 +11,9 @@ shipped defaults.
   clipX   CylinderFitOptions.pipe_clip_ratio = X (0 disables the distal-length bound)
   legacy  the pre-2026-11-23 behaviour: point-count anchors only, fixed b = 0.4,
           no close-fork merging, no distal-length bound (= gap0+rmad0+b0.4+merge0+clip0)
+  fitends the pre-2026-12-09 geometry: an accepted fit's cylinder takes its own fitted
+          axis's endpoints (joints within a shoot open; child shoot bases snapped
+          back onto the parent axis) instead of keeping the skeleton's
 """
 
 from __future__ import annotations
@@ -50,6 +53,8 @@ def parse(spec: str) -> tuple[dict, dict, dict]:
     if not spec or spec == "baseline":
         return fit, rad, cont
     for tok in spec.split("+"):
+        if tok == "fitends":
+            continue  # geometry, not an option: handled in apply()
         if tok == "legacy":
             fit.update(anchor_max_gap_deg=0.0, anchor_min_radius_over_mad=0.0,
                        pipe_clip_ratio=0.0)
@@ -80,3 +85,42 @@ def apply(spec: str) -> None:
     _wrap_defaults(C.CylinderFitOptions, fit)
     _wrap_defaults(R.RadiusCorrectionOptions, rad)
     _wrap_defaults(K.ContinuationOptions, cont)
+    if "fitends" in (spec or "").split("+"):
+        _restore_fitted_endpoints(C)
+
+
+def _restore_fitted_endpoints(C) -> None:
+    """Reproduce the endpoint rule fit_qsm_cylinders used before 2026-12-09.
+    Idempotent: a pool worker applies the variant once per task."""
+    import numpy as np
+    if getattr(C.fit_qsm_cylinders, "_fitends", False):
+        return
+    last: dict = {}
+    orig_accept, orig_fit = C._fit_and_accept, C.fit_qsm_cylinders
+
+    def accept(c, pts, opts):
+        fit, ok = orig_accept(c, pts, opts)
+        last[c.cyl_id] = (fit, ok)  # the clip refit calls again; the last call is the one used
+        return fit, ok
+
+    def fit_qsm_cylinders(qsm, cloud, opts=None):
+        last.clear()
+        out = orig_fit(qsm, cloud, opts)
+        for c in out.cylinders:
+            fit, ok = last.get(c.cyl_id, (None, False))
+            if fit is not None and ok and c.radius == fit.radius:
+                c.start, c.end = fit.start.copy(), fit.end.copy()
+        by = {c.cyl_id: c for c in out.cylinders}
+        for c in out.cylinders:
+            p = by.get(c.parent_id)
+            if p is None or p.shoot_id == c.shoot_id:
+                continue
+            ab = p.end - p.start
+            L2 = float(ab @ ab)
+            t = 0.0 if L2 == 0 else float(np.clip((c.start - p.start) @ ab / L2, 0.0, 1.0))
+            c.start = p.start + t * ab
+        return out
+
+    fit_qsm_cylinders._fitends = True
+    C._fit_and_accept = accept
+    C.fit_qsm_cylinders = fit_qsm_cylinders
