@@ -64,6 +64,9 @@ class _FakeCloud:
     def addHitPointsBulk(self, scanID, xyz, dir_spherical=None, labels=None, values=None):
         self.calls.append(("addHitPointsBulk", scanID, len(xyz), tuple(labels or [])))
 
+    def setMaxHitPoints(self, max_hits):
+        pass
+
     def reserveHitPoints(self, hit_count):
         self.calls.append(("reserveHitPoints", int(hit_count)))
 

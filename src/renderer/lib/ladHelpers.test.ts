@@ -83,6 +83,10 @@ const GRID: HeliosGrid = { center: [0, 0, 0.5], size: [1, 1, 1], nx: 2, ny: 2, n
 const PARAMS = { lmax: 0.05, maxAspectRatio: 8, minVoxelHits: 4 };
 
 describe('buildLADRequest', () => {
+  it('names each scan, so a backend message can say which one it means', () => {
+    expect(buildLADRequest([makeScan()], GRID, PARAMS).scans[0].label).toBe('Scan 1');
+  });
+
   it('carries the grid and algorithm params', () => {
     const req = buildLADRequest([makeScan()], GRID, PARAMS);
     expect(req.grid).toEqual(GRID);

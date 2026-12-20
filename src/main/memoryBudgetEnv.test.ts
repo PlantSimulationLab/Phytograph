@@ -11,6 +11,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { MIN_MEMORY_BUDGET_MB } from '../shared/constants';
 
 const codeOnly = (src: string): string =>
   src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
@@ -91,5 +92,21 @@ describe('backend spawn env disables the macOS large-allocation cache', () => {
   it('dev uvicorn path', () => {
     const uvicornEnv = devSrc.match(/env:\s*\{[^}]*PHYTOGRAPH_OCTREE_CACHE_ROOT[^}]*\}/);
     expect(uvicornEnv![0]).toMatch(/MallocLargeCache:\s*process\.env\.MallocLargeCache \?\? '0'/);
+  });
+});
+
+/**
+ * A budget under the minimum is gigabytes typed into a megabytes field (issue #11 ran at
+ * 15 MB). Settings refuses new ones, but one already on disk only stops mattering if both
+ * spawn paths ignore it. dev.mjs cannot import the TypeScript constant, so its copy is
+ * pinned here.
+ */
+describe('a stored memory budget below the minimum is ignored', () => {
+  it.each([['backend.ts', backendSrc], ['dev.mjs', devSrc]])('%s', (_name, src) => {
+    expect(src).toMatch(/if \(mb < MIN_MEMORY_BUDGET_MB\) \{\s*console\.warn\([^;]*;\s*return \{\};/);
+  });
+
+  it('dev.mjs uses the same minimum', () => {
+    expect(devSrc).toMatch(new RegExp(`const MIN_MEMORY_BUDGET_MB = ${MIN_MEMORY_BUDGET_MB};`));
   });
 });

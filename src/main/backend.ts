@@ -6,7 +6,7 @@ import { existsSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { app, BrowserWindow } from 'electron';
 import Store from 'electron-store';
-import { EXPECTED_BACKEND_VERSION, BACKEND_PORT_PROD } from '../shared/constants.js';
+import { EXPECTED_BACKEND_VERSION, BACKEND_PORT_PROD, MIN_MEMORY_BUDGET_MB } from '../shared/constants.js';
 import { IPC, type BackendStatusPayload } from '../shared/ipc.js';
 import { waitForGroupExitSync } from './processGroupExit.js';
 import { backendLog } from './logger.js';
@@ -400,6 +400,8 @@ export async function startBackend(): Promise<void> {
  * applies — and empty rather than a default value here, because the machine's
  * RAM is the backend's to measure. An explicit env var from the launching
  * shell wins over the setting: `...process.env` precedes this in the spawn.
+ * A value under MIN_MEMORY_BUDGET_MB is ignored, so one saved before Settings
+ * refused them stops slowing the app down.
  * Read straight from the persistent store rather than over IPC because the
  * renderer may not exist yet when the backend is spawned.
  */
@@ -410,6 +412,10 @@ export function memoryBudgetEnv(): Record<string, string> {
     const settings = store.get('settings') as { memoryBudgetMb?: unknown } | undefined;
     const mb = settings?.memoryBudgetMb;
     if (typeof mb === 'number' && Number.isFinite(mb) && mb > 0) {
+      if (mb < MIN_MEMORY_BUDGET_MB) {
+        console.warn(`[backend] ignoring the ${mb} MB memory budget setting: the minimum is ${MIN_MEMORY_BUDGET_MB} MB`);
+        return {};
+      }
       return { PHYTOGRAPH_MEMORY_BUDGET_BYTES: String(Math.round(mb * 1024 * 1024)) };
     }
   } catch (err) {

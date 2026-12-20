@@ -14,7 +14,7 @@
  * controls), and the value under test here is the resolved one.
  */
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, cleanup } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
 import type { MemoryBudgetInfo } from '../utils/backendApi';
 
 vi.mock('../lib/store', () => ({
@@ -43,6 +43,7 @@ vi.mock('./RieglStatusBadge', () => ({
 }));
 
 import { SettingsDialog } from './SettingsDialog';
+import { getSettings, updateSettings, type AppSettings } from '../lib/store';
 
 const GiB = 1024 ** 3;
 
@@ -145,3 +146,49 @@ async function readoutAfterOpen() {
   open();
   return readout();
 }
+
+// Issue #11: "15" in this megabytes field, almost certainly meant as GB, was accepted
+// and slowed every large run. The minimum is MIN_MEMORY_BUDGET_MB (1024).
+describe('Settings — a memory budget too small to use', () => {
+  const commit = async (text: string) => {
+    open();
+    const input = (await screen.findByTestId('settings-memory-budget')) as HTMLInputElement;
+    await readout(); // settings have loaded, so their effect will not reset the draft
+    fireEvent.change(input, { target: { value: text } });
+    fireEvent.blur(input);
+    return input;
+  };
+  beforeEach(() => vi.mocked(updateSettings).mockClear());
+
+  it('is not saved, and the message gives the GB value in MB', async () => {
+    const input = await commit('16');
+    expect(screen.getByTestId('settings-memory-budget-error').textContent)
+      .toMatch(/16 MB is ignored.*1024 MB.*For 16 GB, enter 16384/);
+    await new Promise((r) => setTimeout(r, 20)); // saving is async
+    expect(updateSettings).not.toHaveBeenCalled();
+    expect(input.value).toBe('16');
+  });
+
+  it('clears the message once a usable value is entered', async () => {
+    const input = await commit('16');
+    fireEvent.change(input, { target: { value: '16384' } });
+    fireEvent.blur(input);
+    expect(screen.queryByTestId('settings-memory-budget-error')).toBeNull();
+    await waitFor(() =>
+      expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({ memoryBudgetMb: 16384 })));
+  });
+
+  it('accepts exactly the minimum', async () => {
+    await commit('1024');
+    expect(screen.queryByTestId('settings-memory-budget-error')).toBeNull();
+    await waitFor(() =>
+      expect(updateSettings).toHaveBeenCalledWith(expect.objectContaining({ memoryBudgetMb: 1024 })));
+  });
+
+  it('says a small value saved by an older version is unused', async () => {
+    vi.mocked(getSettings).mockResolvedValueOnce({ memoryBudgetMb: 15 } as AppSettings);
+    open();
+    await waitFor(() =>
+      expect(screen.getByTestId('settings-memory-budget-error').textContent).toMatch(/15 MB is ignored/));
+  });
+});

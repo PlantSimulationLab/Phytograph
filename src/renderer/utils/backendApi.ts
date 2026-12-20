@@ -1806,6 +1806,7 @@ export async function heliosTriangulate(
 // A scan for LAD: same as HeliosScanEntry plus the return type (single- vs
 // multi-return changes the backend weighting algorithm).
 export interface LADScanEntry extends HeliosScanEntry {
+  label?: string;                // names the scan in warnings, errors and the log
   return_type?: 'single' | 'multi';
   beam_exit_diameter?: number;   // meters (multi-return only)
   beam_divergence?: number;      // milliradians (multi-return only)

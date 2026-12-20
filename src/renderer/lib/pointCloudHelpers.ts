@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import type { AlignedArrays, CloudFilters, FilterRange, HitPoints, MeshData, ShapeType, MeshColorMode, LADVoxel, PointCloudData, ScalarField } from './pointCloudTypes';
 import type { GThetaOverrideSpec, HeliosGrid, HeliosScanEntry, HeliosTriangulationRequest, LADDemRaster, LADRequest, LADScanEntry, LADWoodSplit } from '../utils/backendApi';
-import type { Scan } from './scan';
+import { scanDisplayName, type Scan } from './scan';
 import { poseStreamToWire, shiftPoseStream } from './poseStream';
 import { colormapColorForValueInto, type ColormapName } from './colormaps';
 import { applyTriangleFilter } from './triangleFilter';
@@ -1426,6 +1426,7 @@ export function buildLADRequest(
     // No-op when the cloud carries no shift (worldShift null → [0,0,0]).
     const ws = scan.data?.octree?.worldShift ?? [0, 0, 0];
     const entry: LADScanEntry = {
+      label: scanDisplayName(scan),
       origin: [p.origin.x - ws[0], p.origin.y - ws[1], p.origin.z - ws[2]],
       n_theta: p.zenithPoints,
       n_phi: p.azimuthPoints,

@@ -11,12 +11,19 @@ import {
   type RieglStatus,
 } from '../utils/backendApi';
 import { getSettings, updateSettings, type AppSettings } from '../lib/store';
+import { MIN_MEMORY_BUDGET_MB } from '../../shared/constants';
 import { POINT_CLOUD_FORMATS, MESH_FORMATS, SKELETON_FORMATS } from '../lib/pointCloudParsers';
 
 /** Bytes as GB for the memory readout, matching the MB field's units. */
 function formatGb(bytes: number): string {
   const gb = bytes / 1024 ** 3;
   return `${gb >= 10 ? Math.round(gb) : Math.round(gb * 10) / 10} GB`;
+}
+
+/** Why a memory budget is too small to use, or null. The value is usually meant as GB. */
+function memoryBudgetProblem(mb: number | null | undefined): string | null {
+  if (mb == null || mb >= MIN_MEMORY_BUDGET_MB) return null;
+  return `${mb} MB is ignored: the minimum is ${MIN_MEMORY_BUDGET_MB} MB. For ${mb} GB, enter ${mb * 1024}.`;
 }
 
 interface SettingsDialogProps {
@@ -128,18 +135,26 @@ export function SettingsDialog({ isOpen, onClose }: SettingsDialogProps) {
   // Backend memory budget: same optional-number shape as the scan budget above.
   // Blank = automatic (half of physical RAM, decided by the backend at start).
   const [memoryBudgetDraft, setMemoryBudgetDraft] = useState('');
+  const [memoryBudgetError, setMemoryBudgetError] = useState<string | null>(null);
   useEffect(() => {
+    // A value saved before the minimum existed is still on disk: say it is unused.
+    setMemoryBudgetError(memoryBudgetProblem(settings?.memoryBudgetMb));
     setMemoryBudgetDraft(
       settings?.memoryBudgetMb != null ? String(settings.memoryBudgetMb) : '',
     );
   }, [settings?.memoryBudgetMb]);
   const commitMemoryBudget = useCallback(() => {
     const trimmed = memoryBudgetDraft.trim();
+    setMemoryBudgetError(null);
     if (trimmed === '') {
       patch({ memoryBudgetMb: null });
       return;
     }
     const n = parseInt(trimmed, 10);
+    if (n > 0 && n < MIN_MEMORY_BUDGET_MB) {
+      setMemoryBudgetError(memoryBudgetProblem(n));  // not saved; the draft stays to correct
+      return;
+    }
     patch({ memoryBudgetMb: Number.isFinite(n) && n > 0 ? n : null });
   }, [memoryBudgetDraft, patch]);
 
@@ -406,6 +421,15 @@ export function SettingsDialog({ isOpen, onClose }: SettingsDialogProps) {
                       </>
                     )}
                     {!memory.psutil && <> &middot; RAM could not be measured directly</>}
+                  </p>
+                )}
+                {memoryBudgetError && (
+                  <p
+                    role="alert"
+                    className="text-[11px] text-red-400 leading-snug mt-1"
+                    data-testid="settings-memory-budget-error"
+                  >
+                    {memoryBudgetError}
                   </p>
                 )}
               </div>

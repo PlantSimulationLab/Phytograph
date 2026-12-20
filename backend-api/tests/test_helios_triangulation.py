@@ -287,6 +287,7 @@ class _FakeCloud:
     def addScan(self, **kwargs):
         return 0
 
+    def setMaxHitPoints(self, n): pass
     def reserveHitPoints(self, n):
         pass
 
@@ -466,6 +467,7 @@ class TestHeliosSnappedGridDropsOutOfGrid:
             def disableMessages(self): pass
             def loadXML(self, p): pass
             def addScan(self, **k): return 0
+            def setMaxHitPoints(self, n): pass
             def reserveHitPoints(self, n): pass
             def addHitPointsBulk(self, sid, xyz, **k): pass
             def addGrid(self, **k): pass
@@ -500,6 +502,7 @@ class TestHeliosSnappedGridDropsOutOfGrid:
             def disableMessages(self): pass
             def loadXML(self, p): pass
             def addScan(self, **k): return 0
+            def setMaxHitPoints(self, n): pass
             def reserveHitPoints(self, n): pass
             def addHitPointsBulk(self, sid, xyz, **k): pass
             def addGrid(self, **k): pass
@@ -901,6 +904,7 @@ class TestInMemoryIngest:
             def addScan(self, **kwargs):
                 calls["scan"] = kwargs
                 return 0
+            def setMaxHitPoints(self, n): pass
             def reserveHitPoints(self, n): pass
             def addHitPointsBulk(self, sid, xyz, **kwargs): calls["hits"] = kwargs
             def addGrid(self, **kwargs): calls["grid"] = kwargs

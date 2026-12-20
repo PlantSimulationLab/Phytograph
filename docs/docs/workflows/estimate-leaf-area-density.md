@@ -54,6 +54,15 @@ surface.
   `target_count` plus a Backfill Misses run on the cropped cloud, and reads low
   wherever something stood between the scanner and the grid. See
   [Cropped and segmented clouds](../concepts/leaf-area-density.md#cropped-and-segmented-clouds).
+- **A scanner standing inside the voxel grid makes a large run.** LAD keeps only
+  the beams that can cross the grid, usually a few percent of a distant scan.
+  Every beam of a scanner *inside* the grid crosses it, so that scan is used
+  whole. There is no fixed limit on the number of points. If a run would need far
+  more memory than the machine has, LAD stops and names the scan that contributes
+  the most. Split the voxel grid into smaller grids and run each one: every voxel
+  is solved from the beams that cross it, so the pieces closely match the whole grid.
+  The piece holding a scanner still uses all of that scan, so keep the scanner well
+  inside one piece rather than on a cut.
 
 ## Steps
 

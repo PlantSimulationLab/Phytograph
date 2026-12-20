@@ -1343,6 +1343,7 @@ class Scan:
         # subtracted), so the origin has to be in that frame too.
         origin = np.asarray(self.origin, dtype=np.float64) - np.asarray(shift, dtype=np.float64)
         e: Dict[str, Any] = {"session_id": self.cloud.session_id,
+                             "label": self.cloud.name,
                              "origin": [float(v) for v in origin],
                              "theta_min": float(self.theta[0]), "theta_max": float(self.theta[1]),
                              "phi_min": float(self.phi[0]), "phi_max": float(self.phi[1]),

@@ -822,7 +822,7 @@ itself still retains its mesh, since the mesh is what that endpoint returns.
 
 **Hits are ingested in bulk at float64.** Leaf area, scan export, miss
 backfill and Helios triangulation call `addHitPointsBulk` through
-`_add_hits_bulk`, after one `reserveHitPoints` for the whole cloud. `addHitPointsWithData` cast
+`_add_hits_bulk`, after one `_reserve_hits` for the whole cloud. `addHitPointsWithData` cast
 coordinates to float32 and grew the hit array by reallocation, holding old and
 new buffers at once. A NaN value now leaves that label absent on that hit,
 where the old path stored a NaN the C++ read as present.
@@ -852,6 +852,30 @@ cropped-return statistics after the last block are the whole-grid figures.
 forces single-voxel blocks on both the triangulated and supplied-G(theta)
 paths and requires exactly the whole-grid result.
 
+**Helios's hit cap follows the machine's RAM.** A `LiDARcloud` refuses more than
+100 M stored hits unless told otherwise, a guard against a mis-declared scan grid.
+A 16-scan leaf-area run passed it with 110.5 M beams, 68.6 M of them from one
+scanner standing inside the grid, where the cull can drop nothing (issue #11).
+`_raise_hit_cap` sets the cap to what RAM could store, never below the default, and
+`_reserve_hits` is the only caller of `reserveHitPoints`. Above 100 M points,
+`_exceeds_machine_memory` estimates the peak and refuses a run needing more than 1.5
+times physical RAM. It uses physical RAM rather than the memory budget, which the
+user can set to anything. LAD asks after each scan loads, so it stops early and names
+the scan.
+
+The estimate is 44 B per hit plus 8.125 B per label in Helios, 40 B that LAD keeps
+itself, 50 B of working memory, and another 55 B per point of the largest scan. It was
+fitted to 1.5 M to 4 M point runs with five labels, where LAD peaked at 197 B a point
+for one scan and 194 B for four. It has not been checked at 100 M. LAD releases each
+scan's directions and label columns once Helios has copied them, which took those
+peaks down from 274 B and 244 B. Two later steps need them: wood's G(theta) takes its
+beam zeniths before the release, and a supplied G(theta) distribution keeps the label
+columns. Both fall back silently when the arrays are missing, so don't release more
+without checking for readers. Pinned by `tests/test_lidar_hit_cap.py`.
+
+The `[lad] grid cull` log line is printed for every scan, with its name and whether
+the scanner is inside the grid.
+
 Per-scan column readers are not used yet: every place that reads a native
 cloud back either holds a single scan or needs all of it.
 
@@ -866,6 +890,9 @@ setting — and the user can still pin it: **Settings → Performance → Memory
 budget (MB)** is passed to the sidecar as `PHYTOGRAPH_MEMORY_BUDGET_BYTES`
 at spawn (`memoryBudgetEnv()` in `src/main/backend.ts`, pinned by
 `memoryBudgetEnv.test.ts`), so it takes effect on the next backend start.
+Values under `MIN_MEMORY_BUDGET_MB` (1024) are refused by Settings and ignored at
+spawn: they are gigabytes typed into a megabytes field, and a 15 MB budget split
+every leaf-area inversion into many blocks (issue #11).
 Every large-cloud threshold in the backend derives from this number.
 
 The renderer's counterpart is **Settings → Performance → Display point

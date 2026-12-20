@@ -13,6 +13,13 @@ export const BACKEND_PORT_PROD = 8008;
 // and passes it via PHYTOGRAPH_RENDERER_PORT; this is the bare-`electron .` default.
 export const RENDERER_DEV_PORT = 1427;
 
+// Smallest "Memory budget (MB)" setting the app honors. Below this the figure is
+// almost certainly gigabytes typed into a megabytes field: 15 (issue #11) cut every
+// leaf-area inversion into many blocks and queued all other heavy work. Settings
+// refuses to save less, and both backend launch paths ignore a smaller stored value
+// (src/main/backend.ts, and scripts/dev.mjs, which cannot import this file).
+export const MIN_MEMORY_BUDGET_MB = 1024;
+
 // GitHub repository — base for the "Phytograph on GitHub" link and the
 // pre-filled new-issue URL used by the in-app feedback dialog.
 export const REPO_URL = 'https://github.com/PlantSimulationLab/phytograph';

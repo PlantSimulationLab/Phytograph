@@ -91,6 +91,8 @@ const devUserDataDir =
 // through the UI at all. Read from the DEV profile's store (dev uses its own
 // user-data dir, so this is not the desktop app's settings file). An explicit
 // env var from the shell still wins, matching backend.ts.
+// Mirrors MIN_MEMORY_BUDGET_MB in src/shared/constants.ts (pinned by a test).
+const MIN_MEMORY_BUDGET_MB = 1024;
 function devMemoryBudgetEnv() {
   if (process.env.PHYTOGRAPH_MEMORY_BUDGET_BYTES) return {};
   try {
@@ -98,6 +100,10 @@ function devMemoryBudgetEnv() {
     if (!existsSync(storePath)) return {};
     const mb = JSON.parse(readFileSync(storePath, 'utf8'))?.settings?.memoryBudgetMb;
     if (typeof mb === 'number' && Number.isFinite(mb) && mb > 0) {
+      if (mb < MIN_MEMORY_BUDGET_MB) {
+        console.warn(`[dev] ignoring the ${mb} MB memory budget setting: the minimum is ${MIN_MEMORY_BUDGET_MB} MB`);
+        return {};
+      }
       return { PHYTOGRAPH_MEMORY_BUDGET_BYTES: String(Math.round(mb * 1024 * 1024)) };
     }
   } catch (err) {

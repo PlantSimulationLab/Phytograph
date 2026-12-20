@@ -9802,6 +9802,7 @@ class HeliosScanEntry(BaseModel):
     points: Optional[List[List[float]]] = None  # [[x, y, z], ...] fallback when no file_path
     colors: Optional[List[List[float]]] = None  # [[r, g, b], ...] (0-1 range)
     origin: List[float]                 # [x, y, z] scanner position
+    label: Optional[str] = None         # Name shown in warnings, errors and the log
     # Per-scan acquisition geometry, carried from the scan's own ScanParameters.
     # Helios triangulates each scan in its scanner-angular (theta, phi) grid, so
     # these describe how that scan was actually sampled. When omitted, the
@@ -10968,6 +10969,7 @@ def _load_triangulation_scan(cloud, tmpdir: str, scan_info: dict, grid_center: l
 
     arrays = scan_info.get("arrays")
     if arrays is None:
+        _raise_hit_cap(cloud, 0)
         cloud.loadXML(_generate_helios_xml(
             tmpdir, [scan_info], grid_center, grid_size, grid_nx, grid_ny, grid_nz,
             xml_name=xml_name, grid_rotation_deg=grid_rotation_deg))
@@ -10980,7 +10982,11 @@ def _load_triangulation_scan(cloud, tmpdir: str, scan_info: dict, grid_center: l
         phi_range=(math.radians(scan_info["phi_min"]), math.radians(scan_info["phi_max"])),
         exit_diameter=0.0, beam_divergence=0.0,
     )
-    cloud.reserveHitPoints(int(arrays["xyz"].shape[0]))
+    n_points, n_labels = int(arrays["xyz"].shape[0]), len(arrays["labels"] or [])
+    too_big = _single_scan_memory_error(n_points, n_labels, "Triangulating")
+    if too_big:
+        raise ValueError(too_big)
+    _reserve_hits(cloud, n_points, n_labels)
     # dirs=None: Helios derives each direction from the scan origin, which is
     # what its ASCII loader does for a file with no zenith/azimuth columns.
     _add_hits_bulk(cloud, sid, arrays["xyz"], None, arrays["labels"], arrays["vals"])
@@ -12295,6 +12301,56 @@ def _cull_to_grid(xyz: "np.ndarray", origin, grid_center, grid_size,
 
     keep = (tmax >= np.maximum(tmin, 0.0)) & (tmin <= 1.0) & ~bad_par
     return keep
+
+
+def _origin_in_grid(origin, grid_center, grid_size, column_offsets=None,
+                    rotation_deg: float = 0.0) -> bool:
+    """Whether a static scanner stands inside the box `_cull_to_grid` tests against: a
+    zero-length beam at the scanner is kept exactly when it does."""
+    import numpy as np
+
+    o = np.asarray(origin, dtype=np.float64).reshape(3)
+    return bool(_cull_to_grid(o[None, :], o, grid_center, grid_size,
+                              column_offsets=column_offsets, rotation_deg=rotation_deg)[0])
+
+
+# What `_do_lad_computation` keeps of its own per point while Helios runs: float64
+# positions and, for a classified cloud, the wood/leaf column and the beam zeniths.
+_LAD_HELD_BYTES = 40
+
+
+def _lad_memory_error(culled_scans: list, n_labels: int, n_scans: int) -> "Optional[str]":
+    """Why the beams loaded so far cannot be inverted on this machine, or None.
+
+    `culled_scans` is (points kept, points before, name, scanner in grid) per scan
+    loaded. Asked after each one, so a run that cannot fit stops there instead of after
+    every remaining scan has loaded (20 minutes, in issue #11)."""
+    total = sum(s[0] for s in culled_scans)
+    largest = max(culled_scans, key=lambda s: s[0])
+    over = _exceeds_machine_memory(total, n_labels, largest[0], _LAD_HELD_BYTES)
+    if over is None:
+        return None
+    kept, before, name, in_grid = largest
+    so_far = ("" if len(culled_scans) == n_scans
+              else f" in the first {len(culled_scans)} of {n_scans} scans")
+    why = (", all of them because the scanner stands inside the grid" if in_grid
+           else f" ({100.0 * kept / max(before, 1):.0f}% of that scan)")
+    # Whichever piece of a split grid holds a scanner still takes every beam of its scan,
+    # so splitting sheds only the other scans' beams and cannot help one too big alone.
+    alone = _helios_cloud_bytes(kept, n_labels, kept, _LAD_HELD_BYTES)
+    if in_grid and alone > over[1] * _RAM_OVERCOMMIT:
+        advice = "That scan is too large on its own, so this needs a machine with more memory"
+    else:
+        advice = "Split the voxel grid into smaller grids and run each one"
+        if in_grid:
+            advice += (", keeping this scanner well inside one of them (a grid holding it "
+                       "uses all of its beams)")
+    if in_grid:
+        advice += ". If the scanner was not really there, correct the scan's origin"
+    return (f"Leaf area density needs about {memory_budget.fmt_bytes(over[0])} of memory for "
+            f"the {total:,} beams that can cross the voxel grid{so_far}, and this machine has "
+            f"{memory_budget.fmt_bytes(over[1])}. Scan '{name}' contributes {kept:,}{why}. "
+            f"{advice}.")
 
 
 # Flags a LAD array-builder reports back about the resolved scan data, so
@@ -13854,7 +13910,8 @@ def _tri_gtheta_report(result, hit_counts, bridge_rule=None):
 
 def _resolve_wood_split(scans_arrays, scan_xyz_for_counts, scan_class_for_counts,
                         cell_centers, cell_sizes, grid_rotation_rad,
-                        column_offsets, ndiv, warnings, wood_axis=None):
+                        column_offsets, ndiv, warnings, wood_axis=None,
+                        hit_beam_zeniths=None):
     """Resolve the leaf/wood split for one LAD run, or None when the cloud
     carries no wood/leaf classification.
 
@@ -13952,7 +14009,7 @@ def _resolve_wood_split(scans_arrays, scan_xyz_for_counts, scan_class_for_counts
     # `g_wood_source` says which one the caller got.
     g_wood, g_wood_source, n_axis_tri = lad_wood.WOOD_G_DEFAULT, "default", 0
     if wood_axis is not None:
-        beam_zen = _pooled_hit_beam_zeniths(scans_arrays)
+        beam_zen = hit_beam_zeniths
         if beam_zen is not None and len(beam_zen):
             g_wood, g_wood_source, n_axis_tri = wood_axis.resolve(beam_zen)
     if g_wood_source == "default" and wood_axis is not None:
@@ -14151,6 +14208,7 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
         #   3. file_path -> read the ASCII file from disk once (legacy fallback).
         # Points are then culled to the grid's beam frustum before ingest.
         scans_arrays = []
+        culled_scans = []   # (points kept, points before, name, scanner in grid)
         scan_xyz_for_counts = []
         # Per-scan wood/leaf class arrays, aligned 1:1 with scan_xyz_for_counts
         # (None for a scan that carries no classification). Collected alongside
@@ -14359,9 +14417,24 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
                 if vals is not None:
                     vals = vals[keep]
             n_after = xyz.shape[0]
-            if n_after < n_before:
-                print(f"[lad] grid cull: kept {n_after}/{n_before} points "
-                      f"({100.0 * n_after / max(n_before, 1):.1f}%)", flush=True)
+            # A scanner inside the grid keeps every beam, which is what makes a run
+            # large. Logged for every scan, the uncut ones included: in issue #11 the
+            # one scan that mattered was the one with no line. `ascii` because a label
+            # the console cannot encode must not fail the run.
+            in_grid = not scan_moving and _origin_in_grid(
+                cull_origin, grid_center, grid_size, cull_offsets, grid_rotation_deg)
+            cull_name = (getattr(scan_entry, 'label', None)
+                         or os.path.basename(scan_entry.file_path or '')
+                         or f"scan {scan_idx + 1}")
+            print(f"[lad] grid cull: {ascii(cull_name)} kept {n_after}/{n_before} points "
+                  f"({100.0 * n_after / max(n_before, 1):.1f}%), "
+                  + ("moving platform" if scan_moving else
+                     f"scanner {'INSIDE' if in_grid else 'outside'} the grid"), flush=True)
+            culled_scans.append((n_after, n_before, cull_name, in_grid))
+            too_big = _lad_memory_error(culled_scans, len(labels or []), len(request.scans))
+            if too_big:
+                return {"success": False, "cells": [], "method_used": "helios",
+                        "error": too_big, "warnings": warnings}
 
             # A scan flagged multi-return whose resolved data lacks the per-pulse
             # columns can't run the multi-return weighting (gapfillMisses() would
@@ -14495,8 +14568,12 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
             # which `_count_points_per_cell_by_class` counts as neither class.
             _wc = None
             if vals is not None and WOOD_CLASS_SLUG in labels:
-                _wc = np.asarray(vals)[:, labels.index(WOOD_CLASS_SLUG)]
+                # A copy: a view would keep every column of `vals` alive to the end.
+                _wc = np.asarray(vals)[:, labels.index(WOOD_CLASS_SLUG)].copy()
             scan_class_for_counts.append(_wc)
+            # `scans_arrays` owns these now. Left bound, the last scan's would survive
+            # the release below.
+            del xyz, dirs, vals, keep
 
         is_multi = any(s["multi"] for s in scans_arrays)
         return_mode = "multi" if is_multi else "single"
@@ -14511,11 +14588,16 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
         # then the grid — no XML, no ASCII file. addScan takes radians; our
         # angles are degrees. Beam divergence is supplied in milliradians.
         _report(0.45, "Building voxel grid")
+        # Wood's G(theta) needs the hits' beam angles; take them while the directions and
+        # miss flags exist, since both are released as each scan is ingested.
+        hit_beam_zeniths = (_pooled_hit_beam_zeniths(scans_arrays)
+                            if any(s["has_wood_class"] for s in scans_arrays) else None)
         cloud = LiDARCloud()
         cloud.disableMessages()
         # One reservation for every scan's hits removes the growth transient
         # (old and new buffers both live on each reallocation).
-        cloud.reserveHitPoints(int(sum(e["xyz"].shape[0] for e in scans_arrays)))
+        _reserve_hits(cloud, sum(e["xyz"].shape[0] for e in scans_arrays),
+                      max((len(e["labels"] or []) for e in scans_arrays), default=0))
         for entry, scan_entry in zip(scans_arrays, request.scans):
             sid = cloud.addScan(
                 origin=entry["origin"],
@@ -14529,6 +14611,12 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
             if entry["xyz"].shape[0] > 0:
                 _add_hits_bulk(cloud, sid, entry["xyz"], entry["dirs"],
                                entry["labels"], entry["vals"])
+            # Helios has its own copy. Held through the inversion these were most of what
+            # LAD kept per point. A supplied G(theta) distribution still reads pulse
+            # times and per-beam origins from `vals`, and would silently do without them.
+            entry["dirs"] = None
+            if request.gtheta_spec is None:
+                entry["vals"] = None
         # Honor the grid box's azimuthal rotation. Helios stores the cells in the
         # rotated frame, so getCellCenter returns rotated centers and the beam
         # tracing / Beer's-law inversion run against the rotated voxels — matching
@@ -14855,7 +14943,8 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
         wood_split = _resolve_wood_split(
             scans_arrays, scan_xyz_for_counts, scan_class_for_counts,
             cell_centers, cell_sizes, grid_rotation_rad, column_offsets,
-            (grid_nx, grid_ny, grid_nz), warnings, wood_axis=wood_axis)
+            (grid_nx, grid_ny, grid_nz), warnings, wood_axis=wood_axis,
+            hit_beam_zeniths=hit_beam_zeniths)
 
         if gspec_levels is not None:
             _ckpt()
@@ -17674,6 +17763,7 @@ def _do_scan_export_xml(request: "ScanExportRequest", base: str,
 
     cloud = LiDARCloud()
     cloud.disableMessages()
+    _raise_hit_cap(cloud, 0)   # every scan goes into this one cloud
     total_points = 0
     n = len(request.scans)
     weights = _scan_export_weights(request.scans)
@@ -18254,6 +18344,82 @@ def _lad_lattice_blocks(nx: int, ny: int, nz: int, max_cells: int) -> "List[tupl
                 blocks.append(((i0, j0, k0),
                                (min(i0 + tx, nx) - 1, min(j0 + ty, ny) - 1, min(k0 + tz, nz) - 1)))
     return blocks
+
+
+# Helios refuses to store more hit points than this unless told otherwise
+# (LiDARcloud::DEFAULT_MAX_HIT_POINTS). It guards against a mis-declared scan grid
+# and says nothing about the machine, so a project of real scans can pass it
+# (issue #11: 110.5 M beams through one grid).
+_HELIOS_DEFAULT_HIT_CAP = 100_000_000
+
+# Bytes Helios stores per hit: its HitPoint struct, then a float64 and a presence
+# bit for each label (LiDARcloud::estimateHitPointMemory).
+_HELIOS_HIT_BYTES = 44
+_HELIOS_LABEL_BYTES = 8.125
+
+# Working memory of the triangulation and the inversion on top of the stored hits: part
+# of it grows with the whole cloud, part with the largest scan. Measured (1.5-4 M
+# points, one scan and four); see large-clouds.md.
+_HELIOS_WORK_BYTES = 50
+_HELIOS_WORK_BYTES_LARGEST_SCAN = 55
+
+# How far past physical RAM a run may go before it is refused. Not all of the estimate
+# is in use at once, and the OS pages the rest: merely loading one 69 M-beam scan peaks
+# near 16 GB. Well beyond RAM a run only thrashes or dies.
+_RAM_OVERCOMMIT = 1.5
+
+
+def _helios_cloud_bytes(n_points: int, n_labels: int, largest_scan: int,
+                        held_bytes_per_point: int = 0) -> int:
+    """Peak memory of running Helios on a cloud of `n_points` hits carrying `n_labels`
+    columns, whose largest scan has `largest_scan` points, while the caller keeps
+    `held_bytes_per_point` of its own arrays alive."""
+    per_point = (_HELIOS_HIT_BYTES + _HELIOS_LABEL_BYTES * int(n_labels)
+                 + held_bytes_per_point + _HELIOS_WORK_BYTES)
+    return int(n_points * per_point + largest_scan * _HELIOS_WORK_BYTES_LARGEST_SCAN)
+
+
+def _exceeds_machine_memory(n_points: int, n_labels: int, largest_scan: int,
+                            held_bytes_per_point: int = 0) -> "Optional[Tuple[int, int]]":
+    """(needed, physical) bytes when a cloud past Helios's default cap needs far more
+    than this machine's RAM (`_RAM_OVERCOMMIT`), else None.
+
+    Only clouds over the default cap are judged: smaller ones have always been allowed
+    to run, paging if they must. Measured against physical RAM and not
+    `memory_budget.budget_bytes()`, which is a planning figure the user can set to
+    anything (it was 15 MB in issue #11) and would refuse runs that fit."""
+    if n_points <= _HELIOS_DEFAULT_HIT_CAP:
+        return None
+    physical = memory_budget.physical_ram_bytes()
+    need = _helios_cloud_bytes(n_points, n_labels, largest_scan, held_bytes_per_point)
+    return (need, physical) if 0 < physical * _RAM_OVERCOMMIT < need else None
+
+
+def _raise_hit_cap(cloud, n_labels: int) -> None:
+    """Let `cloud` hold as many hits as this machine's RAM could store, and never fewer
+    than Helios's default. The cap is raised rather than disabled because it also guards
+    gap-filled misses being turned into stored points."""
+    physical = memory_budget.physical_ram_bytes()
+    per_point = _HELIOS_HIT_BYTES + _HELIOS_LABEL_BYTES * int(n_labels)
+    cloud.setMaxHitPoints(max(_HELIOS_DEFAULT_HIT_CAP, int(physical / per_point)))
+
+
+def _reserve_hits(cloud, n_points: int, n_labels: int) -> None:
+    """Reserve room for `n_points` hits. Every reservation goes through here, so none is
+    left under Helios's default cap."""
+    _raise_hit_cap(cloud, n_labels)
+    cloud.reserveHitPoints(int(n_points))
+
+
+def _single_scan_memory_error(n_points: int, n_labels: int, action: str) -> "Optional[str]":
+    """Why a one-scan Helios run cannot fit in memory, in the user's terms, or None."""
+    over = _exceeds_machine_memory(n_points, n_labels, n_points)
+    if over is None:
+        return None
+    return (f"{action} this scan needs about {memory_budget.fmt_bytes(over[0])} of memory "
+            f"for its {n_points:,} points, and this machine has "
+            f"{memory_budget.fmt_bytes(over[1])}. Crop or filter the scan first, or use a "
+            "machine with more memory.")
 
 
 def _add_hits_bulk(cloud, scan_id: int, xyz, dirs, labels, vals) -> None:
@@ -40433,6 +40599,12 @@ def _do_backfill_misses(sess, request, xyz, dirs, labels, vals, flags, progress=
     by_direction = (not moving and not flags["has_timestamp"]
                     and not flags["has_grid"])
 
+    too_big = _single_scan_memory_error(n_pts, len(cloud_labels), "Backfilling misses for")
+    if too_big:
+        return {"backfilled": 0, "miss_count": 0, "has_misses": False,
+                "scan_origin": list(origin), "already_had_misses": False,
+                "error": too_big}
+
     _report(0.05, "Reading scan")
     cloud = LiDARCloud()
     cloud.disableMessages()
@@ -40450,7 +40622,7 @@ def _do_backfill_misses(sess, request, xyz, dirs, labels, vals, flags, progress=
     )
     if n_pts > 0:
         _report(0.15, f"Building cloud ({n_pts:,} points)")
-        cloud.reserveHitPoints(int(n_pts))
+        _reserve_hits(cloud, n_pts, len(cloud_labels))
         _add_hits_bulk(cloud, sid, xyz, dirs, cloud_labels, cloud_vals)
 
     def _gapfill_error(exc) -> dict:
