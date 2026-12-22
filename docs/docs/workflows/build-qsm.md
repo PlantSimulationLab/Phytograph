@@ -52,12 +52,20 @@ first:
 ![The Build QSM dialog](../assets/screenshots/qsm-01-panel.png)
 
 3. Set the **Twig radius** — the radius the taper ends at in the finest
-   twigs, which the scan cannot measure. This is a per-species number:
-   [rTwig](https://aidanmorales.github.io/rTwig/) publishes values by
-   genus (for example ash 2.5 mm, beech 1.2 mm, Scots pine 3.0 mm), and
-   for orchard cultivars, which aren't in any reference
-   database, you measure it. The default **4.23 mm** is a published example
-   value.
+   twigs, which the scan cannot measure. Pick your tree's **genus** from the
+   list to use its measured average (for example walnut 2.54 mm, apple
+   1.35 mm, ash 2.24 mm, larch 0.59 mm), or drag the slider (0.5–15 mm). The
+   averages come from the twig database of
+   [rTwig](https://aidanmorales.github.io/rTwig/) (Morales & MacFarlane).
+
+   A genus average is a starting point: species within a genus differ (pines
+   run from 1.9 to 4.1 mm), and few orchard species were measured. *Prunus*
+   covers wild cherries and plums, not almond or peach. If you can, measure
+   the radius of last year's twigs on your own tree.
+
+   If you set nothing, the build uses **4.23 mm**. That is the average for
+   Kentucky coffeetree, the thickest twigs in the database, so it is too
+   thick for almost every tree.
 
     !!! warning "Twig radius sets much of the woody volume"
         It does not change the trunk or the scaffolds, but every twig the scan
@@ -522,7 +530,7 @@ relevant:
 | Min points to build | 50 | Below this the build refuses |
 | Point cap | 60,000 | Seeded uniform subsample of the merged input (seed 0); the same rule in the app, batch QSM and Python client |
 | Backend hard cap | 3,000,000 | A backstop for callers that bypass the downsample (scripted / direct API use); the build refuses rather than running for minutes |
-| Twig radius (UI) | 4.23 mm | Tip diameter the taper is anchored to |
+| Twig radius (UI) | 4.23 mm | Radius the taper ends at in the twigs |
 | Continuation weights | (1, 0, 0) | Largest-GrowthLength axis rule |
 | Axis continuation (UI) | 0.75 | Sibling-thickness ratio at/above which a fork is codominant and the shoot ENDS there |
 | Fork size floor | 0.50 | Both arms must carry comparable distal length before a fork can end an axis |

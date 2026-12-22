@@ -4,6 +4,9 @@ import type { Scan } from '../lib/scan';
 import { hasData } from '../lib/scan';
 import { QsmIcon } from './icons/QsmIcon';
 import { SelectAllHeader } from './SelectAllHeader';
+import {
+  DEFAULT_TWIG_RADIUS_MM, TWIG_RADIUS_MAX_MM, TWIG_RADIUS_MIN_MM, TWIG_RADIUS_PRESETS, twigRadiusPreset,
+} from '../lib/twigRadius';
 
 export interface QSMStartOptions {
   // Fuse all selected scans into ONE QSM (multi-view of a single, pre-aligned
@@ -97,7 +100,11 @@ export function QSMPopup({
   // surfaced when >1 scan is selected (a single selection always builds one QSM).
   // Follows the selection (defaultQSMMultiMode) until the user picks one.
   const [modeChoice, setModeChoice] = useState<'aggregate' | 'per-scan' | null>(null);
-  const [twigRadiusMm, setTwigRadiusMm] = useState(4.23);
+  const [twigRadiusMm, setTwigRadiusMm] = useState(DEFAULT_TWIG_RADIUS_MM);
+  // The genus whose measured average the twig radius was set from; '' once the
+  // user moves the slider, since the value is then theirs.
+  const [twigGenus, setTwigGenus] = useState('');
+  const twigPreset = twigRadiusPreset(twigGenus);
   // Axis continuation strictness = the aRchi fork test threshold. 0.75 is the
   // published default and is what terminates the redbud 'Y' and the almond head.
   const [forkSymmetry, setForkSymmetry] = useState(0.75);
@@ -295,19 +302,47 @@ export function QSMPopup({
             <label className="block text-[10px] text-neutral-400 mb-1">
               Twig radius: {twigRadiusMm.toFixed(2)} mm
             </label>
+            <select
+              data-testid="qsm-twig-genus"
+              aria-label="Set twig radius from a genus"
+              value={twigGenus}
+              onChange={(e) => {
+                setTwigGenus(e.target.value);
+                const p = twigRadiusPreset(e.target.value);
+                if (p) setTwigRadiusMm(p.radiusMm);
+              }}
+              disabled={inProgress}
+              className="w-full mb-2 px-2 py-1.5 bg-neutral-700 border border-neutral-600 rounded text-xs text-white focus:outline-none focus:ring-1 focus:ring-amber-500/50"
+            >
+              <option value="">Set from a genus…</option>
+              {TWIG_RADIUS_PRESETS.map(p => (
+                <option key={p.genus} value={p.genus}>
+                  {p.genus} ({p.common}): {p.radiusMm.toFixed(2)} mm
+                </option>
+              ))}
+            </select>
             <input
               data-testid="qsm-twig-radius"
               type="range"
-              min={1}
-              max={15}
-              step={0.1}
+              min={TWIG_RADIUS_MIN_MM}
+              max={TWIG_RADIUS_MAX_MM}
+              step={0.01}
               value={twigRadiusMm}
-              onChange={(e) => setTwigRadiusMm(parseFloat(e.target.value))}
+              onChange={(e) => {
+                setTwigGenus('');
+                setTwigRadiusMm(parseFloat(e.target.value));
+              }}
               disabled={inProgress}
               className="w-full accent-amber-500"
             />
             <div className="text-[9px] text-neutral-500 mt-1">
               Per-species radius the taper ends at in the twigs. It sets most of the fine-wood volume, so use your species' value.
+              {twigPreset && (
+                <span data-testid="qsm-twig-source" className="block">
+                  {twigPreset.genus} average of {twigPreset.n} measured twigs, {twigPreset.minMm.toFixed(2)} to{' '}
+                  {twigPreset.maxMm.toFixed(2)} mm (rTwig). Measure your own tree&apos;s twigs if you can.
+                </span>
+              )}
             </div>
           </div>
 

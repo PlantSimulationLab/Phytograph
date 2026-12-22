@@ -1165,7 +1165,8 @@ class Cloud:
             Seed of that subsample (the result's ``raw["thin_seed"]``).
         twig_radius_mm : float
             Measured twig radius (mm) the radius taper is anchored to at the
-            tips. 4.23 is rTwig's published example; set the species' own.
+            tips. 4.23 is Kentucky coffeetree, the thickest twig in rTwig's
+            table; set the species' own.
         w_growthlength, w_area, w_colinear : float
             Weights of the rule choosing which child continues an axis (growth
             length, area, colinearity). The validated default is (1, 0, 0).

@@ -23,10 +23,13 @@ import { _electron } from 'playwright';
 import { existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { devStateRoot } from '../../scripts/dev-state-root.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(__dirname, '..', '..');
-const outDir = join(repoRoot, 'docs', 'docs', 'assets', 'screenshots');
+// SCREENSHOT_OUT shoots elsewhere, e.g. to replace one picture and keep the rest.
+const outDir =
+  process.env.SCREENSHOT_OUT || join(repoRoot, 'docs', 'docs', 'assets', 'screenshots');
 
 // Default to the committed Y-tree fixture so this runs on any checkout; a real
 // dormant TLS scan makes a richer picture (set SCREENSHOT_FIXTURE).
@@ -67,8 +70,9 @@ async function main() {
   // so the screenshots are real — we just don't need the window painted on a
   // physical display. (Without this, an unpackaged launch tries localhost:1427
   // and lands on chrome-error.)
+  // An isolated profile, never the desktop app's: see capture-screenshots.mjs.
   const app = await _electron.launch({
-    args: ['.'],
+    args: ['.', `--user-data-dir=${devStateRoot('screenshots')}`],
     cwd: repoRoot,
     timeout: 60_000,
     env: { ...process.env, PHYTOGRAPH_E2E: '1', PHYTOGRAPH_BACKEND_PORT: String(BACKEND_PORT) },
@@ -84,15 +88,8 @@ async function main() {
     await page.waitForTimeout(1000);
 
     // ── Import the fixture as a point cloud ──
-    // E2E mode disables the native menu chrome and the in-window import
-    // dropdown was removed, so fire the File → Import menu command over IPC
-    // (exactly what a native menu click does) to set the import type, then
-    // feed the dropzone's hidden input directly — the menu command arrives
-    // without user activation, so react-dropzone's open() can't surface a
-    // native chooser here. Mirrors tests/e2e/helpers/importFiles.ts.
-    await app.evaluate(({ BrowserWindow }) => {
-      BrowserWindow.getAllWindows()[0]?.webContents.send('menu:command', { kind: 'import-point-cloud' });
-    });
+    // As a drag-and-drop: File → Import opens the in-app file browser instead,
+    // which would cover the page.
     await page.getByTestId('app-dropzone-input').setInputFiles(FIXTURE);
 
     // Complete the import wizard (mirrors tests/e2e/helpers/importWizard.ts):
@@ -117,6 +114,8 @@ async function main() {
     // ── qsm-01: the Build QSM panel ─────────────────────────────────────────
     await page.getByTestId('tool-qsm').click();
     await page.getByTestId('qsm-panel').waitFor({ timeout: 10_000 });
+    // Show a twig radius set from a genus, as the guide tells readers to do.
+    await page.getByTestId('qsm-twig-genus').selectOption('Juglans');
     await page.waitForTimeout(400);
     await page.screenshot({ path: join(outDir, 'qsm-01-panel.png') });
     console.log('Saved qsm-01-panel.png');
