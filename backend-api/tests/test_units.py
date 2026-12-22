@@ -1,7 +1,7 @@
 """Per-scan length units: detection, and normalization to meters.
 
 Every physically-dimensioned constant in main.py assumes meters — CSF's cloth
-resolution and its ALS regime switch, LAD's m²/m³, QSM's 4.23 mm twig radius,
+resolution and its ALS regime switch, LAD's m²/m³, QSM's 1.5 mm twig radius,
 ICP's voxel floors. Units make that assumption TRUE rather than hoped-for, by
 scaling a non-meter source at import.
 

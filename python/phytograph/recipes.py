@@ -348,7 +348,7 @@ def plot_inventory(cloud: "Cloud", *, breast_height_m: float = 1.3,
 @_records_warnings
 def tree_qsm(cloud: "Cloud", *, remove_ground: bool = True, wood_method: Optional[str] = "ml",
              max_points: int = QSM_POINTS, seed: int = 0,
-             twig_radius_mm: float = 4.23, w_growthlength: float = 1.0, w_area: float = 0.0,
+             twig_radius_mm: float = 1.5, w_growthlength: float = 1.0, w_area: float = 0.0,
              w_colinear: float = 0.0, axis_termination: bool = True,
              fork_symmetry: float = 0.75,
              points_path: Optional[PathLike] = None) -> Tuple["QSM", RecipeRecord]:
@@ -362,7 +362,7 @@ def tree_qsm(cloud: "Cloud", *, remove_ground: bool = True, wood_method: Optiona
     ``max_points`` as the app does, deterministically from ``seed``.
 
     ``fork_symmetry`` (default 0.75): 0.6-0.7 for open-center trees,
-    0.85-0.95 for a central leader. ``twig_radius_mm`` (4.23) anchors the
+    0.85-0.95 for a central leader. ``twig_radius_mm`` (1.5) anchors the
     radius taper. The returned QSM's ``metrics['trunk_diameter_mm']`` is in mm
     while cylinder ``radius`` is in m. The QSM keywords (``twig_radius_mm``,
     ``w_growthlength``, ``w_area``, ``w_colinear``, ``axis_termination``,
@@ -555,7 +555,7 @@ TREE_POINTS_NAME = "tree_{tree_id}_fitted.npz"
 @_records_warnings
 def tree_qsms(cloud: "Cloud", *, tree_ids: Optional[Iterable[int]] = None,
               wood_method: Optional[str] = "ml", max_points: int = QSM_POINTS, seed: int = 0,
-              twig_radius_mm: float = 4.23, w_growthlength: float = 1.0, w_area: float = 0.0,
+              twig_radius_mm: float = 1.5, w_growthlength: float = 1.0, w_area: float = 0.0,
               w_colinear: float = 0.0, axis_termination: bool = True,
               fork_symmetry: float = 0.75,
               points_dir: Optional[PathLike] = None) -> Tuple[Dict[int, "QSM"], RecipeRecord]:

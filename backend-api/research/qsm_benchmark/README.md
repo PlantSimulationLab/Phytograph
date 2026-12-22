@@ -616,3 +616,36 @@ whether half B's build finds it too and whether B's points lie along it.
 
 So part of the shortfall in the length self-prediction above is false shoots, and
 raising the point budget would add both kinds.
+
+## Default twig radius 4.23 -> 1.5 mm (v5, 2026-12-22)
+
+1.5 mm is the mean of the 37 genus averages in rTwig's `twigs` table (1.52;
+`src/renderer/lib/twigRadius.ts`), chosen from that table and not from a
+benchmark score. 4.23 mm, rTwig's worked example, is Gymnocladus, the thickest
+entry. Disclosure: the 4.23 / 2 / 1 / 0.59 mm sweep on seven Demol trees above
+had been seen before the choice. `v5` = the new default; `v5_genus` =
+`run_demol.py --twig genus`, the dialog's genus presets (2.24 / 0.92 / 0.59 /
+3.01 mm for ash / beech / larch / pine).
+
+Demol, bias / MAPE / CCC:
+
+| Config | v4 (4.23 mm) | v5 (1.5 mm) | v5_genus |
+|---|---|---|---|
+| n30 | -6.4 / 8.2 / 0.96 | -9.9 / 9.1 / 0.95 | |
+| app | -4.7 / 7.0 / 0.98 | -9.0 / 8.4 / 0.96 | -8.2 / 8.1 / 0.97 |
+| r60 | -4.0 / 7.1 / 0.98 | -8.6 / 8.5 / 0.96 | |
+| n120 | -1.5 / 7.3 / 0.98 | -6.8 / 7.8 / 0.97 | |
+| n250 | +1.0 / 8.7 / 0.98 | -5.6 / 7.8 / 0.98 | |
+| full | +2.3 / 8.5 / 0.99 | -5.8 / 7.4 / 0.98 | -4.5 / 7.1 / 0.98 |
+| vox10 | +3.3 / 8.3 / 0.99 | -4.8 / 7.1 / 0.98 | |
+| vox20 | +3.1 / 8.8 / 0.99 | -4.3 / 6.8 / 0.98 | |
+| vox40 | -1.5 / 7.7 / 0.98 | -6.6 / 7.4 / 0.98 | |
+
+Spread over densities 9.7 -> 5.6 points. Worse at 30k-120k, where the thick
+twigs had offset unresolved ones; better from 250k up.
+
+Synthetic trees, per-tree MAPE at app / full: hi 65 -> 26% / 66 -> 13%, lo 59 ->
+19% / 62 -> 13%, hinoisy 84 -> 57% / 71 -> 74%. With every point all 26 hi and lo
+builds are within 25% of the truth (9 of 26 before). On hinoisy the voxel
+configs get no better (vox10 102 -> 124%): a smaller r_twig steepens the taper
+from an inflated anchor, so noise-inflated anchors reach further.

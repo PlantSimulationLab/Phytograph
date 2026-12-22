@@ -75,7 +75,7 @@ geodesic level-set **skeleton** → **segment** tree + GrowthLength continuation
 **cylinder fit** + SurfCov/mad → **continuation re-chosen** at structural forks from
 the measured child radii, subtree size and where each child's leader goes
 (`choose_continuations`) → monotone-taper **radius correction** (anchored to
-a per-species `twig_radius_mm`, default 4.23 mm) → **axis termination**
+a per-species `twig_radius_mm`, default 1.5 mm) → **axis termination**
 (`qsm/continuation.py`) → horticultural **metrics**.
 
 Axis termination lets a shoot END at a codominant fork, so a headed tree's trunk

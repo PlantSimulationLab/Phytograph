@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  TWIG_RADIUS_PRESETS, TWIG_RADIUS_MIN_MM, TWIG_RADIUS_MAX_MM, twigRadiusPreset,
+  DEFAULT_TWIG_RADIUS_MM, TWIG_RADIUS_PRESETS, TWIG_RADIUS_MIN_MM, TWIG_RADIUS_MAX_MM, twigRadiusPreset,
 } from './twigRadius';
 
 describe('twig radius presets', () => {
@@ -18,6 +18,11 @@ describe('twig radius presets', () => {
   it('is alphabetical with no genus twice, as the menu lists it', () => {
     const names = TWIG_RADIUS_PRESETS.map(p => p.genus);
     expect(names).toEqual([...new Set(names)].sort());
+  });
+
+  it('starts at the average over the genera', () => {
+    const mean = TWIG_RADIUS_PRESETS.reduce((s, p) => s + p.radiusMm, 0) / TWIG_RADIUS_PRESETS.length;
+    expect(Math.abs(DEFAULT_TWIG_RADIUS_MM - mean)).toBeLessThan(0.05);
   });
 
   it('looks a genus up, in millimeters of RADIUS', () => {

@@ -52,6 +52,9 @@ DATA = REPO / "example-datasets" / "qsm_benchmark" / "demol2021"
 CLOUDS = DATA / "clouds" / "pointclouds_clean"
 OUT = HERE / "out" / "demol"
 
+# The app's genus presets (src/renderer/lib/twigRadius.ts), mm, for --twig genus.
+GENUS_TWIG_MM = {"FEXC": 2.24, "FSYL": 0.92, "LXDC": 0.59, "PSYLA": 3.01, "PSYLB": 3.01}
+
 APP_MAX_POINTS = 60_000  # PointCloudViewer.tsx MAX_QSM_POINTS
 
 
@@ -90,7 +93,8 @@ def voxel_thin(points: np.ndarray, voxel: float) -> np.ndarray:
     return points[order[first]]
 
 
-def run_one(cloud_path: str, config: str, out_dir: str, fit_variant: str = "baseline") -> dict:
+def run_one(cloud_path: str, config: str, out_dir: str, fit_variant: str = "baseline",
+            twig: str = "default") -> dict:
     sys.path.insert(0, str(BACKEND))
     os.chdir(BACKEND)
     import main  # noqa: E402  (heavy import, once per worker process)
@@ -116,6 +120,8 @@ def run_one(cloud_path: str, config: str, out_dir: str, fit_variant: str = "base
         pts = voxel_thin(pts, int(config[3:]) / 1000.0)
 
     req = main.QSMBuildRequest()
+    if twig == "genus":
+        req.twig_radius_mm = GENUS_TWIG_MM[name.rstrip("0123456789")]
     t0 = time.perf_counter()
     rec: dict = {"tree": name, "config": config, "fit_variant": fit_variant,
                  "git": variants.git_commit(), "n_points_raw": n_raw,
@@ -152,6 +158,8 @@ def main_cli() -> None:
                     help="variants.py spec applied to the QSM options")
     ap.add_argument("--variant", default=None,
                     help="output name: out/demol/<variant>/<config> (default: the fit variant)")
+    ap.add_argument("--twig", choices=["default", "genus"], default="default",
+                    help="twig radius: the app's default, or the tree's genus preset")
     args = ap.parse_args()
 
     if not CLOUDS.is_dir():
@@ -166,7 +174,7 @@ def main_cli() -> None:
     print(f"{len(clouds)} trees, config={args.config}, jobs={args.jobs}", flush=True)
 
     with ProcessPoolExecutor(max_workers=args.jobs) as ex:
-        futs = {ex.submit(run_one, str(c), args.config, str(out_dir), args.fit_variant): c for c in clouds}
+        futs = {ex.submit(run_one, str(c), args.config, str(out_dir), args.fit_variant, args.twig): c for c in clouds}
         for f in as_completed(futs):
             r = f.result()
             print(f"{r['tree']:8s} ok={r['success']} n={r['n_points_used']:>7d} "

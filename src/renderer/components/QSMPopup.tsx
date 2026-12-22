@@ -337,6 +337,11 @@ export function QSMPopup({
             />
             <div className="text-[9px] text-neutral-500 mt-1">
               Per-species radius the taper ends at in the twigs. It sets most of the fine-wood volume, so use your species' value.
+              {!twigPreset && twigRadiusMm === DEFAULT_TWIG_RADIUS_MM && (
+                <span data-testid="qsm-twig-default-note" className="block text-amber-400/80">
+                  {DEFAULT_TWIG_RADIUS_MM.toFixed(2)} mm is only an average over tree genera. Pick yours above.
+                </span>
+              )}
               {twigPreset && (
                 <span data-testid="qsm-twig-source" className="block">
                   {twigPreset.genus} average of {twigPreset.n} measured twigs, {twigPreset.minMm.toFixed(2)} to{' '}

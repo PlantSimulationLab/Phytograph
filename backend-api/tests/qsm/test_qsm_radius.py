@@ -457,3 +457,36 @@ def test_a_fit_on_a_few_points_is_not_measured():
     assert full.cylinders[0].radius_measured is True
     assert full.cylinders[0].radius == pytest.approx(0.03, rel=0.05)
     assert full.meta["n_radius_measured"] == 1
+
+
+def test_every_copy_of_the_default_twig_radius_agrees():
+    """The default is written in five places (the taper options, both QSM request
+    models, the app's dialog, the Python client): a build with no twig radius given
+    must be the same build whichever way it is asked for."""
+    import inspect
+    import re
+    import sys
+    from pathlib import Path
+
+    import main
+    from qsm.radius import DEFAULT_TWIG_RADIUS
+
+    repo = Path(__file__).resolve().parents[3]
+    want = DEFAULT_TWIG_RADIUS * 1000.0
+    assert RadiusCorrectionOptions().twig_radius == DEFAULT_TWIG_RADIUS
+    assert main.QSMBuildRequest(points=[]).twig_radius_mm == pytest.approx(want)
+    models = [m for m in vars(main).values() if isinstance(m, type)
+              and "twig_radius_mm" in getattr(m, "model_fields", {})]
+    assert len(models) >= 2
+    for m in models:
+        assert m.model_fields["twig_radius_mm"].default == pytest.approx(want), m.__name__
+    ts = (repo / "src/renderer/lib/twigRadius.ts").read_text(encoding="utf-8")
+    assert float(re.search(r"DEFAULT_TWIG_RADIUS_MM = ([\d.]+);", ts).group(1)) == pytest.approx(want)
+    sys.path.insert(0, str(repo / "python"))
+    from phytograph import recipes
+    from phytograph.cloud import Cloud
+    fns = [f for owner in (Cloud, recipes) for f in vars(owner).values()
+           if inspect.isfunction(f) and "twig_radius_mm" in inspect.signature(f).parameters]
+    assert len(fns) >= 4
+    for f in fns:
+        assert inspect.signature(f).parameters["twig_radius_mm"].default == pytest.approx(want), f.__name__

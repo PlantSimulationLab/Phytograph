@@ -63,21 +63,20 @@ first:
    covers wild cherries and plums, not almond or peach. If you can, measure
    the radius of last year's twigs on your own tree.
 
-   If you set nothing, the build uses **4.23 mm**. That is the average for
-   Kentucky coffeetree, the thickest twigs in the database, so it is too
-   thick for almost every tree.
+   If you set nothing, the build uses **1.5 mm**, the average over the 37
+   genera. (Until December 2026 the default was 4.23 mm, the value for Kentucky
+   coffeetree, the thickest in the database. To compare with a QSM built then,
+   set 4.23 mm.)
 
     !!! warning "Twig radius sets much of the woody volume"
         It does not change the trunk or the scaffolds, but every twig the scan
         resolves gets at least this radius, and a young or fine-branched tree
         has a great many of them. On synthetic orchard trees whose true twig
-        radius is 1.5–4 mm, the 4.23 mm default read a median 27–42% high on
-        total volume per tree, and the excess grows with point density,
-        because denser input resolves more twigs (about three times as many
-        at full density as at 60 000 points). With each tree's true twig
-        radius the same builds read a median 0.89–1.05 of the true volume.
-        Set your species' value, and if you compare trees, build them at the
-        same point budget.
+        radius is 1.5–4 mm, a build at 4.23 mm read a median 27–42% high on
+        total volume per tree, and more with denser input, because more points
+        resolve more twigs. With each tree's true twig radius the same builds
+        read a median 0.89–1.05 of the true volume. Set your species' value,
+        and if you compare trees, build them at the same point budget.
 
 4. Set **Axis continuation** if the default doesn't suit the tree's
    training. This is how evenly two branches must match in thickness
@@ -530,7 +529,7 @@ relevant:
 | Min points to build | 50 | Below this the build refuses |
 | Point cap | 60,000 | Seeded uniform subsample of the merged input (seed 0); the same rule in the app, batch QSM and Python client |
 | Backend hard cap | 3,000,000 | A backstop for callers that bypass the downsample (scripted / direct API use); the build refuses rather than running for minutes |
-| Twig radius (UI) | 4.23 mm | Radius the taper ends at in the twigs |
+| Twig radius (UI) | 1.5 mm | Radius the taper ends at in the twigs |
 | Continuation weights | (1, 0, 0) | Largest-GrowthLength axis rule |
 | Axis continuation (UI) | 0.75 | Sibling-thickness ratio at/above which a fork is codominant and the shoot ENDS there |
 | Fork size floor | 0.50 | Both arms must carry comparable distal length before a fork can end an axis |

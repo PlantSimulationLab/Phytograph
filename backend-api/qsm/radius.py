@@ -59,11 +59,19 @@ import numpy as np
 from .model import NO_PARENT, QSM, Cylinder
 
 
+# The twig radius when nobody gives one (meters): the average over the 37 tree
+# genera of rTwig's twig database (mean 1.52 mm, range 0.50-4.23;
+# src/renderer/lib/twigRadius.ts lists them), rounded. Taken from those
+# measurements, not tuned on any QSM benchmark. It was 4.23 mm until 2026-12-22:
+# rTwig's worked example, which is Kentucky coffeetree, the thickest in the table.
+DEFAULT_TWIG_RADIUS = 0.0015
+
+
 @dataclass
 class RadiusCorrectionOptions:
-    # Measured twig radius leaf cylinders are floored to (meters). rTwig's example
-    # is 4.23 mm; orchard cultivars are user-supplied.
-    twig_radius: float = 0.00423
+    # Measured twig radius leaf cylinders are floored to (meters). Per species, and
+    # not measurable from the scan, so the user should set it.
+    twig_radius: float = DEFAULT_TWIG_RADIUS
     # SurfCov at/above which a cylinder's fit is trusted to define the per-shoot
     # taper curve. Below this the fit is down-weighted (continuously) so the curve
     # is anchored by the well-seen cylinders, but a low-SurfCov fit still nudges it

@@ -3,7 +3,7 @@
 // Phytograph works in METERS everywhere. That is not a hope: a cloud whose
 // source declares another unit is scaled at import (backend
 // `_scale_positions_to_meters`), so every physically-dimensioned constant in
-// the app — CSF's cloth resolution, LAD's m²/m³, QSM's 4.23 mm twig radius,
+// the app — CSF's cloth resolution, LAD's m²/m³, QSM's 1.5 mm twig radius,
 // ICP's voxel floors — is measuring what it claims to measure.
 //
 // This module is the display/selection half: the slugs the wizard offers, their

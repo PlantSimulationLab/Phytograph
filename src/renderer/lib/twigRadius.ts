@@ -61,8 +61,10 @@ export const TWIG_RADIUS_PRESETS: readonly TwigRadiusPreset[] = [
   row('Ulmus', 'elm', 1.03, 57, 0.51, 1.90),
 ];
 
-/** The value a build uses when the user sets nothing (the backend's default). */
-export const DEFAULT_TWIG_RADIUS_MM = 4.23;
+/** The value a build uses when the user sets nothing: the average over the genera
+ *  above, rounded. A copy of qsm/radius.py's DEFAULT_TWIG_RADIUS, pinned together
+ *  by backend-api/tests/qsm/test_qsm_radius.py. */
+export const DEFAULT_TWIG_RADIUS_MM = 1.5;
 
 /** Slider range. The floor must reach the thinnest preset. */
 export const TWIG_RADIUS_MIN_MM = 0.5;

@@ -6233,7 +6233,7 @@ class TreeQSMRequest(BaseModel):
     wood_only: bool = True
     # Return each tree's cylinders/shoots (for the scene) or only its metrics.
     include_models: bool = True
-    twig_radius_mm: float = 4.23
+    twig_radius_mm: float = 1.5
     w_growthlength: float = 1.0
     w_area: float = 0.0
     w_colinear: float = 0.0
@@ -22722,8 +22722,8 @@ class QSMBuildRequest(BaseModel):
     point_part_names: Optional[List[str]] = None
     # Per-species measured twig radius (mm) the radius taper is anchored to as
     # growth length -> 0. Orchard cultivars are absent from rTwig's DB, so this is
-    # user-supplied; default 4.23 mm is rTwig's published example.
-    twig_radius_mm: float = 4.23
+    # user-supplied; the default is qsm.radius.DEFAULT_TWIG_RADIUS (why, there).
+    twig_radius_mm: float = 1.5
     # Continuation-rule weights (largest-GrowthLength by default). Exposed for
     # experimentation; the validated default is (1, 0, 0).
     w_growthlength: float = 1.0
@@ -38062,7 +38062,7 @@ def _epsg_from_wkt_vlr(header) -> Optional[int]:
 #
 # Every physically-dimensioned constant in this file assumes METERS — CSF's
 # cloth resolution and its airborne-vs-terrestrial regime switch, LAD's m²/m³,
-# QSM's 4.23 mm twig radius, ICP's voxel floors, the miss-distance threshold.
+# QSM's 1.5 mm twig radius, ICP's voxel floors, the miss-distance threshold.
 # That assumption is now made true rather than merely hoped for: a cloud whose
 # source declares another unit is SCALED TO METERS at import, and the source
 # unit is kept only as provenance.

@@ -6304,7 +6304,7 @@ export interface QSMBuildRequest {
   // refuse a fusion that leaves one of the clouds unconnected (separate trees).
   point_part_sizes?: number[];
   point_part_names?: string[];
-  twig_radius_mm?: number;      // tip radius anchor, default 4.23 mm
+  twig_radius_mm?: number;      // tip radius anchor, default 1.5 mm
   w_growthlength?: number;      // continuation weights; default (1, 0, 0)
   w_area?: number;
   w_colinear?: number;

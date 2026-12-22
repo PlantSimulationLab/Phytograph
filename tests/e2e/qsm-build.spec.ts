@@ -43,7 +43,8 @@ test('builds a QSM with shoot ranks from a plant cloud via the UI', async () => 
     // thinnest preset, and moving it drops the genus, whose value it no longer is.
     const twig = page.getByTestId('qsm-twig-radius');
     const genus = page.getByTestId('qsm-twig-genus');
-    await expect(twig).toHaveValue('4.23');
+    await expect(twig).toHaveValue('1.5');
+    await expect(page.getByTestId('qsm-twig-default-note')).toBeVisible();
     await genus.selectOption('Larix');
     await expect(twig).toHaveValue('0.59');
     await twig.fill('1.2');
@@ -77,10 +78,10 @@ test('builds a QSM with shoot ranks from a plant cloud via the UI', async () => 
     // Radii are physically plausible (sub-millimeter to ~decimeter), and the
     // trunk is fatter than the thinnest twig (a real fitted+tapered model).
     expect(minRadius).toBeGreaterThan(0.0003);
-    // The twig radius picked is the one built with. It is a floor, and the taper
-    // adds a little to it even at a tip; the 4.23 mm default could not go this low.
+    // The twig radius picked is the one built with. It is a floor, to which the
+    // taper adds a little even at a tip, so the 1.5 mm default would read under it.
     expect(minRadius).toBeGreaterThanOrEqual(0.00254);
-    expect(minRadius).toBeLessThan(0.0042);
+    expect(minRadius).toBeLessThan(0.0035);
     expect(maxRadius).toBeLessThan(0.2);
     expect(maxRadius).toBeGreaterThan(minRadius);
 

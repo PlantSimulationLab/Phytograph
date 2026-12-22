@@ -1060,7 +1060,7 @@ class Cloud:
     @checked_tool()
     def tree_qsms(self, *, tree_ids: Optional[Iterable[int]] = None,
                   max_points_per_tree: int = 60000, thin_seed: int = 0, wood_only: bool = True,
-                  include_models: bool = True, twig_radius_mm: float = 4.23,
+                  include_models: bool = True, twig_radius_mm: float = 1.5,
                   w_growthlength: float = 1.0, w_area: float = 0.0, w_colinear: float = 0.0,
                   axis_termination: bool = True, fork_symmetry: float = 0.75) -> Dict[int, "QSM"]:
         """One QSM per segmented tree, ``{tree_id: QSM}``.
@@ -1137,7 +1137,7 @@ class Cloud:
     @checked_tool()
     def qsm(self, *, also: Optional[Iterable["Cloud"]] = None,
             max_points: Optional[int] = 60_000, thin_seed: int = 0,
-            twig_radius_mm: float = 4.23,
+            twig_radius_mm: float = 1.5,
             w_growthlength: float = 1.0, w_area: float = 0.0, w_colinear: float = 0.0,
             axis_termination: bool = True, fork_symmetry: float = 0.75) -> "QSM":
         """A QSM of this whole cloud as ONE tree (cylinders + metrics).
@@ -1165,8 +1165,8 @@ class Cloud:
             Seed of that subsample (the result's ``raw["thin_seed"]``).
         twig_radius_mm : float
             Measured twig radius (mm) the radius taper is anchored to at the
-            tips. 4.23 is Kentucky coffeetree, the thickest twig in rTwig's
-            table; set the species' own.
+            tips. 1.5 is the average over rTwig's 37 tree genera (0.5 to 4.23);
+            it sets most of the fine-wood volume, so set the species' own.
         w_growthlength, w_area, w_colinear : float
             Weights of the rule choosing which child continues an axis (growth
             length, area, colinearity). The validated default is (1, 0, 0).

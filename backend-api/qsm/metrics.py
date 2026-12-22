@@ -290,7 +290,7 @@ def twig_radius_sensitivity(qsm_before_radii: QSM, twig_radius: float) -> dict |
     The twig radius is a per-species setting the scan cannot measure, and every
     resolved twig gets at least that radius, so it sets much of the fine wood's
     volume, more the finer and denser the input (research/qsm_benchmark
-    "Dense-input volume"). On the synthetic Helios trees the 4.23 mm default read
+    "Dense-input volume"). On the synthetic Helios trees 4.23 mm (the default until 2026-12-22) read
     a median 27-42% high per tree against true twig radii of 1.5-4 mm; on a
     harvested larch at full density, half the twig radius took 20% off the total
     and double added 64%. Reporting the two numbers lets a user see how much the
