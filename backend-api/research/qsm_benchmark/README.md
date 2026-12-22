@@ -585,3 +585,34 @@ shoots are false; the scans alone cannot say which. Not shipped.
 
 Disclosure: that check read Demol LENGTHS at five budgets, with the estimator
 already fixed. No harvest volume was used and nothing was changed after it.
+
+### Are the shoots a denser cloud adds real? (2026-12-22): most, not all
+
+`new_shoot_check.py`: split a scan into two disjoint random halves, build a QSM
+from each, take the wood half A's build has and the 60k build lacks, and ask
+whether half B's build finds it too and whether B's points lie along it.
+(The leaf-on walnut scans cannot answer this: other season, other frame.)
+
+| Scan | new length | found again in B | true wood | new shoots with B points on >= 70% of 1 cm stations (decoys) |
+|---|---|---|---|---|
+| walnut 1 (real) | 22 m | 62% | ? | 35% (4%) |
+| walnut 2 (real) | 36 m | 55% | ? | 58% (15%) |
+| walnut_6y hinoisy | 17 m | 71% | 71% | 74% (4%) |
+| apple_6y hinoisy | 61 m | 83% | 83% | 90% (5%) |
+| olive_6y lo | 122 m | 50% | 75% | 5% (0%) |
+| walnut_6y hi | 9 m | 93% | 97% | 100% (8%) |
+| apple_6y hi | 34 m | 98% | 99% | 98% (6%) |
+
+- On the noisy synthetic scans 84-88% of the new wood that repeats is true, and
+  37-60% of what does not. Those rates put the real walnuts' new wood at roughly
+  63-77% true: a guide from two trees, not a measurement. Both halves share the
+  scan's own artifacts, so repeats are not proof.
+- Thin shoots the 60k build already had repeat 90-92% of the time on the walnuts.
+- The added length is not double tracks (under 1%) or zigzag (paths present at
+  both densities lengthen 3-4%). New shoots are short: median 13-15 cm, just
+  above the 0.10 m prune.
+- Point support does not separate them: on walnut 1 well- and poorly-supported
+  new shoots repeat equally often (53%).
+
+So part of the shortfall in the length self-prediction above is false shoots, and
+raising the point budget would add both kinds.
