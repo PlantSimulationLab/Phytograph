@@ -278,3 +278,38 @@ def radius_inference(qsm: QSM) -> dict | None:
         "inferred_volume_fraction": share(np.ones(len(cyls), dtype=bool)),
         "by_rank": by_rank,
     }
+
+
+def twig_radius_sensitivity(qsm_before_radii: QSM, twig_radius: float) -> dict | None:
+    """Total woody volume this build would have at HALF and at DOUBLE its twig
+    radius, as a change from the volume at the twig radius used: Stage E rerun
+    on the fitted QSM (``qsm_before_radii``: after cylinder fitting and the
+    continuation choice, before ``correct_radii``) with only the twig radius
+    changed. None for a twig radius <= 0.
+
+    The twig radius is a per-species setting the scan cannot measure, and every
+    resolved twig gets at least that radius, so it sets much of the fine wood's
+    volume, more the finer and denser the input (research/qsm_benchmark
+    "Dense-input volume"). On the synthetic Helios trees the 4.23 mm default read
+    a median 27-42% high per tree against true twig radii of 1.5-4 mm; on a
+    harvested larch at full density, half the twig radius took 20% off the total
+    and double added 64%. Reporting the two numbers lets a user see how much the
+    answer rests on that one setting.
+    """
+    from .radius import RadiusCorrectionOptions, correct_radii
+
+    if twig_radius <= 0:
+        return None
+
+    def volume(tw: float) -> float:
+        q = correct_radii(qsm_before_radii, RadiusCorrectionOptions(twig_radius=tw))
+        return float(sum(c.volume for c in q.cylinders))
+
+    v = volume(twig_radius)
+    if v <= 0:
+        return None
+    return {
+        "twig_radius_m": float(twig_radius),
+        "volume_change_half": volume(0.5 * twig_radius) / v - 1.0,
+        "volume_change_double": volume(2.0 * twig_radius) / v - 1.0,
+    }

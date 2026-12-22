@@ -149,6 +149,23 @@ def test_build_qsm_reports_the_inferred_radius_by_volume(client, cloud_points):
     assert ranks[0]["inferred_volume_fraction"] < 0.5
 
 
+def test_build_qsm_reports_how_much_the_volume_rests_on_the_twig_radius(client, cloud_points):
+    """The change in total volume at half and at double the twig radius comes back
+    with every build. It is the same pipeline with only the twig radius changed,
+    so builds at half and at twice the twig radius must read the reported
+    changes. No sign is promised: a smaller twig radius steepens the taper
+    between anchors, so wood base-ward of them thickens while the twigs thin.
+    On this well-scanned tree the anchors hold the taper, so either change moves
+    the volume well under the 10% at which qsm.twig_radius speaks up."""
+    body = build_qsm(client, {"points": cloud_points, "twig_radius_mm": 3.0})
+    v = body["metrics"]["total_woody_volume_m3"]
+    for twig, key in ((1.5, "twig_volume_change_half"), (6.0, "twig_volume_change_double")):
+        other = build_qsm(client, {"points": cloud_points, "twig_radius_mm": twig})
+        assert other["metrics"]["total_woody_volume_m3"] / v - 1.0 == pytest.approx(body[key], abs=1e-9)
+    assert abs(body["twig_volume_change_half"]) < 0.05
+    assert abs(body["twig_volume_change_double"]) < 0.05
+
+
 def test_build_qsm_topology_consistent(client, cloud_points):
     """Parent links are valid: exactly one root cylinder (parent -1), and every
     other parent_id references an existing cylinder."""

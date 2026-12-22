@@ -60,6 +60,9 @@ QSM_INFERRED_RADIUS_COVERAGE = 0.7
 # qsm.inferred_radius fires when more than this share of the wood's VOLUME has
 # a radius from the taper model (the backend's `radius_inferred_volume_fraction`).
 QSM_INFERRED_RADIUS_VOLUME = 0.5
+# qsm.twig_radius fires when halving the twig radius would change the total
+# woody volume by more than this share (the backend's `twig_volume_change_half`).
+QSM_TWIG_VOLUME_CHANGE = 0.10
 # ICP is good when its RMSE is well under 1% of the cloud's size (docs: register-compare).
 REGISTRATION_RMSE_FRACTION = 0.01
 # segment_organs' plausible plant size, in meters (docs: segment-organs).
@@ -425,6 +428,8 @@ def _fit_one_tree(rec: RecipeRecord, cloud: "Cloud", *, remove_ground: bool,
                                       "inferred_radius_volume_fraction": inferred_vol,
                                       **{f"inferred_radius_volume_fraction_{_RANK_KEYS[r]}": f
                                          for r, f in inferred_by_rank.items()},
+                                      "twig_volume_change_half": q.raw.get("twig_volume_change_half"),
+                                      "twig_volume_change_double": q.raw.get("twig_volume_change_double"),
                                       "points_used": q.raw.get("points_used"),
                                       "tree_height_m": q.metrics.get("tree_height_m"),
                                       "trunk_diameter_mm": q.metrics.get("trunk_diameter_mm"),
@@ -453,6 +458,11 @@ def _fit_one_tree(rec: RecipeRecord, cloud: "Cloud", *, remove_ground: bool,
         message = _inferred_radius_advisory(inferred, inferred_vol, inferred_by_rank)
         if message:
             rec._advise("qsm.inferred_radius", message, "qsm")
+        message = _twig_radius_advisory(qsm_params.get("twig_radius_mm"),
+                                        q.raw.get("twig_volume_change_half"),
+                                        q.raw.get("twig_volume_change_double"))
+        if message:
+            rec._advise("qsm.twig_radius", message, "qsm")
         return q
     finally:
         for c in owned:
@@ -503,6 +513,23 @@ def _inferred_radius_advisory(count: float, volume: Optional[float],
             f"the taper model, not the points (share of each rank's volume inferred: {ranks}); "
             "a radius is measured where its cylinder's own fit stands on at least 8 points "
             "in the radial band")
+
+
+def _twig_radius_advisory(twig_mm: Optional[float], half: Optional[float],
+                          double: Optional[float]) -> Optional[str]:
+    """The qsm.twig_radius message, or None when it does not apply: halving the
+    twig radius would change the total woody volume by no more than
+    QSM_TWIG_VOLUME_CHANGE, or the backend does not report it. Every twig the
+    scan resolves gets at least the twig radius, a per-species setting the scan
+    cannot measure, so on a fine-branched tree or a dense cloud it sets much of
+    the volume."""
+    if half is None or double is None or abs(half) <= QSM_TWIG_VOLUME_CHANGE:
+        return None
+    used = f"{twig_mm:g} mm" if twig_mm is not None else "the default"
+    return (f"the total woody volume rests on the twig radius ({used}): at half of it the "
+            f"total would be {abs(half):.0%} {'lower' if half < 0 else 'higher'}, at double "
+            f"{abs(double):.0%} {'higher' if double > 0 else 'lower'}. The scan cannot measure "
+            "twig radius; set your species' value (rTwig lists values by genus)")
 
 
 def _codominant_message(forks: List[Dict[str, Any]]) -> str:

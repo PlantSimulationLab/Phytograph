@@ -51,12 +51,26 @@ first:
 
 ![The Build QSM dialog](../assets/screenshots/qsm-01-panel.png)
 
-3. Set the **Twig radius** — the diameter the radius taper is anchored to
-   at the branch tips. This is a per-species number (orchard cultivars
-   aren't in any reference database, so you supply it). The default
-   **4.23 mm** is a published example value; if you know your species'
-   typical twig diameter, set it. It mainly affects the thinnest tips, not
-   the trunk or scaffolds.
+3. Set the **Twig radius** — the radius the taper ends at in the finest
+   twigs, which the scan cannot measure. This is a per-species number:
+   [rTwig](https://aidanmorales.github.io/rTwig/) publishes values by
+   genus (for example ash 2.5 mm, beech 1.2 mm, Scots pine 3.0 mm), and
+   for orchard cultivars, which aren't in any reference
+   database, you measure it. The default **4.23 mm** is a published example
+   value.
+
+    !!! warning "Twig radius sets much of the woody volume"
+        It does not change the trunk or the scaffolds, but every twig the scan
+        resolves gets at least this radius, and a young or fine-branched tree
+        has a great many of them. On synthetic orchard trees whose true twig
+        radius is 1.5–4 mm, the 4.23 mm default read a median 27–42% high on
+        total volume per tree, and the excess grows with point density,
+        because denser input resolves more twigs (about three times as many
+        at full density as at 60 000 points). With each tree's true twig
+        radius the same builds read a median 0.89–1.05 of the true volume.
+        Set your species' value, and if you compare trees, build them at the
+        same point budget.
+
 4. Set **Axis continuation** if the default doesn't suit the tree's
    training. This is how evenly two branches must match in thickness
    before the shoot is treated as **ending** at that fork rather than
@@ -445,7 +459,8 @@ them, and the hard-coded parameters you can't see in the UI.
       little of its surface the scanner saw. A well-covered branch is
       untouched, and the trunk is exempt.
     - **Twig anchor** — leaf cylinders are floored at the twig radius you
-      set, so tips don't taper to zero.
+      set, so tips don't taper to zero. Because every resolved twig gets at
+      least this radius, it governs most of the fine-wood volume (see step 3).
     - **Pipe-model lower bound** — a parent must be at least as fat as the
       wood it carries, r_parent ≥ (Σ r_child^k)^(1/k) with k = 2.5,
       propagated tip→base. It is gated by surface coverage: a well-covered

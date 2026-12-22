@@ -22864,13 +22864,19 @@ class QSMBuildResponse(BaseModel):
     radius_inferred_fraction: Optional[float] = None
     radius_inferred_volume_fraction: Optional[float] = None
     radius_inferred_by_rank: List[QSMRadiusInferenceByRank] = []
+    # How much the total woody volume rests on the twig radius: the change in
+    # it had the build used half / double the twig radius, all else equal
+    # (qsm.metrics.twig_radius_sensitivity; -0.2 = 20% less). None on an import.
+    twig_volume_change_half: Optional[float] = None
+    twig_volume_change_double: Optional[float] = None
 
 
 # The topology report every built QSM carries, single and batch alike.
 _QSM_TOPOLOGY_FIELDS = ("basal_stems_joined", "fragments_dropped",
                         "fragment_points_dropped", "largest_fragment_m",
                         "codominant_forks", "radius_inferred_fraction",
-                        "radius_inferred_volume_fraction", "radius_inferred_by_rank")
+                        "radius_inferred_volume_fraction", "radius_inferred_by_rank",
+                        "twig_volume_change_half", "twig_volume_change_double")
 
 
 def _qsm_to_response(qsm, m, points_used: int = 0) -> QSMBuildResponse:
@@ -22899,6 +22905,8 @@ def _qsm_to_response(qsm, m, points_used: int = 0) -> QSMBuildResponse:
         radius_inferred_fraction=inference.get("inferred_fraction"),
         radius_inferred_volume_fraction=inference.get("inferred_volume_fraction"),
         radius_inferred_by_rank=[QSMRadiusInferenceByRank(**r) for r in inference.get("by_rank", [])],
+        twig_volume_change_half=(qsm.meta.get("twig_radius_sensitivity") or {}).get("volume_change_half"),
+        twig_volume_change_double=(qsm.meta.get("twig_radius_sensitivity") or {}).get("volume_change_double"),
         cylinders=[
             QSMCylinder(
                 cyl_id=c.cyl_id, start=c.start.tolist(), end=c.end.tolist(),
@@ -23057,9 +23065,16 @@ def _qsm_pipeline(points: np.ndarray, request: "QSMBuildRequest", report, on_ske
 
     # E: radius correction (monotone taper + parent cap + twig anchor).
     report(0.85, "Correcting radii")
+    fitted = qsm
     qsm = correct_radii(qsm, RadiusCorrectionOptions(
         twig_radius=request.twig_radius_mm / 1000.0,
     ))
+    # How much the volume rests on the twig radius (Stage E rerun at half and
+    # double it; ~1-2 s on a 40 000-cylinder tree, negligible at 60 000 points).
+    report(0.88, "Checking the twig radius's share")
+    from qsm.metrics import twig_radius_sensitivity
+    qsm.meta["twig_radius_sensitivity"] = twig_radius_sensitivity(
+        fitted, request.twig_radius_mm / 1000.0)
 
     # F: axis termination -- allow a shoot to END at a codominant fork. Runs
     # AFTER radius correction because the discriminator (sibling radius

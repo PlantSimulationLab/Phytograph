@@ -193,13 +193,24 @@ harder test of fine-branch radii than mature forest trees.
 
 ### Results
 
-Total woody volume against the exact truth (all 13 trees):
+Total woody volume against the exact truth, at the default 4.23 mm twig
+radius. Each cell gives the error of the 13 trees' summed volume, then the
+median tree's error, then the mean absolute error per tree:
 
 | Scan | 30k pts | 60k (app) | 120k | every point | 10 mm voxels | 20 mm voxels |
 |---|---|---|---|---|---|---|
-| fine | −7% | +5% | +12% | +22% | +20% | +24% |
-| coarse | −8% | 0% | +8% | +14% | +15% | +15% |
-| fine, noisy | +10% | +21% | +16% | +11% | +11% | +51% |
+| fine | −7% / +27% (54%) | +5% / +37% (65%) | +12% / +38% (64%) | +22% / +42% (66%) | +20% / +20% (60%) | +24% / +55% (76%) |
+| coarse | −7% / +33% (55%) | 0% / +27% (59%) | +7% / +42% (60%) | +14% / +42% (62%) | +15% / +46% (61%) | +15% / +50% (71%) |
+| fine, noisy | +10% / +29% (77%) | +21% / +42% (84%) | +16% / +39% (73%) | +11% / +26% (71%) | +11% / +20% (102%) | +51% / +120% (183%) |
+
+The summed volume is dominated by the two largest trees (a 10-year almond
+and a 6-year walnut, 60% of the total wood), so it reads close to the truth
+while a typical tree reads 27–42% high. Most of that is the twig radius: these
+trees' true twig radii are 1.5–4 mm, and every twig the scan resolves gets at
+least the 4.23 mm default. With each tree's own twig radius, the median tree
+reads −11% to +5% at 60 000 points and −5% to +2% with every point, and the
+mean absolute error per tree drops to 15–22% on the clean scans (see
+[Build a QSM](../workflows/build-qsm.md), step 3).
 
 Stem diameter is within ±2% at 5 mm noise (but +32% at 15 mm noise, where
 the noise rivals the trunk radius of these young trees). Fine branches

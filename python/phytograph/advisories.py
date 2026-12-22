@@ -41,6 +41,10 @@ ADVISORIES: Dict[str, str] = {
         "points (the message gives the share by volume, by cylinder and per rank; "
         "from a backend that does not say which radii it measured: most cylinders "
         "under the surface-coverage threshold).",
+    "qsm.twig_radius":
+        "Halving the twig radius would change the total woody volume by more than "
+        "10%: the volume rests on that per-species setting, which the scan cannot "
+        "measure (the message gives the change at half and at double it).",
     "qsm.basal_stems_joined":
         "The tree divides at its base (stems separating within the first level set "
         "above its lowest points), each stem with a ring of points of its own; the "

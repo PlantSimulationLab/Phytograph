@@ -307,7 +307,7 @@ export function QSMPopup({
               className="w-full accent-amber-500"
             />
             <div className="text-[9px] text-neutral-500 mt-1">
-              Per-species twig diameter the radius taper is anchored to at the tips.
+              Per-species radius the taper ends at in the twigs. It sets most of the fine-wood volume, so use your species' value.
             </div>
           </div>
 

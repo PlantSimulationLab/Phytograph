@@ -98,3 +98,27 @@ def test_layer2_gt_metrics_plausible(name):
     assert m.total_woody_volume_m3 > 0
     # TCSA consistent with the reported trunk diameter.
     assert m.tcsa_m2 == pytest.approx(np.pi * (m.trunk_diameter_mm / 2000.0) ** 2, rel=0.05)
+
+
+def test_twig_radius_sensitivity_is_stage_e_rerun_with_only_the_twig_radius():
+    """Half and double the twig radius, everything else as built: the reported
+    changes equal Stage E's own volumes at those twig radii, and a twig radius of
+    0 (no floor) reports nothing."""
+    from qsm.cylinders import fit_qsm_cylinders
+    from qsm.metrics import twig_radius_sensitivity
+    from qsm.radius import RadiusCorrectionOptions, correct_radii
+    from qsm.segments import segments_to_qsm
+    from qsm.skeleton import extract_skeleton
+    from qsm.validation.synthetic import sample_cloud, simple_tree
+
+    cloud = sample_cloud(simple_tree(), seed=3, points_per_m2=8000, noise_sigma=0.001)
+    fitted = fit_qsm_cylinders(segments_to_qsm(extract_skeleton(cloud)), cloud)
+
+    def vol(tw):
+        return sum(c.volume for c in correct_radii(fitted, RadiusCorrectionOptions(twig_radius=tw)).cylinders)
+
+    s = twig_radius_sensitivity(fitted, 0.004)
+    assert s["twig_radius_m"] == 0.004
+    assert s["volume_change_half"] == pytest.approx(vol(0.002) / vol(0.004) - 1.0)
+    assert s["volume_change_double"] == pytest.approx(vol(0.008) / vol(0.004) - 1.0)
+    assert twig_radius_sensitivity(fitted, 0.0) is None

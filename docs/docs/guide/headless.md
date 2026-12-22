@@ -255,6 +255,7 @@ reworded. In `tree_qsms` each tree's advisories name the tree in `step`
 | `inventory.tool_warning` | `tree_inventory` reported a warning. |
 | `inventory.no_stem` | Trees with no stem fitted (merged or occluded). |
 | `qsm.inferred_radius` | Most of the wood's volume has radii from the taper model, not from the points; the message gives the share by volume, by cylinder and per rank (see [The QSM file](#the-qsm-file)). |
+| `qsm.twig_radius` | Halving the twig radius would change the total woody volume by more than 10%: the volume rests on that per-species setting, which the scan cannot measure; the message gives the change at half and at double it (see [The QSM file](#the-qsm-file)). |
 | `qsm.basal_stems_joined` | The tree divides at its base; the extra stems are order-1 shoots off a short trunk (see [The QSM file](#the-qsm-file)). |
 | `qsm.codominant_fork` | The trunk meets near-equal stems: it ends there, or continues along the one carrying its axis farthest (where, in the message; see [The QSM file](#the-qsm-file)). |
 | `qsm.fragments_dropped` | Pieces at least 0.10 m across could not be connected to the base and are not in the QSM. |
@@ -381,6 +382,17 @@ cylinders), `radius_inferred_volume_fraction` (share of the volume) and
 measure, so the count alone reads as a guess even where the trunk, which holds
 most of the wood, was measured all the way up; a backend that does not send
 these fields falls back to the old test (surface coverage under 0.7, by count).
+
+The twig radius (`twig_radius_mm`) is the radius the taper ends at in the
+finest twigs. The scan cannot measure it, and every twig the skeleton resolves
+gets at least that radius, so on a fine-branched tree or a dense cloud it sets
+much of the volume. Each build therefore reports `twig_volume_change_half` and
+`twig_volume_change_double`: the change in total woody volume had it used half
+or double its twig radius, all else equal (`-0.16` = 16% less). The `qsm` step
+records both, and `qsm.twig_radius` fires when halving would move the total by
+more than 10%. On a well-scanned tree whose measured radii hold the taper both
+stay within a few percent, and either sign is possible: a smaller twig radius
+thins the twigs but steepens the taper between measured radii.
 
 Pieces of the cloud that the skeleton cannot connect to the base (separated
 by more than the bridge distance, 15x the point spacing) are never a second

@@ -269,6 +269,18 @@ def test_tree_qsms_refuses_a_tree_id_that_is_not_there(backend):
             recipes.tree_qsms(c, tree_ids=[99], wood_method=None)
 
 
+def test_the_twig_radius_advisory_fires_only_when_the_volume_rests_on_it():
+    """qsm.twig_radius: silent when halving the twig radius moves the volume by
+    10% or less, or when the backend does not report it; otherwise it names the
+    twig radius used and the change at half and at double it."""
+    assert recipes._twig_radius_advisory(4.23, -0.08, 0.20) is None
+    assert recipes._twig_radius_advisory(4.23, None, None) is None
+    msg = recipes._twig_radius_advisory(4.23, -0.20, 0.64)
+    assert "(4.23 mm)" in msg
+    assert "at half of it the total would be 20% lower, at double 64% higher" in msg
+    assert "rTwig" in msg
+
+
 def test_the_inferred_radius_advisory_weighs_the_wood_not_the_cylinders():
     """A large tree at the app's 60 000 points has mostly unmeasured crown twigs
     and a well-measured trunk holding most of the wood. Counted by cylinder it
