@@ -474,3 +474,114 @@ Reading: the shortening was hiding part of the radius inflation the fit has
 on noisy and dense input (the 1–2 cm class reads +140 to +230% in both
 variants). The radius thresholds were tuned with the short lengths in place
 and have not been retuned.
+
+## Dense-input volume: it is the twig radius (diagnosis, 2026-12-10)
+
+After v4, volume still rises with input density (Demol −6.4% at 30k to +3.3%
+at 10 mm voxels; larch +18–21% from 250k points up). `radius_attribution.py`
+files every reconstructed cylinder's volume error under (radius source, TRUE
+diameter class) on the synthetic trees, and measures missed true wood
+(`out/attribution/<variant>/`).
+
+- **Anchored radii are not the problem.** Cylinders whose radius is their own
+  trusted fit read 0.72–0.99 of the true radius in every class above 1 cm (1.2–1.6
+  on the few under 1 cm), on all three scans, and contribute −4% to 0% of volume.
+- **Taper radii on true sub-centimeter wood carry the whole excess**: +20 to +34%
+  of true volume at the default 4.23 mm twig radius, at 2.2–2.3x the true radius.
+  The true twig radii of these trees are 1.5–4 mm (median 2.0). More points
+  resolve more fine shoots (hi scan: 33k sub-cm taper cylinders at 60k points,
+  105k with every point), and each gets at least the twig radius, so the excess
+  grows with density. The `summarize_helios.py` class tables show it as 1–2 cm
+  wood +140–230% because they bin by reconstructed diameter.
+- **With each tree's true twig radius** the per-tree median volume ratio is
+  0.89 / 0.90 / 1.05 at 60k (hi / lo / hinoisy) and 0.99 / 0.95 / 1.02 with every
+  point (4.23 mm: 1.37 / 1.27 / 1.42 and 1.42 / 1.42 / 1.26). Pooled totals are
+  lower at 60k (0.79 hi) because two large trees (almond_10y, olive_6y) keep only
+  ~40% of their length at 60k points; that missing fine wood is what the 4.23 mm
+  default was offsetting at the app density.
+- **What remains with the true twig radius:** sub-cm taper 1.3–1.5x (+6 to +13%),
+  2–5 cm taper 0.85–0.93x (−5 to −7%), anchors −4%, partly cancelling.
+- **The additive form r = r_twig + s·GL^0.5 explains the 1.3x**, but changing it
+  is not a fix by itself. Scored on the synthetic trees only (hi, hinoisy x app,
+  full): r = sqrt(r_twig² + (s·GL^0.5)²) and r = max(r_twig, s·GL^0.5) bring
+  sub-cm wood to 1.00–1.14x with the true twig radius, but totals then read
+  0.69–0.85 on the hi scan (the 1–5 cm thin bias is no longer offset), and with
+  15 mm noise at full density they are unstable (pooled 1.27–1.72; an inflated
+  anchor's s is no longer reduced by r_twig).
+- **Demol, same picture:** from 60k to every point, wood length grows 1.5x
+  (ash), 1.9x (beech), 2.4x (pine), 5x (larch), and the added volume sits in
+  rank-2+ shoots in the reconstructed 1–2 cm class. Larch at full density has
+  ~6,500 terminal shoots per tree with median length 22 cm (10th percentile
+  ~2 skeleton bins, the spur-pruning limit) and surface coverage ~0: whether they
+  are real wood cannot be checked from the scan. Ash is the exception: its rise
+  is spread across classes, including the trunk.
+
+Disclosure: during this diagnosis a twig-radius sweep (4.23 / 2 / 1 / 0.59 mm)
+was run on seven Demol trees (LXDC1–5, FEXC1, FSYL1) at 60k and full density.
+At 2 mm the larch 60k/full gap closed (e.g. LXDC1 −16% / −11%, was −9% / +12%);
+ash and beech moved ≤ 3 points. No value or form has been chosen from it.
+
+### Estimating the twig radius from the scan (2026-12-10): not reliable enough
+
+`twig_estimate.py` reads r_twig as the intercept of the anchors' radius against
+GL^0.5 (the Stage E taper) at GL -> 0, in four variants (Theil-Sen on all
+anchors, on the half nearest the tips, surface-coverage-weighted least squares,
+and r² against GL), each on the raw anchor radii and on the radii after Stage
+E's one-sided-arc shrink; estimates clamped to 0.5–10 mm. 13 trees x hi / lo /
+hinoisy x app / full (78 builds, median 45 anchors per build).
+
+Best variant (shrunk radii, anchors nearest the tips): estimate / true twig
+radius median 1.03, but 10th–90th percentile 0.17–2.60 on hi + lo, only 40% of
+estimates within 0.67–1.5x, 12 of 78 at the 0.5 mm clamp, and the same tree's
+estimate at full vs 60k points ranges 0.35–5.5x. Per-tree volume error (MAPE),
+hi + lo: default 4.23 mm 62% (60k) / 64% (full); estimate 39% / 46%; true twig
+radius 22% / 15%. Medians of the per-tree volume ratio are close to the
+true-radius ones (0.98 / 1.05 vs 0.89 / 0.98), but the per-tree scatter is
+too large to set a user's twig radius automatically. The anchors are wood
+of 1 cm and up; reaching the 1.5–4 mm tips from them is a long extrapolation
+through noisy points. The other variants are worse (MAPE 60–99%).
+
+Note the 4.23 mm default's per-tree MAPE on these young trees (62–84% across
+scans): the pooled synthetic bias in the docs (+5% at 60k on the hi scan) is
+dominated by the two largest trees.
+
+### Estimating the wood a build leaves unresolved (2026-12-20): not yet
+
+`unresolved_wood.py` builds each synthetic tree at 15k-120k points and at a
+quarter, half and all of its points (254 builds; scans hi, lo, hinoisy), gives
+each its TRUE twig radius, and measures what is missed.
+
+- **Points per meter of wood governs it.** Over all trees, budgets and both 5 mm
+  scans, median missed length is 0.88 at 15-30 points per true meter, 0.72-0.74
+  at 30-60, 0.42-0.44 at 60-120, 0.18-0.20 at 120-250 and 0.03-0.08 above 250.
+- **Missed wood is whole long shoots, not short ones**: 89% of true length is on
+  shoots over 40 cm, and at 60k points (hi) 44% of it is missed, pooled.
+- **The median tree has little to recover**: at 60k (hi) it misses 7% of length
+  and 3% of volume; its -12% volume is mostly thin radii (-6%). The pooled loss is
+  a few trees with 370-1600 m of wood.
+
+Estimators of true length, 5 mm scans, builds under 250 points per reconstructed
+meter (13 builds, but only 4 trees of 3 species), median error (mean absolute); volume adds the estimated
+missing length at a cross-section taken from other species:
+
+| Estimator | length | volume |
+|---|---|---|
+| none | -38% (38%) | -17% (18%) |
+| L = L_inf n/(n+n0) through two budgets | 0% (10%) | -1% (16%) |
+| Aitken over three budgets | +118% (122%) | +51% (71%) |
+| exponential shoot lengths below the detection length | -37% (37%) | -16% (17%) |
+| points-per-meter curve, species left out | +3% (13%) | -3% (10%) |
+
+Above 250 points per meter the first and last change volume error by +2-3 points
+for the worse.
+
+**It does not transfer to real scans** (`length_self_prediction.py`). Predicting
+the full-density length from two coarser builds is within 1-4% (median) on the
+synthetic scans, but short in every Demol group: -11 to -42% from 30k+60k and
+-5 to -17% from 60k+120k; the real walnut is -12% from 60k+250k. Real skeletons
+keep gaining length at 350-900 points per meter, where the synthetic trees have
+converged. Either real trees carry finer wood than the Helios trees, or the extra
+shoots are false; the scans alone cannot say which. Not shipped.
+
+Disclosure: that check read Demol LENGTHS at five budgets, with the estimator
+already fixed. No harvest volume was used and nothing was changed after it.
