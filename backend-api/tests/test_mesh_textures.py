@@ -383,6 +383,36 @@ def test_mesh_import_obj_mtl_roundtrip(client):
     assert buffers["indices"].max() < 6
 
 
+def _import_obj_meta(client, obj, text):
+    obj.write_text(text)
+    resp = client.post("/api/mesh/import", json={"path": str(obj)})
+    assert resp.status_code == 200, resp.text
+    return decode_bin_frame(resp.content)[0]
+
+
+_TRI = "v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+
+
+def test_mesh_import_names_a_missing_mtl(client, tmp_path):
+    """The geometry still imports; the meta says which material file is absent."""
+    meta = _import_obj_meta(client, tmp_path / "tree.obj",
+                            f"mtllib my tree.mtl\n{_TRI}usemtl bark\nf 1 2 3\n")
+    assert meta["success"] is True
+    assert meta["triangle_count"] == 1
+    assert meta["missing_mtl"] == ["my tree.mtl"]
+
+
+def test_mesh_import_missing_mtl_empty_when_no_material_is_lost(client, tmp_path):
+    (tmp_path / "ok.mtl").write_text("newmtl bark\nKd 1 0 0\n")
+    # Found; missing but every used material is defined elsewhere; nothing uses one.
+    for text in (
+        f"mtllib ok.mtl\n{_TRI}usemtl bark\nf 1 2 3\n",
+        f"mtllib gone.mtl\nmtllib ok.mtl\n{_TRI}usemtl bark\nf 1 2 3\n",
+        f"mtllib gone.mtl\n{_TRI}f 1 2 3\n",
+    ):
+        assert _import_obj_meta(client, tmp_path / "tree.obj", text)["missing_mtl"] == []
+
+
 def test_mesh_import_missing_file(client):
     resp = client.post("/api/mesh/import", json={"path": "/nope/missing.obj"})
     assert resp.status_code == 404

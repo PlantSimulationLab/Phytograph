@@ -99,9 +99,13 @@ function mainEntry(): string {
  * trigger would need an impractically large fixture (e.g.
  * PHYTOGRAPH_TREEISO_MAX_NODES to make a small cloud cross the cost guideline).
  * The supervisor forwards its env to the spawned backend, so backend-side
- * variables reach it.
+ * variables reach it. `beforeBackendReady` runs once the window exists but before
+ * the backend is awaited, for what a user can do during a cold start.
  */
-export async function launchApp(extraEnv?: Record<string, string>): Promise<LaunchedApp> {
+export async function launchApp(
+  extraEnv?: Record<string, string>,
+  beforeBackendReady?: (app: ElectronApplication, page: Page) => Promise<void>,
+): Promise<LaunchedApp> {
   // Verify the built backend BEFORE spawning anything. A bundle whose version
   // doesn't match EXPECTED_BACKEND_VERSION still boots and still answers
   // /version — the renderer just refuses it, so the splash never clears and the
@@ -222,6 +226,7 @@ export async function launchApp(extraEnv?: Record<string, string>): Promise<Laun
     app.process().stderr?.pipe(createWriteStream(join(logs, 'electron-stderr.log')));
   }
   const page = await app.firstWindow();
+  await beforeBackendReady?.(app, page);
 
   // Wait for the supervised backend to actually serve /version. The main
   // process spawns it on backendPort in startBackend(); we don't proceed until

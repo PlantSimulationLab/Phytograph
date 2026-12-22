@@ -14,6 +14,11 @@ export interface BackendReadyState {
   retry: () => void;
 }
 
+let markBackendReady: () => void = () => {};
+/** Resolves the first time the splash sees a version-matched backend. Never
+ *  rejects: after a failed start it stays pending until a Retry succeeds. */
+export const backendReady = new Promise<void>((resolve) => { markBackendReady = resolve; });
+
 // Polls GET /version until the backend answers WITH A MATCHING VERSION.
 // Cold-start of the bundled PyInstaller backend is 10-40s (open3d + pyhelios
 // + uvicorn init), so we keep retrying for up to `timeoutMs` before declaring
@@ -72,6 +77,7 @@ export function useBackendReady(timeoutMs = 120_000, intervalMs = 1000, minSplas
             if (elapsedMs >= minSplashMs) {
               if (!canceled) {
                 setState({ status: 'ready', elapsedMs, version: json.version });
+                markBackendReady();
               }
               return;
             }

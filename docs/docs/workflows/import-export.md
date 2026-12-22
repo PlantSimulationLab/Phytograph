@@ -472,7 +472,9 @@ diffuse color (`Kd`) for each material: textured faces get the image, and faces
 with only a `Kd` color get that color (so a multi-material livery with no
 textures imports with each part's color, not flat). `Kd` is read as a linear
 color, as Blender and Helios write it — see
-[File formats](../reference/file-formats.md). An `.obj` with no `.mtl`
+[File formats](../reference/file-formats.md). If the `.mtl` an `.obj` names is
+not there, the geometry still imports and a warning names the missing file; put
+it next to the `.obj` and import again. An `.obj` that uses no materials
 (and `.stl`, which has no materials) imports as plain geometry. See
 [Meshes: Textures](../concepts/meshes.md#textures). Meshes imported from a file
 default to fully opaque. If the `.obj` names its parts with `o` / `g` lines,

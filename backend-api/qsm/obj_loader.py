@@ -90,6 +90,9 @@ def load_obj_template(obj_path: Path) -> dict:
     - ``mtl_materials``: ``Dict[str, dict]`` — parsed MTL props per material name.
     - ``textures``: ``Dict[str, str]`` — base64 PNG/image bytes keyed by basename.
     - ``material_texture_name``: ``Dict[str, str]`` — material -> texture basename.
+    - ``missing_mtl``: ``List[str]`` — ``mtllib`` files that were not found, as
+      the OBJ names them. Empty when no triangle is left without its material
+      definition, so a stray reference nothing depends on is not reported.
 
     Raises ``ValueError`` on a malformed / triangle-free OBJ so callers can map it
     to whatever error surface they use (HTTP 4xx, etc.).
@@ -208,9 +211,14 @@ def load_obj_template(obj_path: Path) -> dict:
 
     # Parse all referenced MTL files; first definition of a name wins.
     mtl_materials: Dict[str, dict] = {}
+    missing_mtl: List[str] = []
     for lib in mtl_libs:
+        if not (base_dir / lib).exists() and lib not in missing_mtl:
+            missing_mtl.append(lib)
         for name, props in parse_mtl(base_dir / lib).items():
             mtl_materials.setdefault(name, props)
+    if all(m is None or m in mtl_materials for m in set(tri_material)):
+        missing_mtl = []
 
     # Load textures (resolved relative to the OBJ dir) as base64, keyed by basename.
     textures_data: Dict[str, str] = {}
@@ -254,4 +262,5 @@ def load_obj_template(obj_path: Path) -> dict:
         "mtl_materials": mtl_materials,
         "textures": textures_data,
         "material_texture_name": material_texture_name,
+        "missing_mtl": missing_mtl,
     }

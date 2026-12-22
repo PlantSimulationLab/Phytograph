@@ -12,6 +12,8 @@ import PointCloudViewer, { type PointCloudData, type ImportRefs } from "./compon
 import { scanDisplayName, type Scan, type ScanRegistration, createScanColorAllocator } from "./lib/scan";
 import { scanParametersFromFile, applyTrajectoryToParams, type ScanParameters } from "./lib/scanParameters";
 import { parsePointCloud, parsePointCloudsFromPath, parseMesh, parseSkeleton, isMeshFile, isSkeletonFile, plyHasFaces, POINT_CLOUD_FORMATS, MESH_FORMATS, SKELETON_FORMATS, OCTREE_PATH_EXTENSIONS, buildPointCloudFromOctree, type ImportProgressOptions } from "./lib/pointCloudParsers";
+import { backendReady } from "./hooks/useBackendReady";
+import { missingMtlMessage, type MissingMtl } from "./lib/missingMtl";
 import { importTexturedMesh, importQSMCsv, type MeshImportResult, isBackendUnreachable, deleteCloudSession, deletePlantSession, sessionMerge, createCloudSession, cancelRun, ScanCanceledError, CostWarningError, type TreeCostWarning, extractRieglProject, describeBackendError, type RieglScanPosition } from "./utils/backendApi";
 import { isQsmCsvFile } from "./lib/qsmImport";
 import { HEADER_BYTES, headerOnlyFile, wholeFile } from "./lib/headerOnlyFile";
@@ -839,7 +841,17 @@ function App({ onResetScene }: { onResetScene: () => void }) {
             }, meshImportTransform(objPath));
             setSettingsOpen(false);
             const texturedLabel = backendMesh.hasTextures ? 'textured mesh' : 'mesh';
-            showToast({ title: `Loaded ${texturedLabel} with ${backendMesh.data.triangleCount.toLocaleString()} triangles from ${file.name}`, type: 'success' });
+            const loadedTitle = `Loaded ${texturedLabel} with ${backendMesh.data.triangleCount.toLocaleString()} triangles from ${file.name}`;
+            if (backendMesh.missingMtl.length > 0) {
+              showToast({
+                title: `${loadedTitle}, but its material file is missing`,
+                message: missingMtlMessage([{ fileName: file.name, missingMtl: backendMesh.missingMtl }]),
+                type: 'warning',
+                duration: 0,
+              });
+            } else {
+              showToast({ title: loadedTitle, type: 'success' });
+            }
           } else {
             const meshData = await parseMesh(await readWholeFile(file));
             importRefsRef.current.importMesh({
@@ -1017,6 +1029,7 @@ function App({ onResetScene }: { onResetScene: () => void }) {
     // Names of OBJ/PLY files whose embedded materials were dropped because the
     // backend importer threw and the local fallback (geometry only) was used.
     const materialsDroppedFiles: string[] = [];
+    const missingMtlFiles: MissingMtl[] = [];
     let meshCount = 0;
     let skeletonCount = 0;
     let qsmCount = 0;
@@ -1148,6 +1161,9 @@ function App({ onResetScene }: { onResetScene: () => void }) {
               name: baseNameForLabel(file.name),
             }, meshImportTransform(meshPath));
             meshCount++;
+            if (backendMesh.missingMtl.length > 0) {
+              missingMtlFiles.push({ fileName: file.name, missingMtl: backendMesh.missingMtl });
+            }
           } else {
             const meshData = await parseMesh(await readWholeFile(file));
             if (importRefsRef.current) {
@@ -1307,6 +1323,15 @@ function App({ onResetScene }: { onResetScene: () => void }) {
       if (parts.length > 0) {
         showToast({ title: `Loaded ${parts.join(', ')}`, type: 'success' });
       }
+    }
+
+    if (missingMtlFiles.length > 0) {
+      showToast({
+        title: `Imported ${missingMtlFiles.length} mesh(es) whose material file is missing`,
+        message: missingMtlMessage(missingMtlFiles),
+        type: 'warning',
+        duration: 0,
+      });
     }
 
     if (materialsDroppedFiles.length > 0) {
@@ -2173,15 +2198,23 @@ function App({ onResetScene }: { onResetScene: () => void }) {
   // OS "Open With" / file-association: main hands us the paths the OS asked
   // Phytograph to open. Auto-detect each by extension (point cloud / mesh /
   // skeleton / Helios XML) and route through the same importer as a manual
-  // import. We also tell main the renderer is ready so it flushes any paths it
-  // queued while the window/backend were still coming up (cold "Open With").
+  // import. Main queues paths until we report ready, and ready means the BACKEND
+  // answers, not that this component mounted: a file opened by double-click on a
+  // cold launch used to import ~20 s before the backend was listening, so an OBJ
+  // lost its materials and anything only the backend can read failed.
   useEffect(() => {
     const unsubscribe = window.electronAPI.onOpenFiles(({ paths }) => {
       if (openProjectFrom(paths)) return;
       void importPathsByType(paths, 'auto');
     });
-    window.electronAPI.notifyRendererReady();
-    return unsubscribe;
+    let mounted = true;
+    void backendReady.then(() => {
+      if (mounted) window.electronAPI.notifyRendererReady();
+    });
+    return () => {
+      mounted = false;
+      unsubscribe();
+    };
   }, [importPathsByType, openProjectFrom]);
 
   // File → New: reset to a fresh app, exactly as if it had just launched. Rather

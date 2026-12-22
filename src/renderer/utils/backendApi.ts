@@ -3652,6 +3652,9 @@ export interface MeshImportResult {
   plantMaterials?: PlantMaterialDef[];
   filename?: string;
   hasTextures: boolean;
+  /** Material files the OBJ names that are not on disk; its colors and textures
+   *  could not be applied. */
+  missingMtl: string[];
   error?: string;
 }
 
@@ -3724,6 +3727,7 @@ export async function importTexturedMesh(
     plantMaterials,
     filename: meta.filename as string | undefined,
     hasTextures: Boolean(meta.has_textures),
+    missingMtl: (meta.missing_mtl as string[] | null | undefined) ?? [],
   };
 }
 

@@ -25668,6 +25668,9 @@ def _do_mesh_import(request: MeshImportRequest) -> dict:
         "triangle_count": len(out_faces),
         "filename": obj_path.name,
         "has_textures": has_textures,
+        # `mtllib` files that aren't on disk, so the renderer can say why the
+        # mesh came in without its colors.
+        "missing_mtl": tpl["missing_mtl"],
         # OBJ `o`/`g` object groups, one id per triangle (absent when the file
         # declares none). The renderer lists them as sub-groups of the mesh.
         "triangle_group_ids": tpl.get("tri_group"),

@@ -467,6 +467,7 @@ describe('importTexturedMesh', () => {
 
     expect(res.success).toBe(true);
     expect(res.hasTextures).toBe(false);
+    expect(res.missingMtl).toEqual([]);
     expect(res.data.vertexCount).toBe(4);
     expect(res.data.triangleCount).toBe(2);
     // Zero-copy typed arrays, NOT re-flattened number[][].
@@ -488,6 +489,7 @@ describe('importTexturedMesh', () => {
         vertex_count: 3,
         triangle_count: 1,
         has_textures: true,
+        missing_mtl: ['other.mtl'],
         materials: [{ name: 'bark', color: [0.5, 0.25, 0.1], texture_name: 'bark.png', has_alpha: false }],
         material_groups: [{ material_name: 'bark', triangle_indices: [0] }],
         textures: { 'bark.png': 'BASE64DATA' },
@@ -505,6 +507,7 @@ describe('importTexturedMesh', () => {
     expect(res.plantMaterials![0].color).toEqual([0.5, 0.25, 0.1]);
     expect(Array.from(res.data.vertexColors!)).toEqual([0.5, 0.25, 0.125, 0.5, 0.25, 0.125, 0.5, 0.25, 0.125]);
     expect(res.hasTextures).toBe(true);
+    expect(res.missingMtl).toEqual(['other.mtl']);
     expect(res.plantMaterials).toHaveLength(1);
     expect(res.plantMaterials![0]).toMatchObject({
       name: 'bark',
