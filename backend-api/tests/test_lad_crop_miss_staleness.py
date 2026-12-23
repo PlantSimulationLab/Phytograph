@@ -137,7 +137,7 @@ def test_lad_warning_does_not_advise_rerunning_backfill():
     since a re-run fed only survivors resurrects cropped pulses as sky misses."""
     import inspect
 
-    src = inspect.getsource(main._do_lad_computation)
+    src = inspect.getsource(main._lad_from_beam_store)
     # Anchor on the NOT-recoverable sub-branch specifically. Two others nearby
     # legitimately advise a re-run and must not be matched: `misses_moved` (a
     # transform really is repaired by recomputing) and the recoverable
@@ -165,7 +165,7 @@ def test_stale_warning_distinguishes_recoverable_from_unrepairable():
     """
     import inspect
 
-    src = inspect.getsource(main._do_lad_computation)
+    src = inspect.getsource(main._lad_from_beam_store)
     start = src.index('elif scan_flags.get("misses_stale")')
     block = src[start:start + 1800]
 

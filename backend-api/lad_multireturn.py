@@ -38,6 +38,8 @@ from typing import Dict, List, Optional, Sequence
 
 import numpy as np
 
+import lad_scan_store
+
 MISS_SLUG = "is_miss"
 MISS_TARGET_INDEX = 99
 
@@ -304,7 +306,50 @@ def filter_scan(mode: str, xyz, dirs, labels: List[str], vals, origin, grid,
     return xyz2, dirs2, labels2, vals2, multi, stats
 
 
-def _closed_stats(xyz, labels, vals, origin, sp: ScanPulses) -> SubsetStats:
+def subset_flags_in_chunks(xyz, column, origin, grid, ground: GroundModel,
+                           chunk_rows: Optional[int] = None, checkpoint=None):
+    """`subset_flags` over a scan's stored rows (`xyz`, and `column(label)` for the rest),
+    reading whole pulses a chunk at a time. Flags come as bytes, in row order."""
+    labels = ["timestamp", "target_index", "target_count", MISS_SLUG]
+    columns = []
+    for c in labels:
+        try:
+            columns.append(column(c))
+        except KeyError:            # a scan with no is_miss column
+            columns.append(None)
+    labels = [c for c, a in zip(labels, columns) if a is not None]
+    columns = [a for a in columns if a is not None]
+    flags, stats = np.zeros(len(xyz), dtype=np.uint8), SubsetStats()
+    if len(xyz) == 0:
+        return flags, stats
+
+    def _rows(rows):
+        return np.column_stack([np.asarray(a[rows], dtype=np.float64) for a in columns])
+
+    # The scan's return cap, which one chunk's pulses may not reach.
+    cap = None
+    step = chunk_rows or lad_scan_store.CHUNK_ROWS
+    for a in range(0, len(xyz), step):
+        part = _rows(slice(a, a + step))
+        tc, miss = _col(labels, part, "target_count"), _col(labels, part, MISS_SLUG)
+        tc = tc if miss is None else tc[miss == 0]
+        tc = tc[~np.isnan(tc)]
+        if len(tc):
+            cap = int(tc.max()) if cap is None else max(cap, int(tc.max()))
+    times = np.asarray(column("timestamp"), dtype=np.float64)
+    for rows in lad_scan_store.pulse_chunks(times, rows=chunk_rows):
+        if checkpoint is not None:
+            checkpoint()
+        points, vals = np.asarray(xyz[rows]), _rows(rows)
+        sp = scan_pulses(points, labels, vals, origin, grid, ground)
+        flags[rows] = (sp.closed | ~sp.enters)[sp.pulse]
+        stats.add(_closed_stats(points, labels, vals, origin, sp, return_cap=cap))
+    return flags, stats
+
+
+def _closed_stats(xyz, labels, vals, origin, sp: ScanPulses,
+                  return_cap: Optional[int] = None) -> SubsetStats:
+    """`return_cap`: the scan's largest target_count, when these rows are part of one."""
     o = np.asarray(origin, dtype=np.float64)
     rng = np.linalg.norm(xyz - o, axis=1)
     tc = _col(labels, vals, "target_count")
@@ -318,7 +363,7 @@ def _closed_stats(xyz, labels, vals, origin, sp: ScanPulses) -> SubsetStats:
     has_bg = np.bincount(sp.pulse, weights=beyond, minlength=P) > 0
     cap = None
     if tc is not None and hit.any():
-        cmax = int(np.nanmax(tc[hit]))
+        cmax = int(np.nanmax(tc[hit])) if return_cap is None else return_cap
         at_cap = np.bincount(sp.pulse, weights=hit & (tc >= cmax), minlength=P) > 0
         cap = at_cap
     sel = sp.closed & sp.enters & has_in
@@ -342,17 +387,31 @@ def detection_floor(xyz, origin, reflectance_db, target_index, target_count,
     its reflectance deficit against single-echo ground at the same range is that share.
     The 5th percentile of the share bounds the weakest echo the scanner records (p1 sits
     near RIEGL's -40 dB clamp). Returns None when there is too little ground to tell."""
-    xyz = np.asarray(xyz, dtype=np.float64)
-    refl = np.asarray(reflectance_db, dtype=np.float64)
-    ti = np.asarray(target_index); tc = np.asarray(target_count)
-    h, inside = ground.height(xyz[:, 0], xyz[:, 1])
-    on_ground = inside & (np.abs(xyz[:, 2] - h) < band_m) & np.isfinite(refl)
-    if not (tc > 0).any():
+    return detection_floor_in_chunks([(xyz, reflectance_db, target_index, target_count)],
+                                     origin, ground, band_m)
+
+
+def detection_floor_in_chunks(chunks, origin, ground: GroundModel,
+                              band_m: float = 0.15) -> Optional[dict]:
+    """`detection_floor` over (xyz, reflectance, target_index, target_count) chunks,
+    keeping only the ground returns between them."""
+    base, kept = None, []
+    for xyz, refl, ti, tc in chunks:
+        xyz = np.asarray(xyz, dtype=np.float64)
+        refl = np.asarray(refl, dtype=np.float64)
+        ti, tc = np.asarray(ti), np.asarray(tc)
+        if (tc > 0).any():
+            low = ti[tc > 0].min()
+            base = low if base is None else min(base, low)
+        h, inside = ground.height(xyz[:, 0], xyz[:, 1])
+        on = inside & (np.abs(xyz[:, 2] - h) < band_m) & np.isfinite(refl)
+        kept.append((np.linalg.norm(xyz[on] - np.asarray(origin, dtype=np.float64), axis=1),
+                     refl[on], ti[on], tc[on]))
+    if base is None:                                 # base: 0- or 1-based numbering
         return None
-    base = ti[tc > 0].min()                          # 0- or 1-based numbering
-    behind = on_ground & (tc > 1) & ((ti - base) == (tc - 1))   # last of several echoes
-    clear = on_ground & (tc == 1)
-    rng = np.linalg.norm(xyz - np.asarray(origin, dtype=np.float64), axis=1)
+    rng, refl, ti, tc = (np.concatenate(x) for x in zip(*kept))
+    behind = (tc > 1) & ((ti - base) == (tc - 1))    # last of several echoes
+    clear = tc == 1
     shares = []
     for lo, hi in ((5.0, 10.0), (10.0, 15.0), (15.0, 25.0)):
         a = behind & (rng >= lo) & (rng < hi)

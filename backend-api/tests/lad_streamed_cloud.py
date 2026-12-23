@@ -42,9 +42,14 @@ def streamed_lad(monkeypatch, chunk_rows: int = 997):
             pass                    # nothing is stored
 
         def addHitPointsBulk(self, scan_id, xyz, dir_spherical=None, labels=None, values=None):
-            assert scan_id not in self._returns, "LAD adds each scan in one call"
-            self._returns[scan_id] = (np.array(xyz), list(labels or []),
-                                      None if values is None else np.array(values))
+            new = (np.array(xyz), list(labels or []),
+                   None if values is None else np.array(values))
+            if scan_id in self._returns:        # LAD adds a large scan in several calls
+                old = self._returns[scan_id]
+                assert old[1] == new[1]
+                new = (np.vstack([old[0], new[0]]), new[1],
+                       None if values is None else np.vstack([old[2], new[2]]))
+            self._returns[scan_id] = new
 
         def deleteHitData(self, label):
             for sid, (xyz, labels, values) in list(self._returns.items()):

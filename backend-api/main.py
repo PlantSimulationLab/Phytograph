@@ -41,6 +41,7 @@ import las_precision
 import pth_reader
 import tiled
 import label_segments
+import lad_scan_store
 import open3d_warmup
 from pytexit import py2tex
 
@@ -10184,13 +10185,12 @@ def _prescribed_gtheta_per_cell(scans_arrays, levels, cell_centers, cell_sizes,
             continue
         labels, vals = s.get("labels") or [], s.get("vals")
         if "origin_x" in labels and vals is not None:
-            v = np.asarray(vals)
-            origin = v[:, [labels.index(f"origin_{a}") for a in "xyz"]].astype(np.float64)
+            origin = vals[:, [labels.index(f"origin_{a}") for a in "xyz"]].astype(np.float64)
         else:
             origin = np.asarray(s["origin"], dtype=np.float64)
         idx = np.arange(len(xyz))
         if s.get("multi") and "timestamp" in labels and vals is not None:
-            ts = np.asarray(vals)[:, labels.index("timestamp")]
+            ts = vals[:, labels.index("timestamp")]
             rng = np.linalg.norm(xyz - origin, axis=1)
             order = np.lexsort((rng, ts))
             ts_sorted = ts[order]
@@ -12368,6 +12368,7 @@ def _lad_flags(has_timestamp: bool, is_multi: bool, has_misses: bool,
 # share of returns that must be implicated before a column is called broken --
 # a handful of coincidences in a merged multi-scan cloud is not an export defect.
 _PULSE_AUDIT_MAX_POINTS = 10_000_000
+_PULSE_AUDIT_BLOCKS = 10
 _PULSE_AUDIT_TOLERANCE = 0.01
 # With no target_count to compare against, a group is only impossible past the
 # most returns any discrete-return scanner records for one pulse.
@@ -12375,7 +12376,7 @@ _PULSE_AUDIT_MAX_RETURNS = 15
 
 
 def _audit_pulse_columns(timestamps, target_count=None, target_index=None,
-                         is_miss=None) -> dict:
+                         is_miss=None, max_target_count: Optional[int] = None) -> dict:
     """Check whether a cloud's per-return pulse columns still identify pulses.
 
     Helios groups returns into beams by exact shared `timestamp` and orders them
@@ -12398,6 +12399,9 @@ def _audit_pulse_columns(timestamps, target_count=None, target_index=None,
     Only real returns are audited (`is_miss` == 0 when given). Returns a dict
     with both flags plus `checked` (returns examined), `oversize_returns`
     (returns in impossible groups) and `max_group` (largest group seen).
+
+    `max_target_count` is the whole scan's, for a caller passing only the rows this
+    would sample (`_audit_scan_rows`).
     """
     import numpy as np
 
@@ -12416,6 +12420,8 @@ def _audit_pulse_columns(timestamps, target_count=None, target_index=None,
         tc_hits = tc_hits[np.isfinite(tc_hits)]
         if tc_hits.size:
             out["max_target_count"] = int(tc_hits.max())
+        if max_target_count is not None:
+            out["max_target_count"] = int(max_target_count)
 
     if timestamps is None:
         return out
@@ -12425,7 +12431,7 @@ def _audit_pulse_columns(timestamps, target_count=None, target_index=None,
         mask &= np.asarray(is_miss) == 0
     idx = np.flatnonzero(mask)
     if idx.size > _PULSE_AUDIT_MAX_POINTS:
-        n_blocks = 10
+        n_blocks = _PULSE_AUDIT_BLOCKS
         block = _PULSE_AUDIT_MAX_POINTS // n_blocks
         firsts = np.linspace(0, idx.size - block, n_blocks).astype(np.int64)
         idx = np.concatenate([idx[f:f + block] for f in firsts])
@@ -12462,6 +12468,29 @@ def _audit_pulse_columns(timestamps, target_count=None, target_index=None,
     return out
 
 
+def _audit_scan_rows(rows: "lad_scan_store.ScanRows") -> dict:
+    """`_audit_pulse_columns` over a scan's rows, holding only the rows it samples."""
+    import numpy as np
+
+    def _hits(chunk):
+        miss = chunk.column(_MISS_SLUG)
+        return np.ones(len(chunk), dtype=bool) if miss is None else miss == 0
+
+    tops = []
+    if 'target_count' in rows:
+        for chunk in rows.chunks():
+            tc = np.asarray(chunk.column('target_count')[_hits(chunk)], dtype=np.float64)
+            tc = tc[np.isfinite(tc)]
+            if tc.size:
+                tops.append(int(tc.max()))
+    got = lad_scan_store.sample_in_blocks(
+        rows, lambda c: np.isfinite(c.column('timestamp')) & _hits(c),
+        ('timestamp', 'target_count', 'target_index'),
+        _PULSE_AUDIT_MAX_POINTS, _PULSE_AUDIT_BLOCKS)
+    return _audit_pulse_columns(got['timestamp'], got.get('target_count'),
+                                got.get('target_index'), max_target_count=max(tops, default=None))
+
+
 # The scan-origin check. The returns of one pulse lie on one line through the scanner, so the
 # lines through a scan's multi-return pulses meet at the scanner's true position. Exports are
 # not always centered on it: RIEGL "unregistered" LAS files measured 2-3 m (olive) and 7-18 m
@@ -12486,34 +12515,70 @@ def _fit_pulse_origin(xyz, labels, vals, declared_origin) -> Optional[dict]:
     timestamp/target_count, has too few such pulses, or their lines are too nearly parallel
     to meet at a point. Otherwise a dict with the point, the number of lines, and the median
     distance of the lines from the point and from `declared_origin`."""
-    import numpy as np
     if vals is None or not labels or "timestamp" not in labels or "target_count" not in labels:
         return None
-    ts = vals[:, labels.index("timestamp")]
-    tc = vals[:, labels.index("target_count")]
-    keep = np.isfinite(ts) & np.isfinite(tc)
-    if _MISS_SLUG in labels:
-        keep &= vals[:, labels.index(_MISS_SLUG)] == 0
-    if int(keep.sum()) < 2 * _ORIGIN_CHECK_MIN_LINES:
+    columns = {k: vals[:, labels.index(k)] for k in ("timestamp", "target_count", _MISS_SLUG)
+               if k in labels}
+    return _fit_rows_origin(lad_scan_store.ScanRows(xyz, columns), declared_origin)
+
+
+def _fit_rows_origin(rows: "lad_scan_store.ScanRows", declared_origin) -> Optional[dict]:
+    """`_fit_pulse_origin` over a scan's rows. Holds the hits' times and return counts,
+    and reads positions only for pulses with several returns."""
+    import numpy as np
+    if "timestamp" not in rows or "target_count" not in rows:
         return None
-    p, ts, tc = np.asarray(xyz, np.float64)[keep], ts[keep], tc[keep]
+    # Allocated once, at their narrowest: these are what the check holds per point.
+    ts = np.empty(rows.count, dtype=np.float64)
+    tc = np.empty(rows.count, dtype=rows.columns["target_count"].dtype)
+    at = np.empty(rows.count, dtype=np.uint32 if len(rows.positions) < 2**32 else np.int64)
+    n = 0
+    for chunk in rows.chunks():
+        t, c = chunk.column("timestamp"), chunk.column("target_count")
+        keep = np.isfinite(t) & np.isfinite(c)
+        miss = chunk.column(_MISS_SLUG)
+        if miss is not None:
+            keep &= miss == 0
+        got = slice(n, n + int(np.count_nonzero(keep)))
+        ts[got], tc[got], at[got] = t[keep], c[keep], chunk.source_rows()[keep]
+        n = got.stop
+    if n < 2 * _ORIGIN_CHECK_MIN_LINES:
+        return None
+    ts, tc, at = ts[:n], tc[:n], at[:n]
     o_decl = np.asarray(declared_origin, np.float64)
-    rng = np.linalg.norm(p - o_decl, axis=1)
-    order = np.lexsort((rng, ts))
-    p, ts, tc = p[order], ts[order], tc[order]
-    _, start, cnt = np.unique(ts, return_index=True, return_counts=True)
-    multi = (cnt >= 2) & (cnt == np.rint(tc[start]))
-    a = p[start[multi]]
-    b = p[start[multi] + cnt[multi] - 1]
-    v = b - a
-    span = np.linalg.norm(v, axis=1)
-    ok = span >= _ORIGIN_CHECK_MIN_SPAN_M
-    a, u = a[ok], v[ok] / span[ok, None]
-    if len(a) < _ORIGIN_CHECK_MIN_LINES:
+
+    def _points(source_rows):
+        return np.asarray(rows.positions[source_rows], dtype=np.float64)
+
+    # The nearest and farthest return of every complete pulse, as source rows.
+    near, far = [], []
+    for part in lad_scan_store.pulse_chunks(ts):
+        t = ts[part]
+        starts = np.flatnonzero(np.r_[True, t[1:] != t[:-1]])
+        cnt = np.diff(np.r_[starts, len(t)])
+        part = part[np.repeat(cnt >= 2, cnt)]
+        if not len(part):
+            continue
+        t, p = ts[part], _points(at[part])
+        order = np.lexsort((np.linalg.norm(p - o_decl, axis=1), t))
+        part, p, t = part[order], p[order], t[order]
+        starts = np.flatnonzero(np.r_[True, t[1:] != t[:-1]])
+        cnt = np.diff(np.r_[starts, len(t)])
+        first, last = starts, starts + cnt - 1
+        ok = ((cnt == np.rint(np.asarray(tc[part[first]], dtype=np.float64)))
+              & (np.linalg.norm(p[last] - p[first], axis=1) >= _ORIGIN_CHECK_MIN_SPAN_M))
+        near.append(at[part[first[ok]]])
+        far.append(at[part[last[ok]]])
+    del ts, tc, at
+    if sum(len(x) for x in near) < _ORIGIN_CHECK_MIN_LINES:
         return None
-    if len(a) > _ORIGIN_CHECK_MAX_LINES:
-        pick = np.linspace(0, len(a) - 1, _ORIGIN_CHECK_MAX_LINES).astype(np.int64)
-        a, u = a[pick], u[pick]
+    near, far = np.concatenate(near), np.concatenate(far)
+    if len(near) > _ORIGIN_CHECK_MAX_LINES:
+        pick = np.linspace(0, len(near) - 1, _ORIGIN_CHECK_MAX_LINES).astype(np.int64)
+        near, far = near[pick], far[pick]
+    a = _points(near)
+    u = _points(far) - a
+    u /= np.linalg.norm(u, axis=1)[:, None]
 
     def _solve(a, u):
         P = np.eye(3)[None] - u[:, :, None] * u[:, None, :]
@@ -12714,48 +12779,44 @@ def _lad_labels_vals(column_getter, n: int, strip_rounded_timestamps: bool = Fal
     """
     import numpy as np
 
-    ts = column_getter('timestamp')
-    has_timestamp = ts is not None
-    miss = column_getter(_MISS_SLUG)
-    has_miss_column = miss is not None
-    has_misses = has_miss_column and bool(np.any(np.asarray(miss) != 0))
+    cols = {c: column_getter(c) for c in
+            (*_LAD_MULTI_RETURN_COLUMNS, _MISS_SLUG, 'row_index', 'column_index')}
+    miss = cols[_MISS_SLUG]
     audit = None
-    stripped = False
-    if has_timestamp:
-        audit = _audit_pulse_columns(ts, column_getter('target_count'),
-                                     column_getter('target_index'), miss)
-        if audit["timestamps_rounded"] and strip_rounded_timestamps:
-            has_timestamp = False
-            stripped = True
-    is_multi = has_timestamp and all(
-        column_getter(c) is not None for c in ('target_index', 'target_count'))
-    if audit is not None and audit["return_order_lost"]:
-        is_multi = False
+    if cols['timestamp'] is not None:
+        audit = _audit_pulse_columns(cols['timestamp'], cols['target_count'],
+                                     cols['target_index'], miss)
+    cols[WOOD_CLASS_SLUG] = _resolve_lad_wood_column(column_getter, wood_split, miss)
+    labels, flags = _lad_label_plan(
+        lambda c: cols[c] is not None, audit,
+        miss is not None and bool(np.any(np.asarray(miss) != 0)), strip_rounded_timestamps)
+    vals = (np.column_stack([np.asarray(cols[c], dtype=np.float64) for c in labels])
+            if labels else None)
+    return labels, vals, flags
 
+
+def _lad_label_plan(has, audit: Optional[dict], has_misses: bool, strip_rounded_timestamps: bool):
+    """Which columns a scan sends to Helios, in order, and its flags. `has(slug)` says
+    whether the scan carries a column. See `_lad_labels_vals`."""
+    has_timestamp = has('timestamp')
+    stripped = bool(has_timestamp and audit["timestamps_rounded"] and strip_rounded_timestamps)
+    if stripped:
+        has_timestamp = False
+    is_multi = (has_timestamp and has('target_index') and has('target_count')
+                and not audit["return_order_lost"])
     labels: List[str] = []
-    cols: list = []
     if is_multi:
-        for c in _LAD_MULTI_RETURN_COLUMNS:
-            labels.append(c)
-            cols.append(np.asarray(column_getter(c), dtype=np.float64))
+        labels.extend(_LAD_MULTI_RETURN_COLUMNS)
     elif has_timestamp:
         labels.append('timestamp')
-        cols.append(np.asarray(ts, dtype=np.float64))
     # Forward is_miss for every hit whenever the column exists, so returns carry
     # an explicit 0.0 and the C++ check can count misses by flag, not geometry.
-    if has_miss_column:
+    if has(_MISS_SLUG):
         labels.append(_MISS_SLUG)
-        cols.append(np.asarray(miss, dtype=np.float64))
     # Forward the structured-grid indices when present so the C++ grid-based
     # direction recovery (for unplaceable misses) has the raster to interpolate
     # over. Carried only when the source provided them (E57 row/column index).
-    has_grid = (column_getter('row_index') is not None
-                and column_getter('column_index') is not None)
-    for grid_slug in ('row_index', 'column_index'):
-        gcol = column_getter(grid_slug)
-        if gcol is not None:
-            labels.append(grid_slug)
-            cols.append(np.asarray(gcol, dtype=np.float64))
+    labels.extend(c for c in ('row_index', 'column_index') if has(c))
     # Forward the wood/leaf class when the cloud carries one, so the inversion can
     # split each voxel's intercepted area into leaf and wood (see
     # `_wood_leaf_cell_counts`). Helios itself ignores the column -- nothing in
@@ -12765,24 +12826,20 @@ def _lad_labels_vals(column_getter, n: int, strip_rounded_timestamps: bool = Fal
     #
     # NOTE the value convention: WOOD_CLASS_WOOD=1 / WOOD_CLASS_LEAF=2, and 0 means
     # UNCLASSIFIED -- which every miss is, because the classifier runs on hit
-    # survivors only and `_append_backfilled_misses` zero-fills new columns for the
-    # miss rows. Consumers must treat 0 as "no class", never as a class.
+    # survivors only and backfilled misses get 0. Consumers must treat 0 as "no
+    # class", never as a class.
     #
     # `wood_split` (see LADWoodSplit) lets the user name ANOTHER column -- a
     # classifier run outside Phytograph usually lands in the LAS classification
     # byte -- or turn the split off; it is remapped onto this same convention.
-    wood = _resolve_lad_wood_column(column_getter, wood_split, miss)
-    has_wood = wood is not None
-    if has_wood:
+    if has(WOOD_CLASS_SLUG):
         labels.append(WOOD_CLASS_SLUG)
-        cols.append(np.asarray(wood, dtype=np.float64))
-
-    vals = np.column_stack(cols).astype(np.float64) if cols else None
-    flags = _lad_flags(has_timestamp, is_multi, has_misses, has_grid)
-    flags["has_wood_class"] = has_wood
+    flags = _lad_flags(has_timestamp, is_multi, has_misses,
+                       has('row_index') and has('column_index'))
+    flags["has_wood_class"] = has(WOOD_CLASS_SLUG)
     flags["pulse_audit"] = audit
     flags["timestamps_stripped"] = stripped
-    return labels, vals, flags
+    return labels, flags
 
 
 def _lad_source_snapshot_locked(sess: "CloudSession"):
@@ -12894,8 +12951,9 @@ def _session_to_lad_arrays(sess: "CloudSession", origin, include_backfilled: boo
 _MISS_SENTINEL_TIMESTAMP_BASE = -1.0e12
 
 
-def _dedupe_miss_timestamps(miss_ts: "np.ndarray", hit_ts: "np.ndarray"):
-    """Return (timestamps, keep) for a miss buffer about to join a hit array.
+def _dedupe_miss_timestamps(miss_ts: "np.ndarray", hit_ts):
+    """Return (timestamps, keep) for a miss buffer about to join a scan's hits
+    (`hit_ts`: their times, as one array or an iterable of arrays).
 
     A beam is a shared timestamp. A miss whose time equals a HIT's time is that
     hit's pulse (the gapfiller reconstructs the pulse clock, so equality is
@@ -12912,8 +12970,8 @@ def _dedupe_miss_timestamps(miss_ts: "np.ndarray", hit_ts: "np.ndarray"):
     keep = np.ones(out.shape[0], dtype=bool)
     if out.size == 0:
         return out, keep
-    hit_u = np.unique(np.asarray(hit_ts, dtype=np.float64))
-    keep = ~np.isin(out, hit_u)
+    keep = ~lad_scan_store.times_found_in(
+        out, [hit_ts] if isinstance(hit_ts, np.ndarray) else hit_ts)
     out = out[keep]
     collide = np.zeros(out.shape[0], dtype=bool)
     for _ in range(16):
@@ -12929,6 +12987,47 @@ def _dedupe_miss_timestamps(miss_ts: "np.ndarray", hit_ts: "np.ndarray"):
     leftovers = np.where(collide)[0]
     out[leftovers] = _MISS_SENTINEL_TIMESTAMP_BASE - 1.0e6 - np.arange(leftovers.size, dtype=np.float64)
     return out, keep
+
+
+def _pick_backfilled_misses(backfilled, hit_ts):
+    """Which misses of a backfilled buffer join the hits, as row numbers, and their beam
+    ids. `hit_ts` is the hits' times (see `_dedupe_miss_timestamps`), or None when the
+    scan sends no timestamps: then every miss joins and there are no ids."""
+    import numpy as np
+    n = np.asarray(backfilled["positions"]).shape[0]
+    if hit_ts is None:
+        return np.arange(n), None
+    if backfilled.get("timestamp") is not None:
+        miss_ts = np.asarray(backfilled["timestamp"], dtype=np.float64)
+    else:
+        miss_ts = _MISS_SENTINEL_TIMESTAMP_BASE - np.arange(n, dtype=np.float64)
+    out, keep = _dedupe_miss_timestamps(miss_ts, hit_ts)
+    return np.flatnonzero(keep), out
+
+
+def _backfilled_miss_directions(backfilled, rows):
+    import numpy as np
+    if "directions" in backfilled:
+        return np.asarray(backfilled["directions"], dtype=np.float32)[rows]
+    xyz = np.asarray(backfilled["positions"], dtype=np.float64)[rows]
+    return _directions_from_origin(xyz, xyz)
+
+
+def _backfilled_miss_column(backfilled, slug, rows, miss_ts):
+    """Column `slug` of the buffer's `rows`; `miss_ts` holds those rows' beam ids."""
+    import numpy as np
+    if slug == _MISS_SLUG:
+        return np.ones(len(rows), np.float64)
+    if slug == 'timestamp':
+        return miss_ts
+    if slug in _GRID_INDEX_SLUGS and backfilled.get(slug) is not None:
+        # The row/column gapfill path knows each synthesized miss's cell, so
+        # carry it rather than zeroing it — a zero here would put every
+        # recovered miss in row 0 / column 0 of any structured export.
+        return np.asarray(backfilled[slug])[rows].astype(np.float64)
+    if slug in ('origin_x', 'origin_y', 'origin_z') and backfilled.get("origins") is not None:
+        return np.asarray(backfilled["origins"], dtype=np.float64)[rows, 'xyz'.index(slug[-1])]
+    return np.zeros(len(rows), np.float64)
 
 
 def _append_backfilled_misses(xyz, dirs, labels, vals, flags, backfilled):
@@ -12965,11 +13064,8 @@ def _append_backfilled_misses(xyz, dirs, labels, vals, flags, backfilled):
     import numpy as np
 
     m_xyz = np.ascontiguousarray(backfilled["positions"], dtype=np.float64)
-    m_dirs = np.ascontiguousarray(
-        backfilled.get("directions", _directions_from_origin(m_xyz, m_xyz)),
-        dtype=np.float32)
+    m_dirs = _backfilled_miss_directions(backfilled, slice(None))
     n_hits = xyz.shape[0]
-    n_miss = m_xyz.shape[0]
 
     labels = list(labels)
     # Materialize hit vals as a (N,k) float64 matrix (or an empty (N,0) when the
@@ -12980,39 +13076,11 @@ def _append_backfilled_misses(xyz, dirs, labels, vals, flags, backfilled):
         labels.append(_MISS_SLUG)
         hit_vals = np.column_stack([hit_vals, np.zeros(n_hits, np.float64)])
 
-    # Per-miss beam ids, and which misses survive (a miss on a hit's pulse time
-    # is that pulse and is dropped — see _dedupe_miss_timestamps).
-    miss_ts_out = None
-    m_keep = np.ones(n_miss, dtype=bool)
-    if 'timestamp' in labels:
-        if backfilled.get("timestamp") is not None:
-            miss_ts = np.asarray(backfilled["timestamp"], dtype=np.float64)
-        else:
-            miss_ts = _MISS_SENTINEL_TIMESTAMP_BASE - np.arange(n_miss, dtype=np.float64)
-        hit_ts = hit_vals[:, labels.index('timestamp')] if n_hits > 0 else np.empty(0)
-        miss_ts_out, m_keep = _dedupe_miss_timestamps(miss_ts, hit_ts)
-    if not m_keep.all():
-        m_xyz = m_xyz[m_keep]
-        m_dirs = m_dirs[m_keep]
-        n_miss = m_xyz.shape[0]
-
-    miss_cols = []
-    for slug in labels:
-        if slug == _MISS_SLUG:
-            miss_cols.append(np.ones(n_miss, np.float64))
-        elif slug == 'timestamp':
-            miss_cols.append(miss_ts_out)
-        elif slug in ('origin_x', 'origin_y', 'origin_z') and backfilled.get("origins") is not None:
-            axis = {'origin_x': 0, 'origin_y': 1, 'origin_z': 2}[slug]
-            miss_cols.append(np.asarray(backfilled["origins"], dtype=np.float64)[m_keep, axis])
-        elif slug in _GRID_INDEX_SLUGS and backfilled.get(slug) is not None:
-            # The row/column gapfill path knows each synthesized miss's cell, so
-            # carry it rather than zeroing it — a zero here would put every
-            # recovered miss in row 0 / column 0 of any structured export.
-            miss_cols.append(np.asarray(backfilled[slug], dtype=np.float64)[m_keep])
-        else:
-            miss_cols.append(np.zeros(n_miss, np.float64))
-    miss_vals = np.column_stack(miss_cols) if miss_cols else np.empty((n_miss, 0), np.float64)
+    hit_ts = hit_vals[:, labels.index('timestamp')] if 'timestamp' in labels else None
+    picked, miss_ts = _pick_backfilled_misses(backfilled, hit_ts)
+    m_xyz, m_dirs = m_xyz[picked], m_dirs[picked]
+    miss_vals = np.column_stack([
+        _backfilled_miss_column(backfilled, slug, picked, miss_ts) for slug in labels])
 
     xyz = np.vstack([xyz, m_xyz])
     dirs = np.vstack([dirs, m_dirs]).astype(np.float32)
@@ -13022,32 +13090,18 @@ def _append_backfilled_misses(xyz, dirs, labels, vals, flags, backfilled):
     return xyz, dirs, labels, vals, flags
 
 
-def _inline_to_lad_arrays(points: list, scalar_columns: Optional[dict], origin,
-                          wood_split=None):
-    """Inline synthetic points (+ aligned scalar_columns) as LAD arrays. Same
-    contract as _session_to_lad_arrays.
-    """
+def _inline_scan_rows(points: list, scalar_columns: Optional[dict]) -> "lad_scan_store.ScanRows":
     import numpy as np
-
     xyz = np.asarray(points, dtype=np.float64)
     if xyz.ndim != 2 or xyz.shape[1] < 3:
         raise ValueError("LAD points must be an (N, >=3) array")
     xyz = np.ascontiguousarray(xyz[:, :3])
-    n = xyz.shape[0]
-    dirs = _directions_from_origin(xyz, origin)
-
-    def _get(slug):
-        if scalar_columns and slug in scalar_columns and len(scalar_columns[slug]) == n:
-            return np.asarray(scalar_columns[slug])
-        return None
-
-    labels, vals, flags = _lad_labels_vals(_get, n, wood_split=wood_split)
-    return xyz, dirs, labels, vals, flags
+    return lad_scan_store.ScanRows(
+        xyz, {k: np.asarray(v) for k, v in (scalar_columns or {}).items() if len(v) == len(xyz)})
 
 
-def _las_to_lad_arrays(file_path: str, origin, strip_rounded_timestamps: bool = False,
-                       wood_split=None):
-    """LAD arrays from a BINARY LAS/LAZ scan file.
+def _las_scan_rows(file_path: str) -> "lad_scan_store.ScanRows":
+    """LAD's columns from a BINARY LAS/LAZ scan file.
 
     The ASCII sibling below locates the per-pulse columns by tokenizing the
     format string; a LAS file instead names its dimensions, so the multi-return
@@ -13087,20 +13141,26 @@ def _las_to_lad_arrays(file_path: str, origin, strip_rounded_timestamps: bool = 
                     continue
                 break
 
-    dirs = _directions_from_origin(xyz, origin)
-    labels, vals, flags = _lad_labels_vals(lambda slug: cache.get(slug), xyz.shape[0], strip_rounded_timestamps=strip_rounded_timestamps,
-                                           wood_split=wood_split)
-    return xyz, dirs, labels, vals, flags
+    return lad_scan_store.ScanRows(xyz, cache)
 
 
 def _file_to_lad_arrays(file_path: str, ascii_format: Optional[str], origin, strip_rounded_timestamps: bool = False,
                         wood_split=None):
-    """Legacy fallback: read a scan file once into LAD arrays (used only
-    when a scan has neither a live session nor inline points — e.g. a stale
-    session id that fell back to the source file). Locates x/y/z plus any
+    """A scan file as LAD arrays. Same contract as `_session_to_lad_arrays`."""
+    rows = _file_scan_rows(file_path, ascii_format)
+    xyz = rows.positions
+    labels, vals, flags = _lad_labels_vals(
+        rows.columns.get, len(xyz), strip_rounded_timestamps=strip_rounded_timestamps,
+        wood_split=wood_split)
+    return xyz, _directions_from_origin(xyz, origin), labels, vals, flags
+
+
+def _file_scan_rows(file_path: str, ascii_format: Optional[str]) -> "lad_scan_store.ScanRows":
+    """A scan file's points and LAD columns, read whole (used only when a scan has
+    neither a live session nor inline points). Locates x/y/z plus any
     timestamp/target/miss columns via the format string; never re-read after this.
 
-    A binary LAS/LAZ source is delegated to `_las_to_lad_arrays`; other binary
+    A binary LAS/LAZ source is delegated to `_las_scan_rows`; other binary
     containers (PLY/PCD) carry no per-pulse columns and are rejected with a
     legible error rather than a decoder crash.
     """
@@ -13108,8 +13168,7 @@ def _file_to_lad_arrays(file_path: str, ascii_format: Optional[str], origin, str
 
     ext = os.path.splitext(file_path)[1].lower().lstrip('.')
     if ext in _LAS_EXTENSIONS:
-        return _las_to_lad_arrays(file_path, origin, strip_rounded_timestamps=strip_rounded_timestamps,
-                                  wood_split=wood_split)
+        return _las_scan_rows(file_path)
     _require_ascii_scan_file(file_path, "Leaf-area-density's file fallback")
 
     fmt = ascii_format or _detect_ascii_format(file_path)
@@ -13140,14 +13199,202 @@ def _file_to_lad_arrays(file_path: str, ascii_format: Optional[str], origin, str
                 extra_rows[c].append(parsed[c])
 
     xyz = np.asarray(rows, dtype=np.float64) if rows else np.empty((0, 3), np.float64)
-    dirs = _directions_from_origin(xyz, origin)
+    return lad_scan_store.ScanRows(
+        xyz, {c: np.asarray(v, dtype=np.float64) for c, v in extra_rows.items()})
 
-    def _get(slug):
-        return np.asarray(extra_rows[slug], dtype=np.float64) if slug in col_idx else None
 
-    labels, vals, flags = _lad_labels_vals(_get, xyz.shape[0], strip_rounded_timestamps=strip_rounded_timestamps,
-                                           wood_split=wood_split)
-    return xyz, dirs, labels, vals, flags
+def _session_scan_rows(src, restore_mask=None) -> "lad_scan_store.ScanRows":
+    """A session snapshot's surviving rows, plus those `restore_mask` names (see
+    `_session_to_lad_arrays`, whose column rules these are)."""
+    n = src.positions.shape[0]
+    keep = ~src.deleted
+    if restore_mask is not None and restore_mask.shape == keep.shape:
+        keep |= restore_mask
+    columns = dict(src.extras)
+    if src.timestamps is not None and src.timestamps.shape[0] == n:
+        columns['timestamp'] = src.timestamps
+    origins = src.beam_origins
+    return lad_scan_store.ScanRows(
+        src.positions, columns, keep,
+        beam_origins=origins if origins is not None and origins.shape[0] == n else None)
+
+
+class _LadStoreFull(Exception):
+    """A scan's beams do not fit in the free disk space."""
+
+
+class _LadScanReader:
+    """Reads one scan's rows for LAD: first the facts that need the whole scan, then the
+    beams that cross the grid, a chunk at a time, into a `lad_scan_store.ScanBeams`.
+
+    Gives exactly what assembling the scan in memory gives (`_session_to_lad_arrays`, the
+    origin step, `_cull_to_grid`), in the same row order. Which rows each fact covers:
+      * the pulse audit, `multi`, `has_misses` and stripped timestamps: the scan's own rows;
+      * the origin fit, the trajectory's time check and `count`: those plus the
+        backfilled misses that join them.
+    All of it is before the grid cull.
+    """
+
+    def __init__(self, rows, strip_rounded_timestamps: bool = False, wood_split=None,
+                 backfilled=None):
+        import numpy as np
+        self.rows, self._wood_split = rows, wood_split
+        audit = _audit_scan_rows(rows) if 'timestamp' in rows else None
+        # Raises for a split naming a column the scan lacks, before anything is read.
+        has_wood = _resolve_lad_wood_column(
+            lambda c: rows.columns[c][:0] if c in rows else None, wood_split) is not None
+        has_misses = _MISS_SLUG in rows and any(
+            bool(np.any(c.column(_MISS_SLUG) != 0)) for c in rows.chunks())
+        self.labels, self.flags = _lad_label_plan(
+            lambda c: has_wood if c == WOOD_CLASS_SLUG else c in rows,
+            audit, has_misses, strip_rounded_timestamps)
+        self._buffer, self._miss_rows, self._miss_ts = None, np.empty(0, np.int64), None
+        if (backfilled is not None and backfilled.get("positions") is not None
+                and len(backfilled["positions"]) > 0):
+            self._buffer = backfilled
+            self._miss_rows, self._miss_ts = _pick_backfilled_misses(
+                backfilled, self._row_times() if 'timestamp' in self.labels else None)
+            if _MISS_SLUG not in self.labels:
+                self.labels.append(_MISS_SLUG)
+            self.flags["has_misses"] = True
+        self.count = rows.count + len(self._miss_rows)
+        # One origin per row, or none: the buffer's misses have no recorded origin, so a
+        # scan they join falls back to its trajectory (or its scanner position).
+        self.has_beam_origins = rows.beam_origins is not None and len(self._miss_rows) == 0
+        self.uses_buffer = self._buffer is not None
+        self._shift = self._beam_origin = self._static_origin = None
+
+    def _row_times(self):
+        import numpy as np
+        for chunk in self.rows.chunks():
+            yield np.asarray(chunk.column('timestamp'), dtype=np.float64)
+
+    def fit_origin(self, declared_origin) -> Optional[dict]:
+        """See `_fit_pulse_origin`. Only the scan's own hits can count."""
+        if not self.flags["multi"]:
+            return None
+        return _fit_rows_origin(self.rows, declared_origin)
+
+    # How each row gets its beam origin: exactly one of these is called.
+
+    def use_beam_origins(self, shift):
+        self._shift = shift
+        self._beam_origin = lambda chunk, times: (
+            chunk.beam_origins() if shift is None else chunk.beam_origins() - shift)
+        self.labels += _ORIGIN_LABELS
+
+    def use_trajectory(self, trajectory, shift, warnings):
+        import numpy as np
+        from trajectory import origins_for_returns
+        stream = _trajectory_stream(self.labels, trajectory, shift)
+        times = list(self._row_times())
+        if self._miss_ts is not None:
+            times.append(self._miss_ts)
+        _validate_join_coverage(np.concatenate(times) if times else np.empty(0),
+                                np.asarray(stream.t, dtype=np.float64), warnings)
+        self._shift = shift
+        self._beam_origin = lambda chunk, times: origins_for_returns(stream, times)
+        self.labels += _ORIGIN_LABELS
+
+    def use_scanner_position(self, origin, shift):
+        import numpy as np
+        self._static_origin, self._shift = origin, shift
+        self._cull_origin = (origin if shift is None
+                             else np.asarray(origin, dtype=np.float64) - shift)
+
+    def _column_type(self, label):
+        """The type a column is stored in: the source's own, which is narrower than the
+        float64 Helios is sent, unless the misses joining it need a wider one."""
+        import numpy as np
+        if label in ('timestamp', *_ORIGIN_LABELS):
+            return np.dtype(np.float64)
+        if label == WOOD_CLASS_SLUG and self._wood_split is not None:
+            return np.dtype(np.float64)
+        if label not in self.rows:
+            return np.dtype(np.uint8)           # is_miss, for a scan that recorded none
+        own = self.rows.columns[label].dtype
+        own = np.dtype(np.uint8) if own.kind == "b" else own
+        if (self._buffer is not None and label in _GRID_INDEX_SLUGS
+                and self._buffer.get(label) is not None):
+            return np.result_type(own, np.asarray(self._buffer[label]).dtype)
+        return own
+
+    def _chunks(self):
+        """(xyz, directions, columns by label, beam origins) in the inversion's frame."""
+        import numpy as np
+        own_labels = [c for c in self.labels if c not in _ORIGIN_LABELS]
+
+        def _finish(xyz, columns, directions, chunk):
+            if self._shift is not None:
+                xyz = xyz - self._shift
+            if self._beam_origin is None:
+                return xyz, directions, columns, self._cull_origin
+            origins = self._beam_origin(chunk, columns.get('timestamp'))
+            for k, name in enumerate(_ORIGIN_LABELS):
+                columns[name] = origins[:, k]
+            return xyz, _directions_from_origin(xyz, origins), columns, origins
+
+        for chunk in self.rows.chunks():
+            columns = {}
+            for c in own_labels:
+                if c == WOOD_CLASS_SLUG:
+                    values = _resolve_lad_wood_column(
+                        chunk.column, self._wood_split, chunk.column(_MISS_SLUG))
+                else:
+                    values = chunk.column(c)
+                columns[c] = np.zeros(len(chunk)) if values is None else values
+            if 'timestamp' in columns:
+                columns['timestamp'] = np.asarray(columns['timestamp'], dtype=np.float64)
+            xyz = chunk.xyz()
+            # A static scan's directions are taken before the shift. The buffer's misses
+            # bring their own, which a moved cloud's positions no longer reproduce.
+            directions = (_directions_from_origin(xyz, self._static_origin)
+                          if self._beam_origin is None else None)
+            yield _finish(xyz, columns, directions, chunk)
+        for a, b in session_store.iter_ranges(len(self._miss_rows), lad_scan_store.CHUNK_ROWS):
+            picked = self._miss_rows[a:b]
+            times = None if self._miss_ts is None else self._miss_ts[a:b]
+            yield _finish(
+                np.asarray(self._buffer["positions"], dtype=np.float64)[picked],
+                {c: _backfilled_miss_column(self._buffer, c, picked, times) for c in own_labels},
+                _backfilled_miss_directions(self._buffer, picked)
+                if self._beam_origin is None else None, None)
+
+    def write(self, root, crosses_grid, checkpoint) -> "lad_scan_store.ScanBeams":
+        """Store the beams `crosses_grid(xyz, origins)` selects, under the new directory
+        `root`. Raises _LadStoreFull, having written nothing, when they cannot fit there."""
+        import numpy as np
+        types = {c: self._column_type(c) for c in self.labels}
+        row_bytes = 24 + 12 + sum(t.itemsize for t in types.values())
+        beams = lad_scan_store.ScanBeams(root)
+        # Fixes the columns and their types, even for a scan the grid cull empties.
+        beams.append({"xyz": np.empty((0, 3)), "dirs": np.empty((0, 3), np.float32),
+                      **{c: np.empty(0, t) for c, t in types.items()}})
+        free = shutil.disk_usage(beams.root).free - _LAD_STORE_HEADROOM_BYTES
+        if free < self.count * row_bytes:
+            # Only a count of what the grid keeps can say whether it really fits.
+            kept = 0
+            for xyz, _d, _c, origins in self._chunks():
+                checkpoint()
+                kept += int(np.count_nonzero(crosses_grid(xyz, origins)))
+            if free < kept * row_bytes:
+                raise _LadStoreFull(
+                    f"its {kept:,} beams need {memory_budget.fmt_bytes(kept * row_bytes)} of "
+                    f"temporary disk space, about {memory_budget.fmt_bytes(kept * row_bytes - free)} "
+                    f"more than is free in {beams.root.parent.parent}")
+        for xyz, directions, columns, origins in self._chunks():
+            checkpoint()
+            keep = crosses_grid(xyz, origins)
+            beams.append({
+                "xyz": xyz[keep], "dirs": directions[keep],
+                **{c: columns[c][keep].astype(types[c], copy=False) for c in self.labels}})
+        beams.seal()
+        return beams
+
+
+_ORIGIN_LABELS = ['origin_x', 'origin_y', 'origin_z']
+# Disk left free for everything else while a run's beams are stored.
+_LAD_STORE_HEADROOM_BYTES = 512 * 2**20
 
 
 _GPS_WEEK_SECONDS = 604800.0
@@ -13249,14 +13496,27 @@ def _apply_trajectory_origins(xyz, dirs, labels, vals, trajectory, shift=None, w
     auto-corrected (a wrong auto-correct silently corrupts every origin).
     """
     import numpy as np
-    from trajectory import PoseStream as _TrajPoseStream, origins_for_returns
+    from trajectory import origins_for_returns
+
+    stream = _trajectory_stream(labels, trajectory, shift)
+    ts = np.asarray(vals[:, labels.index('timestamp')], dtype=np.float64)
+    _validate_join_coverage(ts, np.asarray(stream.t, dtype=np.float64), warnings)
+
+    origins = origins_for_returns(stream, ts)              # (N,3) float64, local frame
+    dirs, labels, vals = _attach_origins(xyz, labels, vals, origins)
+    return dirs, labels, vals, origins
+
+
+def _trajectory_stream(labels, trajectory, shift=None):
+    """The request's trajectory as a pose stream in the frame of `shift`. Raises when the
+    scan has no `timestamp` to join it by."""
+    import numpy as np
+    from trajectory import PoseStream as _TrajPoseStream
 
     if 'timestamp' not in labels:
         raise ValueError(
             "Moving-platform LAD requires a per-point 'timestamp' column to join "
             "returns to the trajectory, but the scan data has none.")
-    ts = np.asarray(vals[:, labels.index('timestamp')], dtype=np.float64)
-
     poses = trajectory.poses
     stream = _TrajPoseStream.from_samples(
         t=[p.t for p in poses],
@@ -13269,12 +13529,7 @@ def _apply_trajectory_origins(xyz, dirs, labels, vals, trajectory, shift=None, w
     )
     if shift is not None:
         stream = stream.recentered(np.asarray(shift, dtype=np.float64))
-
-    _validate_join_coverage(ts, np.asarray(stream.t, dtype=np.float64), warnings)
-
-    origins = origins_for_returns(stream, ts)              # (N,3) float64, local frame
-    dirs, labels, vals = _attach_origins(xyz, labels, vals, origins)
-    return dirs, labels, vals, origins
+    return stream
 
 
 def _attach_origins(xyz, labels, vals, origins):
@@ -13557,28 +13812,28 @@ def _deleted_hit_grid_masks(sess: "CloudSession", grid: "HeliosGrid"):
         hit &= np.asarray(miss) == 0
     if not bool(np.any(hit)):
         return empty, empty.copy()
-    idx = np.where(hit)[0]
-    pos = np.asarray(sess.positions[idx], dtype=np.float64)
     center = np.asarray(grid.center, dtype=np.float64)
     half = np.asarray(grid.size, dtype=np.float64) / 2.0
     rot = math.radians(float(getattr(grid, "rotation", 0.0) or 0.0))
-    d = pos - center
-    if abs(rot) > 1e-12:
-        c, s_ = math.cos(-rot), math.sin(-rot)
-        x = d[:, 0] * c - d[:, 1] * s_
-        y = d[:, 0] * s_ + d[:, 1] * c
-        d = np.column_stack([x, y, d[:, 2]])
     lo = -half.copy()
     hi = half.copy()
     offs = getattr(grid, "column_offsets", None)
     if offs:
         lo[2] += float(min(offs))
         hi[2] += float(max(offs))
-    inside_rows = np.all((d >= lo) & (d <= hi), axis=1)
     deleted_inside = empty.copy()
     deleted_outside = empty.copy()
-    deleted_inside[idx[inside_rows]] = True
-    deleted_outside[idx[~inside_rows]] = True
+    for chunk in lad_scan_store.ScanRows(sess.positions, {}, hit).chunks():
+        idx = chunk.source_rows()
+        d = chunk.xyz() - center
+        if abs(rot) > 1e-12:
+            c, s_ = math.cos(-rot), math.sin(-rot)
+            x = d[:, 0] * c - d[:, 1] * s_
+            y = d[:, 0] * s_ + d[:, 1] * c
+            d = np.column_stack([x, y, d[:, 2]])
+        inside_rows = np.all((d >= lo) & (d <= hi), axis=1)
+        deleted_inside[idx[inside_rows]] = True
+        deleted_outside[idx[~inside_rows]] = True
     return deleted_inside, deleted_outside
 
 
@@ -13805,8 +14060,8 @@ def _pooled_hit_beam_zeniths(scans_arrays):
             continue
         labels, vals = s.get("labels"), s.get("vals")
         if (labels is not None and vals is not None and _MISS_SLUG in labels
-                and np.asarray(vals).shape[0] == len(d)):
-            hit = np.asarray(vals)[:, labels.index(_MISS_SLUG)] == 0
+                and len(vals) == len(d)):
+            hit = vals[:, labels.index(_MISS_SLUG)] == 0
             d = np.asarray(d)[hit]
         if len(d) > 0:
             beam_dirs.append(d)
@@ -14039,6 +14294,20 @@ def _resolve_wood_split(scans_arrays, scan_xyz_for_counts, scan_class_for_counts
 def _do_lad_computation(request: "LADComputeRequest", progress=None,
                         reuse_mesh: "Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]" = None,
                         _mrc: "Optional[dict]" = None) -> dict:
+    """`_lad_from_beam_store`, with a directory for the scans' beams that is gone when the
+    run ends, however it ends. Under the session spill root, so a crash's leftovers are
+    reaped at the next launch, and Windows, which cannot delete a file still mapped,
+    retries on every session sweep."""
+    root = _session_spill_root() / f"lad-{uuid.uuid4().hex}"
+    try:
+        return _lad_from_beam_store(request, root, progress, reuse_mesh, _mrc)
+    finally:
+        if root.exists():
+            _delete_session_store_dir(root)
+
+
+def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reuse_mesh,
+                         _mrc) -> dict:
     """Compute per-voxel leaf area density via PyHelios. Returns a result dict.
 
     `_mrc` is the multi-return correction's hook (`_do_lad_with_multireturn_correction`):
@@ -14082,12 +14351,11 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
         cylinder the visible fraction is ~1/2 but it varies with range, beam
         divergence, occlusion and Lmax, so there is no constant to divide by.
 
-    Point data is fed to Helios straight from the in-RAM session arrays via the
-    bulk addHitPointsWithData FFI — no ASCII file, no disk round-trip — for both
-    single- and multi-return (the data map carries timestamp/target_index/
-    target_count so isMultiReturnData()/gapfillMisses() work). Points are first
-    culled to the grid's beam frustum, then ray directions are reconstructed as
-    cart2sphere(xyz - origin) to match the old loadASCIIFile path. All scans
+    Each scan is read a chunk at a time (`_LadScanReader`), and the beams that can
+    cross the grid are written to a store under `beams_dir`, from which they are
+    fed to Helios in bulk, again a chunk at a time. Both single- and multi-return
+    scans carry their per-pulse columns (timestamp/target_index/target_count).
+    Ray directions are cart2sphere(xyz - origin). All scans
     share ONE LiDARcloud and ONE grid, since beam tracing and Beer's-law
     inversion are per-voxel over the whole grid.
     """
@@ -14269,12 +14537,19 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
                 # A static scan with rounded timestamps inverts each return
                 # as its own pulse; a moving one keeps them for the
                 # trajectory join (see `_lad_labels_vals`).
-                xyz, dirs, labels, vals, scan_flags = _session_to_lad_arrays(
-                    lad_src, origin, restore_mask=_del_outside,
+                reader = _LadScanReader(
+                    _session_scan_rows(lad_src, _del_outside),
                     strip_rounded_timestamps=(
                         scan_entry.trajectory is None
                         and lad_src.beam_origins is None),
-                    wood_split=request.wood_split)
+                    wood_split=request.wood_split, backfilled=lad_src.backfilled_misses)
+                scan_flags = reader.flags
+                # The buffer was computed against the hits as they were at backfill
+                # time. If a later crop removed hits, its miss ratio no longer matches
+                # them; a transform moved its positions but not its beam directions.
+                if reader.uses_buffer:
+                    scan_flags["misses_stale"] = lad_src.backfilled_misses_stale
+                    scan_flags["misses_moved"] = lad_src.backfilled_misses_moved
                 n_deleted_in_grid = int(_del_inside.sum())
                 if _mrc is not None and "probe" in _mrc:
                     _mrc_floor_src = lad_src
@@ -14324,18 +14599,20 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
                         "unbiased result."
                     )
             elif scan_entry.points:
-                xyz, dirs, labels, vals, scan_flags = _inline_to_lad_arrays(
-                    scan_entry.points, scan_entry.scalar_columns, origin,
+                reader = _LadScanReader(
+                    _inline_scan_rows(scan_entry.points, scan_entry.scalar_columns),
                     wood_split=request.wood_split)
             elif scan_entry.file_path:
                 if not os.path.isfile(scan_entry.file_path):
                     raise ValueError(f"Scan file not found: {scan_entry.file_path}")
-                xyz, dirs, labels, vals, scan_flags = _file_to_lad_arrays(
-                    scan_entry.file_path, scan_entry.ascii_format, origin,
+                reader = _LadScanReader(
+                    _file_scan_rows(scan_entry.file_path, scan_entry.ascii_format),
                     strip_rounded_timestamps=scan_entry.trajectory is None,
                     wood_split=request.wood_split)
             else:
                 raise ValueError("Scan entry has no points, file_path, or session_id")
+            _ckpt()
+            scan_flags = reader.flags
             scan_multi = scan_flags["multi"]
             warnings.extend(_pulse_audit_warnings(
                 scan_flags.get("pulse_audit"),
@@ -14352,18 +14629,13 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
             # Moving paths recenter points + origins by `lad_shift` into a small local
             # frame for float32 precision (the inversion is frame-invariant; the grid
             # + output cells are shifted to match below).
-            beam_origins = scan_flags.get("beam_origins")
-            if beam_origins is not None and beam_origins.shape[0] == xyz.shape[0]:
+            if reader.has_beam_origins:
                 if scan_entry.trajectory is not None:
                     warnings.append(
                         "Scan carries per-pulse beam-origin columns (LAS ExtraBytes) "
                         "AND a trajectory; the explicit origins were used and the "
                         "trajectory was ignored.")
-                if lad_shift is not None:
-                    xyz = xyz - lad_shift
-                    beam_origins = beam_origins - lad_shift
-                dirs, labels, vals = _attach_origins(xyz, labels, vals, beam_origins)
-                cull_origin = beam_origins
+                reader.use_beam_origins(lad_shift)
                 scan_moving = True
             elif scan_entry.trajectory is not None:
                 # Moving-platform scan: reconstruct a PER-BEAM emission origin for
@@ -14371,11 +14643,7 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
                 # the ray directions, and carry origin_x/y/z so the beam-based
                 # (Gtheta) inversion reads each beam's own origin. Points and
                 # trajectory are recentered by `lad_shift` for float32 precision.
-                if lad_shift is not None:
-                    xyz = xyz - lad_shift
-                dirs, labels, vals, cull_origin = _apply_trajectory_origins(
-                    xyz, dirs, labels, vals, scan_entry.trajectory, shift=lad_shift,
-                    warnings=warnings)
+                reader.use_trajectory(scan_entry.trajectory, lad_shift, warnings)
                 scan_moving = True
             else:
                 # STATIC scan. `lad_shift` is enabled when ANY scan in the request
@@ -14388,15 +14656,14 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
                 # `lad_shift` None and are byte-for-byte unchanged.)
                 # Before any shift, so the fitted point is in the user's frame.
                 _origin_warning = _origin_mismatch_warning(
-                    _fit_pulse_origin(xyz, labels, vals, origin), origin,
+                    reader.fit_origin(origin), origin,
                     f"Scan '{getattr(scan_entry, 'label', None) or os.path.basename(scan_entry.file_path or '') or scan_idx + 1}'")
                 if _origin_warning:
                     warnings.append(_origin_warning)
                     _mrc_origin_off = True
+                reader.use_scanner_position(origin, lad_shift)
                 if lad_shift is not None:
-                    xyz = xyz - lad_shift
                     origin = np.asarray(origin, dtype=np.float64) - lad_shift
-                cull_origin = origin
                 scan_moving = False
 
             # Cull to the grid's beam frustum: keep only beams (origin -> point)
@@ -14404,28 +14671,32 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
             # through-grid miss rays (Beer's law) while dropping far-field points
             # whose beams never touch the grid — the biggest win for a localized
             # grid in a large scene. For moving scans `cull_origin` is per-beam.
-            n_before = xyz.shape[0]
+            n_before = reader.count
             # Pass the snapped grid's column offsets so the cull AABB covers the
             # lifted (terrain-following) voxel extent — otherwise beams to the
             # uphill canopy are dropped and those lifted voxels return empty.
-            keep = _cull_to_grid(xyz, cull_origin, grid_center, grid_size,
-                                 column_offsets=cull_offsets,
-                                 rotation_deg=grid_rotation_deg)
-            if not keep.all():
-                xyz = xyz[keep]
-                dirs = dirs[keep]
-                if vals is not None:
-                    vals = vals[keep]
-            n_after = xyz.shape[0]
+            def _crosses_grid(points, origins):
+                return _cull_to_grid(points, origins, grid_center, grid_size,
+                                     column_offsets=cull_offsets,
+                                     rotation_deg=grid_rotation_deg)
+            cull_name = (getattr(scan_entry, 'label', None)
+                         or os.path.basename(scan_entry.file_path or '')
+                         or f"scan {scan_idx + 1}")
+            try:
+                beams = reader.write(beams_dir / f"scan{scan_idx}", _crosses_grid, _ckpt)
+            except _LadStoreFull as exc:
+                return {"success": False, "cells": [], "method_used": "helios",
+                        "error": f"Scan '{cull_name}' cannot be prepared: {exc}",
+                        "warnings": warnings}
+            labels = reader.labels
+            xyz, dirs, vals = beams.column("xyz"), beams.column("dirs"), beams.values(labels)
+            n_after = len(beams)
             # A scanner inside the grid keeps every beam, which is what makes a run
             # large. Logged for every scan, the uncut ones included: in issue #11 the
             # one scan that mattered was the one with no line. `ascii` because a label
             # the console cannot encode must not fail the run.
             in_grid = not scan_moving and _origin_in_grid(
-                cull_origin, grid_center, grid_size, cull_offsets, grid_rotation_deg)
-            cull_name = (getattr(scan_entry, 'label', None)
-                         or os.path.basename(scan_entry.file_path or '')
-                         or f"scan {scan_idx + 1}")
+                origin, grid_center, grid_size, cull_offsets, grid_rotation_deg)
             print(f"[lad] grid cull: {ascii(cull_name)} kept {n_after}/{n_before} points "
                   f"({100.0 * n_after / max(n_before, 1):.1f}%), "
                   + ("moving platform" if scan_moving else
@@ -14526,19 +14797,19 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
                 _mrc["refuse"] = _mrc_scan_refusal(_mrc["probe"][-1])
                 if not _mrc["refuse"]:
                     import lad_multireturn as _lmr
-                    _flag, _st = _lmr.subset_flags(
-                        xyz, labels, vals, origin,
+                    _flag, _st = _lmr.subset_flags_in_chunks(
+                        xyz, beams.column, origin,
                         {"center": grid_center, "size": grid_size,
                          "rotation_deg": grid_rotation_deg, "column_offsets": cull_offsets},
-                        _mrc["ground"])
+                        _mrc["ground"], checkpoint=_ckpt)
+                    beams.add_column(_lmr.SUBSET_LABEL, _flag)
                     labels = list(labels) + [_lmr.SUBSET_LABEL]
-                    vals = (np.column_stack([vals, _flag]) if vals is not None
-                            else _flag[:, None])
+                    vals = beams.values(labels)
                     _mrc.setdefault("stats", _lmr.SubsetStats()).add(_st)
             if _mrc is not None and _mrc.get("subset"):
                 import lad_multireturn as _lmr
                 xyz, dirs, labels, vals, scan_multi, _st = _lmr.filter_scan(
-                    _mrc["subset"], xyz, dirs, labels, vals, origin,
+                    _mrc["subset"], np.array(xyz), np.array(dirs), labels, vals[:], origin,
                     {"center": grid_center, "size": grid_size,
                      "rotation_deg": grid_rotation_deg, "column_offsets": cull_offsets},
                     _mrc["ground"])
@@ -14568,12 +14839,11 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
             # which `_count_points_per_cell_by_class` counts as neither class.
             _wc = None
             if vals is not None and WOOD_CLASS_SLUG in labels:
-                # A copy: a view would keep every column of `vals` alive to the end.
-                _wc = np.asarray(vals)[:, labels.index(WOOD_CLASS_SLUG)].copy()
+                _wc = vals[:, labels.index(WOOD_CLASS_SLUG)]
             scan_class_for_counts.append(_wc)
-            # `scans_arrays` owns these now. Left bound, the last scan's would survive
-            # the release below.
-            del xyz, dirs, vals, keep
+            # `scans_arrays` owns these now. Left bound, the last scan's source arrays
+            # would survive into the inversion.
+            del xyz, dirs, vals, beams, reader
 
         is_multi = any(s["multi"] for s in scans_arrays)
         return_mode = "multi" if is_multi else "single"
@@ -14609,10 +14879,13 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
                 beam_divergence=((scan_entry.beam_divergence or 0.0) / 1000.0),
             )
             if entry["xyz"].shape[0] > 0:
-                _add_hits_bulk(cloud, sid, entry["xyz"], entry["dirs"],
-                               entry["labels"], entry["vals"])
-            # Helios has its own copy. Held through the inversion these were most of what
-            # LAD kept per point. A supplied G(theta) distribution still reads pulse
+                for a, b in session_store.iter_ranges(entry["xyz"].shape[0],
+                                                      lad_scan_store.CHUNK_ROWS):
+                    _ckpt()
+                    _add_hits_bulk(cloud, sid, entry["xyz"][a:b], entry["dirs"][a:b],
+                                   entry["labels"],
+                                   None if entry["vals"] is None else entry["vals"][a:b])
+            # Helios has its own copy. A supplied G(theta) distribution still reads pulse
             # times and per-beam origins from `vals`, and would silently do without them.
             entry["dirs"] = None
             if request.gtheta_spec is None:
@@ -15941,15 +16214,14 @@ def _mrc_probe_scan(scan_entry, scan_multi, scan_moving, scan_flags, origin_off,
         ex = floor_src.extras
         if all(k in ex for k in ("reflectance", "target_index", "target_count")):
             import lad_multireturn as _lmr
-            keep = ~floor_src.deleted
+            rows = _session_scan_rows(floor_src)
             try:
                 ground = _lmr.GroundModel.from_raster(
                     request.dem.grid_z, request.dem.nx, request.dem.ny, request.dem.cell,
                     request.dem.origin, nodata=request.dem.nodata)
-                floor = _lmr.detection_floor(
-                    np.asarray(floor_src.positions)[keep], origin,
-                    np.asarray(ex["reflectance"])[keep], np.asarray(ex["target_index"])[keep],
-                    np.asarray(ex["target_count"])[keep], ground)
+                floor = _lmr.detection_floor_in_chunks(
+                    ((c.xyz(), c.column("reflectance"), c.column("target_index"),
+                      c.column("target_count")) for c in rows.chunks()), origin, ground)
                 floor_checked = True
             except Exception as exc:  # a floor we cannot read is reported as unchecked
                 print(f"[lad] multi-return correction: detection floor of {label} "

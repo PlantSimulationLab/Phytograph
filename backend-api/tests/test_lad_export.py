@@ -349,7 +349,7 @@ def test_lad_cells_carry_the_solved_flag():
     assert "crs_epsg" in main.LADComputeResponse.model_fields
     # Pinned so the emit site can't be dropped while the model keeps the field.
     import inspect
-    source = inspect.getsource(main._do_lad_computation)
+    source = inspect.getsource(main._lad_from_beam_store)
     assert '"lad_solved": lad_solved' in source
 
 

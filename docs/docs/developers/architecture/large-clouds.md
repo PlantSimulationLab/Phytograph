@@ -837,6 +837,30 @@ mask. Only an ASCII scan file still goes through Helios's own loader, because
 its format string may name columns only that loader interprets.
 `TestInMemoryIngest` pins that the two paths build the same mesh.
 
+**Leaf area reads each scan in chunks, into a store on disk.** `_LadScanReader`
+(`main.py`) reads a scan's source arrays through `lad_scan_store.ScanRows`, 524,288
+rows at a time, and writes the beams that can cross the grid to a
+`lad_scan_store.ScanBeams`: one raw file per column, then memory-mapped. The rest of
+LAD indexes those maps as it did the arrays. Reading a scan peaks at about 1.3 GB plus
+15 B per point, against 237 B per point when it was assembled in memory; the fixed part
+is the timestamp audit, which samples up to 10 M returns. The rules it keeps:
+
+- **Row order** is the scan's kept rows in the cloud's order, then its backfilled misses.
+  Triangulation's result depends on it. Code that needs whole pulses uses
+  `pulse_chunks`, which walks in time order and never splits one.
+- **Some facts need the whole scan** and are found before any beam is written: the
+  timestamp audit, whether the scan has misses, which backfilled misses fall on a
+  recorded pulse, the origin fit, and the trajectory's time overlap.
+- **Directions are stored**, though most could be recomputed: a backfilled miss brings
+  its own.
+
+The files take about 60 B per beam kept, under the session spill folder. They are
+deleted when the run ends, fails or is canceled, and a crash's are reaped at the next
+launch. A scan whose beams do not fit on the disk is refused by name before any are
+written. Beams still go into Helios's stored cloud, so its memory, below, is
+the limit that remains. `tests/test_lad_scan_reader.py` requires the stored beams to be
+bit for bit what `_session_to_lad_arrays` and `_cull_to_grid` give in memory.
+
 **Large grids invert a block at a time.** `calculateLeafAreaBlock` sizes the
 per-voxel accumulators, and their per-thread copies, to a block of the
 lattice. `_lad_block_cells_limit` tiles when the most they could take
@@ -875,12 +899,12 @@ the scan.
 The estimate is 44 B per hit plus 8.125 B per label in Helios, 40 B that LAD keeps
 itself, 50 B of working memory, and another 55 B per point of the largest scan. It was
 fitted to 1.5 M to 4 M point runs with five labels, where LAD peaked at 197 B a point
-for one scan and 194 B for four. It has not been checked at 100 M. LAD releases each
-scan's directions and label columns once Helios has copied them, which took those
-peaks down from 274 B and 244 B. Two later steps need them: wood's G(theta) takes its
-beam zeniths before the release, and a supplied G(theta) distribution keeps the label
-columns. Both fall back silently when the arrays are missing, so don't release more
-without checking for readers. Pinned by `tests/test_lidar_hit_cap.py`.
+for one scan and 194 B for four. It has not been checked at 100 M. Those runs held each
+scan's positions in memory. They are now mapped from disk, so the 40 B is an
+overestimate for most runs. Two later steps read a scan's directions and label columns:
+wood's G(theta) takes its beam zeniths before they are dropped, and a supplied G(theta)
+distribution keeps the label columns. Both fall back silently when the arrays are
+missing, so don't drop more without checking for readers. Pinned by `tests/test_lidar_hit_cap.py`.
 
 The `[lad] grid cull` log line is printed for every scan, with its name and whether
 the scanner is inside the grid.

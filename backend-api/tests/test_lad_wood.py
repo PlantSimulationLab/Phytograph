@@ -704,7 +704,7 @@ class TestWoodAxisPerformance:
         transfer this design exists to avoid, and no behavioral test would catch
         it -- the answers would be identical, only the memory would blow up."""
         import inspect
-        src = inspect.getsource(main._do_lad_computation)
+        src = inspect.getsource(main._lad_from_beam_store)
         sink_branch = src[src.index("setTriangulationSink"):]
         head = sink_branch[:sink_branch.index("triangulateHitPoints")]
         assert "getTriangleVerticesAll" not in head, (

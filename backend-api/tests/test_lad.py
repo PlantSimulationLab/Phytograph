@@ -462,17 +462,17 @@ class TestLADRequestShaping:
         assert "1 deleted" in w[0]
 
     def test_session_arrays_are_gathered_outside_the_global_lock(self, stub_pyhelios, monkeypatch):
-        """The per-return gather, directions and label columns used to run
+        """The per-return gather, directions and label columns once ran
         inside `_cloud_session_lock`, stalling every request on every cloud for
         a large scan. They now run on a snapshot with the lock released."""
         seen = []
-        real = main._session_to_lad_arrays
 
-        def watched(*a, **k):
-            seen.append(main._cloud_session_lock.locked())
-            return real(*a, **k)
+        class Watched(main._LadScanReader):
+            def _chunks(self):
+                seen.append(main._cloud_session_lock.locked())
+                return super()._chunks()
 
-        monkeypatch.setattr(main, "_session_to_lad_arrays", watched)
+        monkeypatch.setattr(main, "_LadScanReader", Watched)
         self._session_with_deletions("lad-lock", deleted_rows=[3])
         try:
             result = main._do_lad_computation(self._session_request("lad-lock"))
