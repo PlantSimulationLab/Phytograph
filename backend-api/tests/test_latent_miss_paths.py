@@ -68,16 +68,22 @@ def test_the_shell_would_have_inflated_the_measured_spacing():
     assert median_nn(np.vstack([hits, misses])) > 20.0 * median_nn(hits)
 
 
-def test_spacing_resolver_uses_the_files_own_miss_column():
-    """The file-path branch already surfaces miss flags for LAD's sake; the
-    spacing check wants the opposite half of them."""
-    src = open(main.__file__, encoding="utf-8").read()
-    start = src.index("def _resolve_scan_positions")
-    block = src[start:start + 3000]
-    # All three branches guarded: session extras, inline geometric, file flags.
-    assert "_MISS_SLUG" in block
-    assert "_drop_far_outliers(" in block
-    assert "flags" in block and "_file_to_lad_arrays" in block
+@pytest.mark.parametrize("flagged", [True, False])
+def test_spacing_resolver_leaves_out_a_files_misses(tmp_path, flagged):
+    """A scan read straight from a file: its misses go by the file's own column, or by
+    the gap to the cloud when it has none. This used to be checked by searching the
+    source for the filter, which was there and never applied."""
+    hits, misses = _hits_and_shell()
+    xyz = np.vstack([hits, misses])
+    columns, fmt = [xyz], "x y z"
+    if flagged:
+        columns.append(np.r_[np.zeros(len(hits)), np.ones(len(misses))][:, None])
+        fmt += " is_miss"
+    path = tmp_path / "scan.xyz"
+    np.savetxt(path, np.hstack(columns), fmt="%.6f")
+    got = main._resolve_scan_positions(
+        main.HeliosScanEntry(file_path=str(path), ascii_format=fmt, origin=[0, 0, 0]))
+    np.testing.assert_allclose(got[np.lexsort(got.T)], hits[np.lexsort(hits.T)], atol=1e-6)
 
 
 # ── Helios triangulation: the ASCII file-path twin ─────────────────────────

@@ -12027,14 +12027,11 @@ def _resolve_scan_positions(scan_entry) -> "np.ndarray":
     if scan_entry.file_path:
         if not os.path.isfile(scan_entry.file_path):
             raise ValueError(f"Scan file not found: {scan_entry.file_path}")
-        xyz, _dirs, _labels, _vals, flags = _file_to_lad_arrays(
-            scan_entry.file_path, scan_entry.ascii_format, scan_entry.origin)
-        xyz = np.asarray(xyz, dtype=np.float64)
-        # `_file_to_lad_arrays` surfaces the file's own miss column for LAD's
-        # sake; the spacing check wants the opposite half of it.
-        if flags is not None and len(flags) == len(xyz):
-            xyz = xyz[np.asarray(flags) == 0]
-        return xyz
+        rows = _file_scan_rows(scan_entry.file_path, scan_entry.ascii_format)
+        xyz = np.asarray(rows.positions, dtype=np.float64)
+        miss = rows.columns.get(_MISS_SLUG)
+        # A file without a miss column can still hold misses (a raw export).
+        return xyz[miss == 0] if miss is not None else _drop_far_outliers(xyz)
     raise ValueError("Scan entry has no points, file_path, or session_id")
 
 
