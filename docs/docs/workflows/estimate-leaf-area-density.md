@@ -57,9 +57,11 @@ surface.
 - **A scanner standing inside the voxel grid makes a large run.** LAD keeps only
   the beams that can cross the grid, usually a few percent of a distant scan.
   Every beam of a scanner *inside* the grid crosses it, so that scan is used
-  whole. There is no fixed limit on the number of points. If a run would need far
-  more memory than the machine has, LAD stops and names the scan that contributes
-  the most. Split the voxel grid into smaller grids and run each one: every voxel
+  whole. There is no fixed limit on the number of points, and adding scans needs
+  almost no more memory, only temporary disk space (about 60 bytes per beam). What
+  must fit in memory is the triangulation of the largest single scan. If it cannot,
+  LAD stops and names the scan. [Supply G(θ)](#override-g-directly), which needs no
+  triangulation, or split the voxel grid into smaller grids and run each one: every voxel
   is solved from the beams that cross it, so the pieces closely match the whole grid.
   The piece holding a scanner still uses all of that scan, so keep the scanner well
   inside one piece rather than on a cut.

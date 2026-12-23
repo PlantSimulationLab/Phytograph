@@ -98,6 +98,29 @@ class _FakeCloud:
             self._triangulation_sink(0, np.zeros((100, 9), np.float32), np.zeros((100, 2), np.int32))
             self._streamed = True
 
+    # The streamed calls, recorded under the names of the stored ones they replace: what a
+    # test checks (columns sent, G(theta) used, order of the steps) is the same for both.
+    def triangulateHitPointsStreamed(self, sources, lmax, aspect):
+        for source in sources:
+            if source.count:
+                source.read(0, source.count)
+        self.triangulateHitPoints(lmax, aspect)
+
+    def beginLeafArea(self, min_hits, element_width, Gtheta=None, ijk_min=None, ijk_max=None):
+        self._inversion = (min_hits, element_width, Gtheta)
+
+    def addLeafAreaChunk(self, scanID, xyz, labels=None, values=None):
+        self.addHitPointsBulk(scanID, xyz, labels=labels, values=values)
+
+    def endLeafAreaScan(self, scanID):
+        pass
+
+    def finishLeafArea(self):
+        self.calculateLeafArea(None, *self._inversion)
+
+    def cancelLeafArea(self):
+        self.calls.append(("cancelLeafArea",))
+
     def getTriangleCount(self):
         return 0 if getattr(self, "_streamed", False) else 100
 
@@ -186,6 +209,11 @@ class _FakeCloud:
         return (True, 2.0, 1.9, 2.1)
 
 
+class _FakeSource:
+    def __init__(self, count, labels, read):
+        self.count, self.labels, self.read = count, labels, read
+
+
 class _FakeContext:
     def __enter__(self):
         return self
@@ -213,6 +241,7 @@ def stub_pyhelios(monkeypatch):
     fake = types.ModuleType("pyhelios")
     fake.LiDARCloud = _FakeCloud
     fake.Context = _FakeContext
+    fake.ScanReturnSource = _FakeSource
     monkeypatch.setitem(sys.modules, "pyhelios", fake)
     return _FakeCloud
 

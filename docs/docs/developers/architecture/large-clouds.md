@@ -857,9 +857,30 @@ is the timestamp audit, which samples up to 10 M returns. The rules it keeps:
 The files take about 60 B per beam kept, under the session spill folder. They are
 deleted when the run ends, fails or is canceled, and a crash's are reaped at the next
 launch. A scan whose beams do not fit on the disk is refused by name before any are
-written. Beams still go into Helios's stored cloud, so its memory, below, is
-the limit that remains. `tests/test_lad_scan_reader.py` requires the stored beams to be
+written. `tests/test_lad_scan_reader.py` requires the stored beams to be
 bit for bit what `_session_to_lad_arrays` and `_cull_to_grid` give in memory.
+
+**Helios reads leaf area's beams from that store and keeps none of them**
+(`PHYTOGRAPH_LAD_STREAM`, `lad_stream.StreamedBeams`). Triangulation goes through
+`triangulateHitPointsStreamed` and the inversion through `beginLeafArea` ...
+`finishLeafArea`, so memory depends on the largest scan and the voxel grid and not on
+the number of scans. With 6.8 M returns a scan, going from one scan to three raised the
+peak by 26 MB; storing the beams raised it by 930 MB. Three rules, each of which would
+change the result if broken:
+
+- Triangulation reads a scan in the cloud's own order.
+- The inversion reads it in time order and never splits a pulse between chunks.
+- A scan with any return untimed is inverted as untimed.
+
+An inversion stopped partway is canceled in Helios as well. Off (`0`), or with
+`PHYTOGRAPH_LAD_TRI_STREAM=0`, every beam is stored in the cloud as before
+(`_StoredBeams`); that route is the reference `tests/test_lad_streamed_equivalence.py`
+compares every field of the result against, for each kind of request.
+
+What limits a run now is triangulating its largest scan, at roughly 190 B per return
+triangulated (inside the grid, first return of each pulse). Helios refuses a scan needing
+more than 80% of physical RAM, and `_lad_triangulation_error` rewords that to name the
+scan. A supplied G(theta) skips the triangulation and the limit.
 
 **Large grids invert a block at a time.** `calculateLeafAreaBlock` sizes the
 per-voxel accumulators, and their per-thread copies, to a block of the
@@ -893,8 +914,8 @@ scanner standing inside the grid, where the cull can drop nothing (issue #11).
 `_reserve_hits` is the only caller of `reserveHitPoints`. Above 100 M points,
 `_exceeds_machine_memory` estimates the peak and refuses a run needing more than 1.5
 times physical RAM. It uses physical RAM rather than the memory budget, which the
-user can set to anything. LAD asks after each scan loads, so it stops early and names
-the scan.
+user can set to anything. LAD asks only when its beams are stored
+(`PHYTOGRAPH_LAD_STREAM=0`), after each scan loads, so it stops early and names the scan.
 
 The estimate is 44 B per hit plus 8.125 B per label in Helios, 40 B that LAD keeps
 itself, 50 B of working memory, and another 55 B per point of the largest scan. It was

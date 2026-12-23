@@ -1,14 +1,8 @@
-"""A LiDARCloud that answers the calls LAD makes through helios-core's STREAMED APIs.
+"""Runs LAD with its beams stored in Helios, or streamed to it, and compares the results.
 
-LAD stores every beam in the cloud and calls `triangulateHitPoints` and
-`calculateLeafArea`. `StreamedCloud` keeps the hits out of the cloud and answers the same
-calls with `triangulateHitPointsStreamed` and `beginLeafArea` ... `finishLeafArea`, so one
-request can run both ways and be compared (test_lad_streamed_equivalence.py).
-
-Three rules the streamed calls impose, each of which changes the answer if broken:
-  * triangulation reads a scan's returns in the ORIGINAL order (its result depends on it);
-  * the inversion reads them in time order, never splitting a pulse between chunks;
-  * a scan with some returns untimed counts as untimed, as a stored one does.
+LAD streams by default (`lad_stream.StreamedBeams`); PHYTOGRAPH_LAD_STREAM=0 stores every
+beam in the cloud and calls `triangulateHitPoints` and `calculateLeafArea`, which is the
+reference (test_lad_streamed_equivalence.py).
 """
 from __future__ import annotations
 
@@ -18,91 +12,45 @@ import numpy as np
 
 
 @contextlib.contextmanager
-def streamed_lad(monkeypatch, chunk_rows: int = 997):
-    """Within the block, `from pyhelios import LiDARCloud` yields a StreamedCloud. Yields a
-    dict counting the streamed calls made, so a caller can show the path really ran."""
-    import pyhelios
-    from pyhelios.LiDARCloud import ScanReturnSource
+def stored_lad(monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setenv("PHYTOGRAPH_LAD_STREAM", "0")
+        yield
 
-    real = pyhelios.LiDARCloud
+
+@contextlib.contextmanager
+def streamed_lad(monkeypatch, chunk_rows: int = 997):
+    """Within the block, LAD streams its beams `chunk_rows` at a time. Yields a dict
+    counting the streamed calls made, so a caller can show the path really ran, and fails
+    on any hit stored in the cloud."""
+    import lad_scan_store
+    from pyhelios import LiDARCloud
+
     calls = {"triangulations": 0, "inversions": 0, "blocks": 0, "chunks": 0}
 
-    class StreamedCloud(real):
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, **kwargs)
-            self._returns = {}      # scan id -> (xyz, labels, values)
-            self._scans = 0
+    def count(patch, name, key, also=None):
+        real = getattr(LiDARCloud, name)
 
-        def addScan(self, *args, **kwargs):
-            sid = super().addScan(*args, **kwargs)
-            self._scans += 1
-            return sid
+        def spy(self, *args, **kwargs):
+            calls[key] += 1
+            if also is not None:
+                also(kwargs)
+            return real(self, *args, **kwargs)
+        patch.setattr(LiDARCloud, name, spy)
 
-        def reserveHitPoints(self, *args, **kwargs):
-            pass                    # nothing is stored
+    def block(kwargs):
+        calls["blocks"] += kwargs.get("ijk_min") is not None
 
-        def addHitPointsBulk(self, scan_id, xyz, dir_spherical=None, labels=None, values=None):
-            new = (np.array(xyz), list(labels or []),
-                   None if values is None else np.array(values))
-            if scan_id in self._returns:        # LAD adds a large scan in several calls
-                old = self._returns[scan_id]
-                assert old[1] == new[1]
-                new = (np.vstack([old[0], new[0]]), new[1],
-                       None if values is None else np.vstack([old[2], new[2]]))
-            self._returns[scan_id] = new
-
-        def deleteHitData(self, label):
-            for sid, (xyz, labels, values) in list(self._returns.items()):
-                if label in labels:
-                    self._returns[sid] = _without(xyz, labels, values, label)
-
-        def triangulateHitPoints(self, lmax, max_aspect_ratio=4.0):
-            empty = (np.empty((0, 3)), [], None)
-            calls["triangulations"] += 1
-            self.triangulateHitPointsStreamed(
-                [ScanReturnSource.from_arrays(*self._returns.get(s, empty))
-                 for s in range(self._scans)], lmax, max_aspect_ratio)
-
-        def calculateLeafArea(self, context, min_voxel_hits=None, element_width=None, Gtheta=None):
-            self._invert(min_voxel_hits, element_width, Gtheta)
-
-        def calculateLeafAreaBlock(self, context, ijk_min, ijk_max, min_voxel_hits=None,
-                                   element_width=None, Gtheta=None):
-            calls["blocks"] += 1
-            self._invert(min_voxel_hits, element_width, Gtheta, ijk_min, ijk_max)
-
-        def _invert(self, min_voxel_hits, element_width, gtheta, ijk_min=None, ijk_max=None):
-            calls["inversions"] += 1
-            self.beginLeafArea(int(min_voxel_hits), float(element_width), Gtheta=gtheta,
-                               ijk_min=ijk_min, ijk_max=ijk_max)
-            for sid, (xyz, labels, values) in self._returns.items():
-                times = values[:, labels.index("timestamp")] if "timestamp" in labels else None
-                if times is not None and not np.isfinite(times).all():
-                    xyz, labels, values = _without(xyz, labels, values, "timestamp")
-                    times = None
-                order = np.arange(len(xyz)) if times is None else np.argsort(times, kind="stable")
-                start = 0
-                while start < len(xyz):
-                    stop = min(len(xyz), start + chunk_rows)
-                    if times is not None:       # to the end of the pulse it lands in
-                        stop = int(np.searchsorted(times, times[order[stop - 1]], side="right",
-                                                   sorter=order))
-                    rows = order[start:stop]
-                    self.addLeafAreaChunk(sid, xyz[rows], labels or None,
-                                          None if values is None else values[rows])
-                    calls["chunks"] += 1
-                    start = stop
-                self.endLeafAreaScan(sid)
-            self.finishLeafArea()
+    def stored(self, *args, **kwargs):
+        raise AssertionError("a beam was stored in the cloud")
 
     with monkeypatch.context() as patch:
-        patch.setattr(pyhelios, "LiDARCloud", StreamedCloud)
+        patch.setattr(lad_scan_store, "CHUNK_ROWS", chunk_rows)
+        count(patch, "triangulateHitPointsStreamed", "triangulations")
+        count(patch, "beginLeafArea", "inversions", block)
+        count(patch, "addLeafAreaChunk", "chunks")
+        patch.setattr(LiDARCloud, "addHitPointsBulk", stored)
         yield calls
-
-
-def _without(xyz, labels, values, label):
-    keep = [i for i, name in enumerate(labels) if name != label]
-    return xyz, [labels[i] for i in keep], values[:, keep] if keep else None
 
 
 # Helios adds each voxel's beams in an order that depends on its threads, and documents the

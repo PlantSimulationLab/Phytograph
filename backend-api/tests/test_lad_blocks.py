@@ -114,13 +114,13 @@ def test_tiled_inversion_gives_the_whole_grid_result(monkeypatch, gtheta, estima
     assert whole["success"] is True, whole.get("error")
 
     calls = []
-    real = LiDARCloud.calculateLeafAreaBlock
+    real = LiDARCloud.beginLeafArea
 
     def spy(self, *args, **kwargs):
         calls.append(kwargs.get("Gtheta"))
         return real(self, *args, **kwargs)
 
-    monkeypatch.setattr(LiDARCloud, "calculateLeafAreaBlock", spy)
+    monkeypatch.setattr(LiDARCloud, "beginLeafArea", spy)
     monkeypatch.setenv("PHYTOGRAPH_LAD_BLOCK_CELLS", "1")
     tiled = main._do_lad_computation(_request(gtheta, estimator))
     assert tiled["success"] is True, tiled.get("error")

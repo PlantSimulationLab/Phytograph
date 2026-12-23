@@ -11,6 +11,7 @@ import pytest
 
 import lad_multireturn as lmr
 import lad_scan_store as store
+import lad_stream
 import main
 
 ORIGIN = [0.3, -6.0, 1.2]
@@ -401,29 +402,43 @@ def _left(spill):
 
 def test_the_files_exist_during_a_run_and_not_after(spill, monkeypatch):
     seen = []
-    real = main._add_hits_bulk
-    monkeypatch.setattr(main, "_add_hits_bulk",
-                        lambda *a: (seen.append(_left(spill)), real(*a))[1])
+    real = lad_stream.StreamedBeams.invert
+    monkeypatch.setattr(lad_stream.StreamedBeams, "invert",
+                        lambda *a, **k: (seen.append(_left(spill)), real(*a, **k))[1])
     assert main._do_lad_computation(_request(2))["success"]
     assert {"scan0", "scan1"} <= set(seen[0]) and _left(spill) == []
 
 
 def test_a_failed_or_canceled_run_leaves_no_files(spill, monkeypatch):
-    real = main._add_hits_bulk
+    """Stopped partway through the inversion, which Helios must then be told to abandon."""
+    from pyhelios import LiDARCloud
+    monkeypatch.setattr(store, "CHUNK_ROWS", 50)
+    abandoned = []
+    real_add, real_cancel = LiDARCloud.addLeafAreaChunk, LiDARCloud.cancelLeafArea
 
     def failing(error):
-        def add(*a):
+        left = iter(range(3, -1, -1))
+
+        def add(self, *a, **k):
             assert _left(spill)
-            raise error
+            if next(left) == 0:
+                raise error
+            return real_add(self, *a, **k)
         return add
-    monkeypatch.setattr(main, "_add_hits_bulk", failing(RuntimeError("boom")))
+
+    def cancel(self):
+        real_cancel(self)
+        self.beginLeafArea(1, 0.05, Gtheta=0.5)     # refused while one is in progress
+        real_cancel(self)
+        abandoned.append(True)
+    monkeypatch.setattr(LiDARCloud, "cancelLeafArea", cancel)
+    monkeypatch.setattr(LiDARCloud, "addLeafAreaChunk", failing(RuntimeError("boom")))
     assert "boom" in main._do_lad_computation(_request())["error"]
-    assert _left(spill) == []
-    monkeypatch.setattr(main, "_add_hits_bulk", failing(main.ScanCanceled()))
+    assert _left(spill) == [] and len(abandoned) == 1
+    monkeypatch.setattr(LiDARCloud, "addLeafAreaChunk", failing(main.ScanCanceled()))
     with pytest.raises(main.ScanCanceled):
         main._do_lad_computation(_request())
-    assert _left(spill) == []
-    monkeypatch.setattr(main, "_add_hits_bulk", real)
+    assert _left(spill) == [] and len(abandoned) == 2
 
 
 def test_a_full_disk_is_refused_by_name_before_anything_is_written(spill, monkeypatch):

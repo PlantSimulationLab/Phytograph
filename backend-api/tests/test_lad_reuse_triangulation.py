@@ -227,13 +227,13 @@ class TestTriangulationSink:
         pytest.importorskip("pyhelios")
         from pyhelios import LiDARCloud
         counts = {}
-        real = LiDARCloud.triangulateHitPoints
+        real = LiDARCloud.triangulateHitPointsStreamed
 
-        def spy(self, lmax, max_aspect_ratio):
-            real(self, lmax, max_aspect_ratio)
+        def spy(self, sources, lmax, max_aspect_ratio):
+            real(self, sources, lmax, max_aspect_ratio)
             counts["retained"] = self.getTriangleCount()
 
-        monkeypatch.setattr(LiDARCloud, "triangulateHitPoints", spy)
+        monkeypatch.setattr(LiDARCloud, "triangulateHitPointsStreamed", spy)
         monkeypatch.setenv("PHYTOGRAPH_LAD_TRI_STREAM", "1")
         result = main._do_lad_computation(_request())
         assert result["success"] is True, result.get("error")

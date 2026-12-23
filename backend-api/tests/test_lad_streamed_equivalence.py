@@ -13,7 +13,7 @@ import pytest
 
 import main
 from tests import test_lad, test_lad_multireturn_correction as mrc, test_lad_reuse_triangulation as reuse
-from tests.lad_streamed_cloud import differences, streamed_lad
+from tests.lad_streamed_cloud import differences, stored_lad, streamed_lad
 from tests import test_lad_moving as moving
 
 pytest.importorskip("pyhelios")
@@ -28,11 +28,13 @@ RASTER = dict(n_theta=2600, n_phi=5200, theta_min=0, theta_max=180, phi_min=0, p
 def both_ways(monkeypatch, request, run=main._do_lad_computation, chunk_rows=997, **kwargs):
     """The request's result, after checking that inverting its grid in blocks and streaming
     its beams each give the same one."""
-    stored = run(request.model_copy(deep=True), **kwargs)
-    grid = request.grid
-    if (stored["success"] and grid.column_offsets is None and grid.nx * grid.ny * grid.nz > 1
-            and "PHYTOGRAPH_LAD_BLOCK_CELLS" not in os.environ):
-        _assert_blocks_match(monkeypatch, stored, lambda: run(request.model_copy(deep=True), **kwargs))
+    with stored_lad(monkeypatch):
+        stored = run(request.model_copy(deep=True), **kwargs)
+        grid = request.grid
+        if (stored["success"] and grid.column_offsets is None and grid.nx * grid.ny * grid.nz > 1
+                and "PHYTOGRAPH_LAD_BLOCK_CELLS" not in os.environ):
+            _assert_blocks_match(monkeypatch, stored,
+                                 lambda: run(request.model_copy(deep=True), **kwargs))
     with streamed_lad(monkeypatch, chunk_rows) as calls:
         streamed = run(request.model_copy(deep=True), **kwargs)
     found = differences(stored, streamed)

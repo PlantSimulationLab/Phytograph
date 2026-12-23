@@ -74,9 +74,10 @@ def test_every_native_cloud_fed_hits_has_its_cap_raised():
     src = open(main.__file__, encoding="utf-8").read()
     assert len(re.findall(r"\.reserveHitPoints\(", src)) == 1, "reserve through _reserve_hits"
     # The synthetic scan is the exception: it streams, and never holds more than a chunk.
+    # LAD streams too, and reserves in _StoredBeams when that is switched off.
     for m in re.finditer(r"^( *)cloud = LiDARCloud\(\)$", src, re.M):
         body = re.split(r"\n(?:async )?def ", src[m.end():], maxsplit=1)[0]
-        assert re.search(r"_raise_hit_cap\(|_reserve_hits\(|_load_triangulation_scan\(", body), \
+        assert re.search(r"_raise_hit_cap\(|_reserve_hits\(|_load_triangulation_scan\(|_StoredBeams\(", body), \
             f"main.py:{src[:m.start()].count(chr(10)) + 1} builds a cloud under Helios's default cap"
 
 
@@ -107,7 +108,25 @@ def test_the_users_budget_setting_does_not_refuse_a_run(monkeypatch):
 
 
 @needs_fixture
+def test_a_scan_too_large_to_triangulate_is_refused_by_name(monkeypatch):
+    """Streamed, the limit is one scan's triangulation. Helios's refusal numbers the scan
+    and names its own functions; ours must follow its wording or it would leak through."""
+    import lad_stream
+    real = lad_stream.StreamedBeams.triangulate
+
+    def on_a_small_machine(self, *args):
+        self._cloud.setMaxTriangulationMemory(2**20)
+        return real(self, *args)
+    monkeypatch.setattr(lad_stream.StreamedBeams, "triangulate", on_a_small_machine)
+    out = main._do_lad_computation(_request(label="North row"))
+    assert out["success"] is False and out["cells"] == []
+    assert out["error"].startswith("Scan 'North row' has ") and "supply G(theta)" in out["error"]
+    assert "ERROR" not in out["error"]
+
+
+@needs_fixture
 def test_lad_refusal_names_the_scan_before_building_a_cloud(monkeypatch):
+    monkeypatch.setenv("PHYTOGRAPH_LAD_STREAM", "0")
     monkeypatch.setattr(main, "_HELIOS_DEFAULT_HIT_CAP", 100)
     monkeypatch.setattr(main.memory_budget, "physical_ram_bytes", lambda: 10_000)
     monkeypatch.setattr(main, "_reserve_hits", lambda *a: pytest.fail("a cloud was built"))
@@ -174,6 +193,7 @@ def test_every_scan_logs_its_cull_even_when_nothing_was_dropped(capsys):
 @needs_fixture
 def test_ingested_arrays_are_released_before_the_inversion(monkeypatch):
     from pyhelios import LiDARCloud
+    monkeypatch.setenv("PHYTOGRAPH_LAD_STREAM", "0")
     refs, alive = [], []
     add, invert = main._add_hits_bulk, LiDARCloud.calculateLeafArea
 

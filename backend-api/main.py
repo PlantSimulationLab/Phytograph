@@ -42,6 +42,7 @@ import pth_reader
 import tiled
 import label_segments
 import lad_scan_store
+import lad_stream
 import open3d_warmup
 from pytexit import py2tex
 
@@ -10178,14 +10179,12 @@ def _prescribed_gtheta_per_cell(scans_arrays, levels, cell_centers, cell_sizes,
     step = 0.5 * float(sizes.min())
     acc = lad_gtheta.VoxelPathGtheta(locate, n_cells, lo, hi, step, cell_table, tables)
 
-    pulses = []
-    for s in scans_arrays:
+    def _pulses(s):
+        """One scan's (positions, origin(s), rows of each pulse's last return)."""
         xyz = np.asarray(s["xyz"], dtype=np.float64)
-        if len(xyz) == 0:
-            continue
         labels, vals = s.get("labels") or [], s.get("vals")
         if "origin_x" in labels and vals is not None:
-            origin = vals[:, [labels.index(f"origin_{a}") for a in "xyz"]].astype(np.float64)
+            origin = np.column_stack([vals[:, labels.index(f"origin_{a}")] for a in "xyz"])
         else:
             origin = np.asarray(s["origin"], dtype=np.float64)
         idx = np.arange(len(xyz))
@@ -10195,13 +10194,18 @@ def _prescribed_gtheta_per_cell(scans_arrays, levels, cell_centers, cell_sizes,
             order = np.lexsort((rng, ts))
             ts_sorted = ts[order]
             idx = order[np.r_[ts_sorted[1:] != ts_sorted[:-1], True]]
-        pulses.append((xyz, origin, idx))
-    total = sum(len(p[2]) for p in pulses)
+        return xyz, origin, idx
+
+    # Scans are taken one at a time, and again in each pass, so that only one scan's
+    # pulses are ever in memory.
+    scans = [s for s in scans_arrays if len(s["xyz"])]
+    total = sum(len(_pulses(s)[2]) if s.get("multi") else len(s["xyz"]) for s in scans)
     # A seeded random subsample, not a stride: rows come in raster order, and a stride
     # sharing a factor with the column length would skip whole bands of the scan.
     keep_frac = min(1.0, _PRESCRIBED_G_MAX_BEAMS / max(total, 1))
     rng = np.random.default_rng(0)
-    for xyz, origin, idx in pulses:
+    for s in scans:
+        xyz, origin, idx = _pulses(s)
         sub = idx
         if keep_frac < 1.0:
             sub = np.sort(rng.choice(idx, size=max(1, int(round(len(idx) * keep_frac))), replace=False))
@@ -10210,7 +10214,8 @@ def _prescribed_gtheta_per_cell(scans_arrays, levels, cell_centers, cell_sizes,
         # A voxel holding a pulse's last return that no sampled beam crossed (fine
         # grids, sparse edges) gets its own returns' beams, so it is never left on
         # the grid-wide fallback while it has a measurement of its own.
-        for xyz, origin, idx in pulses:
+        for s in scans:
+            xyz, origin, idx = _pulses(s)
             for c0 in range(0, len(idx), lad_gtheta._MARCH_MAX_POINTS):
                 part = idx[c0:c0 + lad_gtheta._MARCH_MAX_POINTS]
                 cell = locate(xyz[part])
@@ -12350,6 +12355,51 @@ def _lad_memory_error(culled_scans: list, n_labels: int, n_scans: int) -> "Optio
             f"{advice}.")
 
 
+def _lad_triangulation_error(exc: BaseException, culled_scans: list) -> "Optional[str]":
+    """Helios's refusal to triangulate a scan too large for this machine, in the app's
+    terms, or None when `exc` is something else."""
+    found = re.search(r"triangulating scan (\d+) \((\d+) returns inside the grid\) would need "
+                      r"about (\d+) MB", str(exc))
+    if found is None:
+        return None
+    scan, returns, megabytes = (int(v) for v in found.groups())
+    name = culled_scans[scan][2] if scan < len(culled_scans) else f"scan {scan + 1}"
+    return (f"Scan '{name}' has {returns:,} returns to triangulate inside the voxel grid, which "
+            f"needs about {memory_budget.fmt_bytes(megabytes * 2**20)} of memory, and this machine "
+            f"has {memory_budget.fmt_bytes(memory_budget.physical_ram_bytes())}. Use a smaller "
+            "grid, or supply G(theta) instead of triangulating.")
+
+
+class _StoredBeams:
+    """Holds every beam in Helios's point cloud, as LAD did before it streamed them
+    (`lad_stream.StreamedBeams`, whose calls these are). PHYTOGRAPH_LAD_STREAM=0."""
+
+    def __init__(self, cloud, scans: list, checkpoint):
+        self._cloud = cloud
+        # One reservation for every scan's hits removes the growth transient
+        # (old and new buffers both live on each reallocation).
+        _reserve_hits(cloud, sum(len(s["xyz"]) for s in scans),
+                      max((len(s["labels"] or []) for s in scans), default=0))
+        for sid, s in enumerate(scans):
+            for a, b in session_store.iter_ranges(len(s["xyz"]), lad_scan_store.CHUNK_ROWS):
+                checkpoint()
+                _add_hits_bulk(cloud, sid, s["xyz"][a:b], s["dirs"][a:b], s["labels"],
+                               None if s["vals"] is None else s["vals"][a:b])
+
+    def triangulate(self, lmax, max_aspect_ratio):
+        self._cloud.triangulateHitPoints(lmax, max_aspect_ratio)
+
+    def drop_pulse_columns(self):
+        _drop_pulse_columns(self._cloud)
+
+    def invert(self, context, min_hits, element_width, gtheta=None, block=None):
+        kwargs = {} if gtheta is None else {"Gtheta": gtheta}
+        if block is None:
+            self._cloud.calculateLeafArea(context, min_hits, element_width, **kwargs)
+        else:
+            self._cloud.calculateLeafAreaBlock(context, *block, min_hits, element_width, **kwargs)
+
+
 # Flags a LAD array-builder reports back about the resolved scan data, so
 # `_do_lad_computation` can decide whether to gapfill (timestamp present, no
 # misses yet), whether the cloud already carries miss points (skip gapfill), and
@@ -14098,24 +14148,24 @@ def _pooled_hit_beam_zeniths(scans_arrays):
     """
     import numpy as np
     import lad_gtheta
-    beam_dirs = []
+    zeniths = []
     for s in scans_arrays:
         d = s.get("dirs")
         if d is None or len(d) == 0:
             continue
         labels, vals = s.get("labels"), s.get("vals")
-        if (labels is not None and vals is not None and _MISS_SLUG in labels
-                and len(vals) == len(d)):
-            hit = vals[:, labels.index(_MISS_SLUG)] == 0
-            d = np.asarray(d)[hit]
-        if len(d) > 0:
-            beam_dirs.append(d)
-    if not beam_dirs:
-        return None
-    return lad_gtheta.beam_zenith_from_spherical(np.vstack(beam_dirs))
+        flagged = (labels is not None and vals is not None and _MISS_SLUG in labels
+                   and len(vals) == len(d))
+        for a, b in session_store.iter_ranges(len(d), lad_scan_store.CHUNK_ROWS):
+            part = np.asarray(d[a:b])
+            if flagged:
+                part = part[vals[a:b, labels.index(_MISS_SLUG)] == 0]
+            if len(part) > 0:
+                zeniths.append(lad_gtheta.beam_zenith_from_spherical(part))
+    return np.concatenate(zeniths) if zeniths else None
 
 
-def _make_wood_axis_classifier(scan_xyz_for_counts, scan_class_for_counts):
+def _make_wood_axis_classifier(scan_xyz_for_counts, scan_class_for_counts, box=None):
     """A `_WoodTriangleClassifier` over every classified scan's points, or None
     when the cloud carries no wood/leaf classification (in which case nothing is
     built and the run pays nothing).
@@ -14123,6 +14173,10 @@ def _make_wood_axis_classifier(scan_xyz_for_counts, scan_class_for_counts):
     Scans are concatenated because the axis is pooled over the cloud: one
     coefficient is applied to every voxel, so there is no reason to keep the
     scans apart, and a triangle's vertex matches whichever scan contributed it.
+
+    `box` = (center, size, rotation in degrees) limits it to the points a fresh
+    triangulation can use as vertices, those inside the grid. A reused mesh is not
+    limited to them, so it passes None.
     """
     import numpy as np
     pts, cls = [], []
@@ -14133,8 +14187,15 @@ def _make_wood_axis_classifier(scan_xyz_for_counts, scan_class_for_counts):
         c = np.asarray(c)
         if xyz.size == 0 or c.shape[0] != xyz.shape[0]:
             continue
-        pts.append(xyz[:, :3])
-        cls.append(c)
+        if box is None:
+            pts.append(xyz[:, :3])
+            cls.append(c)
+            continue
+        for a, b in session_store.iter_ranges(len(xyz), lad_scan_store.CHUNK_ROWS):
+            part = np.asarray(xyz[a:b], dtype=np.float64)[:, :3]
+            near = _points_inside_grid(part, *box)
+            pts.append(part[near].astype(np.float32))
+            cls.append(c[a:b][near])
     if not pts:
         return None
     return _WoodTriangleClassifier(np.vstack(pts), np.concatenate(cls))
@@ -14522,6 +14583,8 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
         # Points are then culled to the grid's beam frustum before ingest.
         scans_arrays = []
         culled_scans = []   # (points kept, points before, name, scanner in grid)
+        # Beams go to Helios from disk, or (off) are stored in it.
+        streamed = _lad_beams_stream()
         scan_xyz_for_counts = []
         # Per-scan wood/leaf class arrays, aligned 1:1 with scan_xyz_for_counts
         # (None for a scan that carries no classification). Collected alongside
@@ -14762,7 +14825,8 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
                   + ("moving platform" if scan_moving else
                      f"scanner {'INSIDE' if in_grid else 'outside'} the grid"), flush=True)
             culled_scans.append((n_after, n_before, cull_name, in_grid))
-            too_big = _lad_memory_error(culled_scans, len(labels or []), len(request.scans))
+            too_big = (None if streamed else
+                       _lad_memory_error(culled_scans, len(labels or []), len(request.scans)))
             if too_big:
                 return {"success": False, "cells": [], "method_used": "helios",
                         "error": too_big, "warnings": warnings}
@@ -14899,7 +14963,8 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
             # which `_count_points_per_cell_by_class` counts as neither class.
             _wc = None
             if vals is not None and WOOD_CLASS_SLUG in labels:
-                _wc = vals[:, labels.index(WOOD_CLASS_SLUG)]
+                _wc = (vals[:, labels.index(WOOD_CLASS_SLUG)] if isinstance(vals, np.ndarray)
+                       else beams.column(WOOD_CLASS_SLUG))
             scan_class_for_counts.append(_wc)
             # `scans_arrays` owns these now. Left bound, the last scan's source arrays
             # would survive into the inversion.
@@ -14924,12 +14989,8 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
                             if any(s["has_wood_class"] for s in scans_arrays) else None)
         cloud = LiDARCloud()
         cloud.disableMessages()
-        # One reservation for every scan's hits removes the growth transient
-        # (old and new buffers both live on each reallocation).
-        _reserve_hits(cloud, sum(e["xyz"].shape[0] for e in scans_arrays),
-                      max((len(e["labels"] or []) for e in scans_arrays), default=0))
         for entry, scan_entry in zip(scans_arrays, request.scans):
-            sid = cloud.addScan(
+            cloud.addScan(
                 origin=entry["origin"],
                 Ntheta=entry["n_theta"],
                 theta_range=(math.radians(entry["theta_min"]), math.radians(entry["theta_max"])),
@@ -14938,18 +14999,18 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
                 exit_diameter=(scan_entry.beam_exit_diameter or 0.0),
                 beam_divergence=((scan_entry.beam_divergence or 0.0) / 1000.0),
             )
-            if entry["xyz"].shape[0] > 0:
-                for a, b in session_store.iter_ranges(entry["xyz"].shape[0],
-                                                      lad_scan_store.CHUNK_ROWS):
-                    _ckpt()
-                    _add_hits_bulk(cloud, sid, entry["xyz"][a:b], entry["dirs"][a:b],
-                                   entry["labels"],
-                                   None if entry["vals"] is None else entry["vals"][a:b])
+        if streamed:
+            import lad_multireturn as _lmr
+            helios_beams = lad_stream.StreamedBeams(
+                cloud, scans_arrays, _ckpt, subset_label=_lmr.SUBSET_LABEL)
+        else:
+            helios_beams = _StoredBeams(cloud, scans_arrays, _ckpt)
             # Helios has its own copy. A supplied G(theta) distribution still reads pulse
             # times and per-beam origins from `vals`, and would silently do without them.
-            entry["dirs"] = None
-            if request.gtheta_spec is None:
-                entry["vals"] = None
+            for entry in scans_arrays:
+                entry["dirs"] = None
+                if request.gtheta_spec is None:
+                    entry["vals"] = None
         # Honor the grid box's azimuthal rotation. Helios stores the cells in the
         # rotated frame, so getCellCenter returns rotated centers and the beam
         # tracing / Beer's-law inversion run against the rotated voxels — matching
@@ -15167,8 +15228,13 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
             # (720 MB of vertices at 20 M triangles), undoing the very design
             # this sink exists for. The classifier subsamples to a fixed cap, so
             # its cost is flat in mesh size and it retains a 3x3 matrix.
+            # A centimeter of margin: Helios decides what is inside the grid.
+            _z_lift = (0.0, 0.0) if column_offsets is None else (min(column_offsets), max(column_offsets))
             wood_axis = _make_wood_axis_classifier(
-                scan_xyz_for_counts, scan_class_for_counts)
+                scan_xyz_for_counts, scan_class_for_counts,
+                box=([grid_center[0], grid_center[1], grid_center[2] + sum(_z_lift) / 2],
+                     [grid_size[0] + 0.02, grid_size[1] + 0.02,
+                      grid_size[2] + 0.02 + _z_lift[1] - _z_lift[0]], grid_rotation_deg))
             _report(0.55, "Triangulating hit points")
             _locate = None
             if want_tri_correction:
@@ -15187,7 +15253,13 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
                         tri_corr.add_chunk(vertices, _ids[:, 0], _ids[:, 1])
                 cloud.setTriangulationSink(_tri_sink)
             try:
-                cloud.triangulateHitPoints(request.lmax, request.max_aspect_ratio)
+                helios_beams.triangulate(request.lmax, request.max_aspect_ratio)
+            except Exception as exc:
+                too_big = _lad_triangulation_error(exc, culled_scans)
+                if too_big is None:
+                    raise
+                return {"success": False, "cells": [], "method_used": "helios",
+                        "error": too_big, "warnings": warnings}
             finally:
                 if tri_streams:
                     cloud.setTriangulationSink(None)
@@ -15326,10 +15398,9 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
                                                column_z_offsets=column_offsets,
                                                ndiv=(grid_nx, grid_ny, grid_nz))
                 for _si, _xyz in enumerate(scan_xyz_for_counts):
-                    if _xyz is None or len(_xyz) == 0:
-                        continue
-                    _ci = _locate_v(_xyz)
-                    _scan_visible[_ci[_ci >= 0], _si] = True
+                    for _a, _b in session_store.iter_ranges(len(_xyz), lad_scan_store.CHUNK_ROWS):
+                        _ci = _locate_v(_xyz[_a:_b])
+                        _scan_visible[_ci[_ci >= 0], _si] = True
             tri_gtheta_result = tri_corr.finalize(active=np.asarray(hit_counts) > 0,
                                                   scan_visible=_scan_visible)
             # A leaf-only estimate needs the mesh's wood triangles found. If the vertices
@@ -15457,21 +15528,14 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
 
         def _invert(ctx):
             if blocks is None:
-                if gtheta_arg is None:
-                    cloud.calculateLeafArea(ctx, min_hits, element_width)
-                else:
-                    cloud.calculateLeafArea(ctx, min_hits, element_width, Gtheta=gtheta_arg)
+                helios_beams.invert(ctx, min_hits, element_width, gtheta_arg)
             else:
                 for block_index, (ijk_lo, ijk_hi) in enumerate(blocks):
                     _ckpt()
                     _report(0.80 + 0.10 * block_index / len(blocks),
                             f"Inverting Beer's law (block {block_index + 1} of {len(blocks)})")
-                    if gtheta_arg is None:
-                        cloud.calculateLeafAreaBlock(ctx, list(ijk_lo), list(ijk_hi),
-                                                     min_hits, element_width)
-                    else:
-                        cloud.calculateLeafAreaBlock(ctx, list(ijk_lo), list(ijk_hi),
-                                                     min_hits, element_width, Gtheta=gtheta_arg)
+                    helios_beams.invert(ctx, min_hits, element_width, gtheta_arg,
+                                        block=(list(ijk_lo), list(ijk_hi)))
 
         _mrc_channels_on = False
         if _mrc is not None and _mrc.get("channels") and not _mrc.get("refuse"):
@@ -15498,7 +15562,7 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
                 # joined by those timestamps, so the refusal stands.
                 if any_moving or not _is_pulse_timestamp_error(exc):
                     raise
-                _drop_pulse_columns(cloud)
+                helios_beams.drop_pulse_columns()
                 warnings.append(
                     "The scan's timestamps do not identify individual pulses: returns "
                     "sharing a timestamp point in different directions, so the GPS "
@@ -15940,10 +16004,11 @@ def _count_points_per_cell(scan_xyz_list: list, cell_centers: list, cell_sizes: 
     locate = _make_cell_locator(cell_centers, cell_sizes, grid_rotation_rad,
                                 column_z_offsets, ndiv)
     for xyz in scan_xyz_list:
-        cell_idx = locate(xyz)
-        cell_idx = cell_idx[cell_idx >= 0]
-        if cell_idx.size:
-            counts += np.bincount(cell_idx, minlength=len(counts))
+        for a, b in session_store.iter_ranges(len(xyz), lad_scan_store.CHUNK_ROWS):
+            cell_idx = locate(xyz[a:b])
+            cell_idx = cell_idx[cell_idx >= 0]
+            if cell_idx.size:
+                counts += np.bincount(cell_idx, minlength=len(counts))
     return counts
 
 
@@ -16055,40 +16120,29 @@ def _count_points_per_cell_by_class(scan_xyz_list: list, scan_class_list: list,
     never appear in an interception fraction. A scan whose class array is None or
     length-mismatched contributes nothing rather than misaligning.
 
-    Geometry is delegated to `_count_points_per_cell` by binning each class as its
-    own point set, so there is exactly ONE binner in the file and the rotation /
-    terrain-offset handling (both of which have had real bugs) cannot drift
-    between the total and the per-class counts.
+    Geometry is `_make_cell_locator`'s, as in `_count_points_per_cell`, so there is
+    exactly ONE binner in the file and the rotation / terrain-offset handling (both of
+    which have had real bugs) cannot drift between the total and the per-class counts.
     """
     import numpy as np
 
     n_cells = len(cell_centers)
+    wood, leaf = np.zeros(n_cells, dtype=np.int64), np.zeros(n_cells, dtype=np.int64)
     if n_cells == 0:
-        return np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.int64)
-
-    wood_pts, leaf_pts = [], []
+        return wood, leaf
+    locate = _make_cell_locator(cell_centers, cell_sizes, grid_rotation_rad,
+                                column_z_offsets, ndiv)
     for xyz, cls in zip(scan_xyz_list, scan_class_list):
-        xyz = np.asarray(xyz, dtype=np.float64)
-        if cls is None or xyz.size == 0:
+        if cls is None or len(cls) != len(xyz):
             continue
-        cls = np.asarray(cls)
-        if cls.shape[0] != xyz.shape[0]:
-            continue
-        # Round before comparing: the class rides a float64 data column (and a
-        # float32 session extra before that), so an exact == 1 could miss.
-        c = np.rint(cls).astype(np.int64)
-        wood_pts.append(xyz[c == WOOD_CLASS_WOOD])
-        leaf_pts.append(xyz[c == WOOD_CLASS_LEAF])
-
-    def _bin(pts):
-        if not pts:
-            return np.zeros(n_cells, dtype=np.int64)
-        return _count_points_per_cell(pts, cell_centers, cell_sizes,
-                                      grid_rotation_rad,
-                                      column_z_offsets=column_z_offsets,
-                                      ndiv=ndiv)
-
-    return _bin(wood_pts), _bin(leaf_pts)
+        for a, b in session_store.iter_ranges(len(xyz), lad_scan_store.CHUNK_ROWS):
+            cell = locate(xyz[a:b])
+            # Round before comparing: the class rides a float64 data column (and a
+            # float32 session extra before that), so an exact == 1 could miss.
+            c = np.rint(np.asarray(cls[a:b])).astype(np.int64)
+            for counts, value in ((wood, WOOD_CLASS_WOOD), (leaf, WOOD_CLASS_LEAF)):
+                counts += np.bincount(cell[(cell >= 0) & (c == value)], minlength=n_cells)
+    return wood, leaf
 
 
 def _parse_bin_request_frame(body: bytes) -> "Tuple[dict, dict]":
@@ -18636,6 +18690,13 @@ def _synthetic_scan_streams() -> bool:
     (PHYTOGRAPH_SYNTH_SCAN_STREAM, default on). Off keeps every return in the
     native cloud until the trace ends, as before helios-core v1.3.86."""
     return _env_flag_on("PHYTOGRAPH_SYNTH_SCAN_STREAM")
+
+
+def _lad_beams_stream() -> bool:
+    """Whether leaf area feeds Helios its beams from disk instead of storing them in it
+    (PHYTOGRAPH_LAD_STREAM, default on). Streamed triangulation never keeps the mesh, so
+    asking for the mesh stores the beams too."""
+    return _env_flag_on("PHYTOGRAPH_LAD_STREAM") and _lad_triangulation_streams()
 
 
 def _lad_triangulation_streams() -> bool:

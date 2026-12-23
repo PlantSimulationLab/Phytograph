@@ -706,7 +706,7 @@ class TestWoodAxisPerformance:
         import inspect
         src = inspect.getsource(main._lad_from_beam_store)
         sink_branch = src[src.index("setTriangulationSink"):]
-        head = sink_branch[:sink_branch.index("triangulateHitPoints")]
+        head = sink_branch[:sink_branch.index("helios_beams.triangulate")]
         assert "getTriangleVerticesAll" not in head, (
             "the streaming sink branch must not read the whole mesh back")
 
