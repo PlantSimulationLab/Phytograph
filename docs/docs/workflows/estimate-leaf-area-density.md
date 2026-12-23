@@ -432,6 +432,9 @@ Notes:
   the canopy. Size the grid's height (z) to the canopy you want to capture above
   ground, and prefer finer columns (more Nx/Ny) on steep terrain so each footprint
   spans less rise.
+- **Very fine snapped grids need more memory.** A flat grid that is too large to solve
+  at once is solved in parts; a snapped one cannot be. LAD warns when the grid alone
+  could need more than the memory budget. Use larger voxels or a smaller grid.
 - **Editing the grid clears the snap.** Moving, resizing, rotating, or re-dividing
   a snapped grid resets it to flat (the offsets would no longer match) — just
   **Snap to ground** again. Use **Clear snap** to remove it manually.

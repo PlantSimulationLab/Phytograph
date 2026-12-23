@@ -6,6 +6,7 @@ planner must tile the lattice exactly once, and a tiled inversion must give the
 whole-grid result exactly, on both the triangulated and supplied-G(theta) paths.
 """
 import os
+import re
 
 import numpy as np
 import pytest
@@ -35,14 +36,52 @@ def test_blocks_keep_whole_columns_when_a_column_fits():
         assert lo[2] == 0 and hi[2] == 3
 
 
-def test_block_limit_is_off_for_ordinary_grids_and_pinnable(monkeypatch):
+def test_block_limit_follows_the_budget_and_is_pinnable(monkeypatch):
     monkeypatch.delenv("PHYTOGRAPH_LAD_BLOCK_CELLS", raising=False)
-    assert main._lad_block_cells_limit(40 * 40 * 20) is None
     monkeypatch.setattr(main.memory_budget, "budget_bytes", lambda: 4 * 2**20)
     limit = main._lad_block_cells_limit(10_000_000)
     assert limit is not None and 1 <= limit < 10_000_000
     monkeypatch.setenv("PHYTOGRAPH_LAD_BLOCK_CELLS", "3")
     assert main._lad_block_cells_limit(8) == 3
+
+
+def test_scratch_estimate_follows_the_helios_structs():
+    """The per-voxel figure is read off helios-core's structs, so a change to them must be
+    seen here: it was 256 B against a real 4 kB, and fine grids were never split."""
+    header = os.path.join(os.path.dirname(main.__file__), "..", "pyhelios", "helios-core",
+                          "plugins", "lidar", "include", "LiDAR.h")
+    if not os.path.isfile(header):
+        pytest.skip("helios-core sources not present")
+    with open(header, encoding="utf-8") as fh:
+        text = fh.read()
+
+    def constant(name):
+        return int(re.search(rf"constexpr size_t {name} = (\d+);", text).group(1))
+
+    samples = 4 * constant("DR_HISTOGRAM_THRESHOLD")
+    histogram = 12 * constant("DR_HISTOGRAM_BINS")
+
+    def fields(struct):
+        body = re.sub(r"//.*", "", text[text.index(f"struct {struct} {{"):])
+        members = body[:body.index("(")]                    # up to the first method
+        return re.findall(r"^\s*(std::vector<\w+>|float|size_t) \w+", members, re.M)
+
+    # Three vectors, a float (padded) and a count per accumulator; three doubles beside it.
+    assert fields("PathLengthAccumulator") == [
+        "std::vector<float>", "std::vector<uint32_t>", "std::vector<double>", "float", "size_t"]
+    assert fields("TransmissionSums") == ["std::vector<double>"] * 3 + ["std::vector<PathLengthAccumulator>"]
+    assert main._LAD_SCRATCH_BYTES_PER_CELL_THREAD == 24 + 88 + max(samples, histogram)
+
+
+def test_a_fine_grid_is_split_on_a_laptop(monkeypatch):
+    """100 x 100 x 50 voxels on 10 threads can need 20 GB. The old estimate said 1.2 GB."""
+    monkeypatch.delenv("PHYTOGRAPH_LAD_BLOCK_CELLS", raising=False)
+    monkeypatch.setattr(main.thread_cap, "cpu_count", lambda: 10)
+    monkeypatch.setattr(main.memory_budget, "budget_bytes", lambda: 8 * 2**30)     # a 16 GB laptop
+    limit = main._lad_block_cells_limit(500_000)
+    assert limit is not None and main._lad_scratch_bytes(limit) <= 2 * 2**30
+    assert main._lad_block_cells_limit(500_000, sum_sets=4) == pytest.approx(limit / 4, abs=1)
+    assert main._lad_block_cells_limit(40 * 40 * 20) is None
 
 
 def _request(gtheta=None, estimator="liad"):
@@ -98,3 +137,21 @@ def test_tiled_inversion_gives_the_whole_grid_result(monkeypatch, gtheta, estima
             if field in a[key]:
                 assert b[key][field] == a[key][field], (key, field, a[key][field], b[key][field])
     assert tiled.get("cropped_returns") == whole.get("cropped_returns")
+
+
+@pytest.mark.skipif(not os.path.isfile(_FIXTURE_XYZ), reason="lad-leafcube fixture not present")
+def test_an_oversized_terrain_grid_is_inverted_whole_with_a_warning(monkeypatch):
+    """Terrain-following columns are not a lattice Helios can split, so say what it costs."""
+    pytest.importorskip("pyhelios")
+    monkeypatch.delenv("PHYTOGRAPH_LAD_BLOCK_CELLS", raising=False)
+    request = _request(0.5)
+    request.grid.column_offsets = [0.0, 0.01, 0.0, 0.01]
+
+    def size_warnings():
+        result = main._do_lad_computation(request)
+        assert result["success"] is True, result.get("error")
+        return [w for w in result["warnings"] if "cannot be inverted in parts" in w]
+
+    assert size_warnings() == []
+    monkeypatch.setattr(main.memory_budget, "budget_bytes", lambda: 1024)
+    assert len(size_warnings()) == 1

@@ -839,12 +839,21 @@ its format string may name columns only that loader interprets.
 
 **Large grids invert a block at a time.** `calculateLeafAreaBlock` sizes the
 per-voxel accumulators, and their per-thread copies, to a block of the
-lattice. Tiling is not free: every block call re-walks every beam of every
-scan. `_lad_block_cells_limit` therefore tiles only when the estimated scratch
-(`_LAD_SCRATCH_BYTES_PER_CELL_THREAD` per voxel per thread) exceeds a quarter
-of the memory budget, and `_lad_lattice_blocks` uses the fewest blocks that
-fit, in whole voxel columns. Each block reports progress and honors cancel.
-Terrain-following grids are not a regular lattice and keep the single call;
+lattice. `_lad_block_cells_limit` tiles when the most they could take
+(`_LAD_SCRATCH_BYTES_PER_CELL_THREAD` per voxel per thread, about 4 kB, read off
+helios-core's structs) exceeds a quarter of the memory budget, and
+`_lad_lattice_blocks` uses the fewest blocks that fit, in whole voxel columns.
+Every block visits every beam, so splitting is cheap but not free. For 6 M beams
+through 108,000 voxels, 16 blocks took as long as the whole grid (about 5 s) and
+150 MB instead of 700 MB; 64 blocks took twice as long and 225 five times. A
+100 x 100 x 100 grid on a 16 GB machine with 10 threads needs 25.
+Blocks give the whole-grid result except for a beam lying exactly on a voxel face,
+which is counted on both sides of it when two blocks meet there: 6 of 188 M beam
+counts on a real scan in 64 blocks, no voxel's LAD changing by more than 0.0005%.
+The constant was 256 bytes until 2026-12, so a fine grid could exhaust memory
+whatever the point count. Each block reports progress and honors cancel.
+Terrain-following grids are not a regular lattice and keep the single call, with
+a warning when their sums could exceed the memory budget;
 a large grid Helios does not recognize as a lattice is inverted whole, with a
 warning. Hidden-return inference is per scan and ignores the block, so the
 cropped-return statistics after the last block are the whole-grid figures.

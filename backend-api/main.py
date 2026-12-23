@@ -15093,8 +15093,19 @@ def _do_lad_computation(request: "LADComputeRequest", progress=None,
         blocks = None
         # The correction's channels hold three more sets of the per-voxel sums.
         _scratch_sets = 4 if (_mrc is not None and _mrc.get("channels") and not _mrc.get("refuse")) else 1
-        block_limit = _lad_block_cells_limit(int(grid_nx) * int(grid_ny) * int(grid_nz),
-                                             sum_sets=_scratch_sets)
+        _n_voxels = int(grid_nx) * int(grid_ny) * int(grid_nz)
+        block_limit = _lad_block_cells_limit(_n_voxels, sum_sets=_scratch_sets)
+        if block_limit is not None and column_offsets is not None:
+            _scratch = _lad_scratch_bytes(_n_voxels, _scratch_sets)
+            if _scratch > memory_budget.budget_bytes():
+                _too_fine = (
+                    f"This terrain-following grid has {_n_voxels:,} voxels and cannot be "
+                    f"inverted in parts, so the run may need up to {_scratch / 2**30:.0f} GB "
+                    "of memory for the grid alone. If it runs out, use larger voxels, a "
+                    "smaller grid, or a grid that does not follow the terrain.")
+                warnings.append(_too_fine)
+                # Logged too: a run the OS kills never returns its warnings.
+                print(f"[lad] {_too_fine}", flush=True)
         if block_limit is not None and column_offsets is None:
             try:
                 lattice_n = [int(v) for v in cloud.getGridGlobalCount()]
@@ -18297,21 +18308,34 @@ def _lad_triangulation_streams() -> bool:
     return _env_flag_on("PHYTOGRAPH_LAD_TRI_STREAM")
 
 
-# Conservative inversion scratch per voxel per OpenMP thread: the per-voxel
-# transmission numerator/denominator/sum-of-squares arrays, the bounded path-length
-# histogram, and G(theta), each duplicated per thread during the beam walk.
-_LAD_SCRATCH_BYTES_PER_CELL_THREAD = 256
+# Most the inversion can hold per voxel per OpenMP thread, from helios-core's
+# `TransmissionSums` (LiDAR.h): three doubles and a `PathLengthAccumulator` (three
+# vectors, a float and a count), 112 B, plus the path lengths of the voxel's beams,
+# kept as floats up to DR_HISTOGRAM_THRESHOLD (1024) of them and as a 3 kB histogram
+# past that. Real use climbs toward this as beams accumulate, so a lightly crossed
+# grid measures far less. This was 256 until 2026-12, which left a fine grid whole
+# long after its sums had outgrown the machine.
+_LAD_SCRATCH_BYTES_PER_CELL_THREAD = 112 + 4 * 1024
+
+
+def _lad_scratch_bytes(n_cells: int, sum_sets: int = 1) -> int:
+    """Most memory the per-voxel sums of an inversion of `n_cells` voxels can take.
+    `sum_sets`: copies of the sums it keeps (4 with the multi-return correction's
+    channels, enableLeafAreaChannels)."""
+    return (int(n_cells) * _LAD_SCRATCH_BYTES_PER_CELL_THREAD * max(1, int(sum_sets))
+            * thread_cap.cpu_count())
 
 
 def _lad_block_cells_limit(n_cells: int, sum_sets: int = 1) -> Optional[int]:
     """Largest number of voxels to invert in one `calculateLeafAreaBlock` call, or
     None to invert the whole grid in one `calculateLeafArea` call.
 
-    Tiling is not free: every block call re-walks every beam of every scan, so B
-    blocks cost about B times the beam loop. It is therefore used only when the
-    inversion's per-voxel scratch (per thread) would take more than a quarter of the
-    memory budget, with the fewest blocks that fit. PHYTOGRAPH_LAD_BLOCK_CELLS pins
-    the block size (a positive integer), for tuning and tests."""
+    Used when the inversion's per-voxel scratch (per thread) could take more than a
+    quarter of the memory budget, with the fewest blocks that fit. Every block call
+    visits every beam, though one that misses the block is cheap: against a whole
+    108,000-voxel grid crossed by 6 M beams, 16 blocks took the same time, 64 twice as
+    long and 225 five times. PHYTOGRAPH_LAD_BLOCK_CELLS pins the block size (a positive
+    integer), for tuning and tests."""
     raw = os.environ.get("PHYTOGRAPH_LAD_BLOCK_CELLS")
     if raw:
         try:
@@ -18319,9 +18343,7 @@ def _lad_block_cells_limit(n_cells: int, sum_sets: int = 1) -> Optional[int]:
         except ValueError:
             pinned = 0
         return pinned if pinned > 0 else None
-    # `sum_sets`: copies of the per-voxel sums the inversion keeps (4 with the multi-return
-    # correction's channels, enableLeafAreaChannels).
-    per_cell = _LAD_SCRATCH_BYTES_PER_CELL_THREAD * max(1, int(sum_sets)) * thread_cap.cpu_count()
+    per_cell = _lad_scratch_bytes(1, sum_sets)
     allowance = memory_budget.budget_bytes() // 4
     if n_cells * per_cell <= allowance:
         return None
