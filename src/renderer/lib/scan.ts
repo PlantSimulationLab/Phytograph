@@ -1,6 +1,6 @@
 import { octreeAttributeSlug } from './pointCloudHelpers';
 import type { PointCloudData } from './pointCloudTypes';
-import type { ScanParameters } from './scanParameters';
+import { isMovingScan, type ScanParameters } from './scanParameters';
 
 // A Scan is the user-facing unit: it may have point data, scan parameters,
 // both, or — transiently during construction — neither. `hasData` and
@@ -343,12 +343,17 @@ export function missingMultiReturnColumns(scan: WithData): string[] {
 // Backfill Misses ran happily on a fabricated apex and produced confident
 // garbage. There is no partial credit here — without the true origin the answer
 // is wrong, so this is a hard gate rather than a warning.
+//
+// A MOVING PLATFORM IS NEVER ELIGIBLE. The backend reconstructs the scan pattern as
+// seen from one fixed point, which a moving scan does not have, and it invented
+// hundreds of thousands of misses for one. The backend refuses it too.
 export function isBackfillEligible(
   scan: { data?: PointCloudData; params?: ScanParameters },
 ): boolean {
   return (
     scan.data != null &&
     scan.data.octree?.hasMisses !== true &&
+    !(scan.params != null && isMovingScan(scan.params)) &&
     missesReconstructable(scan) &&
     scanHasKnownOrigin(scan)
   );

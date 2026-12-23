@@ -13220,6 +13220,38 @@ class _LadStoreFull(Exception):
     """A scan's beams do not fit in the free disk space."""
 
 
+def _recorded_origin_path(rows, max_knots: int = 1 << 20):
+    """(times, origins) of the path a scan's recorded beam origins trace, or None when no
+    row has both. At most one point per 1/`max_knots` of the scan's duration, so its size
+    does not grow with the scan. Deleted rows count: the platform flew there all the same."""
+    import numpy as np
+    if 'timestamp' not in rows:
+        return None
+    source = lad_scan_store.ScanRows(
+        rows.positions, {'timestamp': rows.columns['timestamp']}, None, rows.beam_origins)
+
+    def _timed():
+        for chunk in source.chunks():
+            t, o = np.asarray(chunk.column('timestamp'), dtype=np.float64), chunk.beam_origins()
+            ok = np.isfinite(t) & np.isfinite(o).all(axis=1)
+            if ok.any():
+                yield t[ok], o[ok]
+
+    lo, hi = np.inf, -np.inf
+    for t, _o in _timed():
+        lo, hi = min(lo, t.min()), max(hi, t.max())
+    if not np.isfinite(lo):
+        return None
+    knot_t, knot_o = np.full(max_knots, np.nan), np.empty((max_knots, 3))
+    per_second = (max_knots - 1) / (hi - lo) if hi > lo else 0.0
+    for t, o in _timed():
+        slots, first = np.unique(((t - lo) * per_second).astype(np.int64), return_index=True)
+        new = np.isnan(knot_t[slots])
+        knot_t[slots[new]], knot_o[slots[new]] = t[first[new]], o[first[new]]
+    used = ~np.isnan(knot_t)
+    return knot_t[used], knot_o[used]
+
+
 class _LadScanReader:
     """Reads one scan's rows for LAD: first the facts that need the whole scan, then the
     beams that cross the grid, a chunk at a time, into a `lad_scan_store.ScanBeams`.
@@ -13255,9 +13287,7 @@ class _LadScanReader:
                 self.labels.append(_MISS_SLUG)
             self.flags["has_misses"] = True
         self.count = rows.count + len(self._miss_rows)
-        # One origin per row, or none: the buffer's misses have no recorded origin, so a
-        # scan they join falls back to its trajectory (or its scanner position).
-        self.has_beam_origins = rows.beam_origins is not None and len(self._miss_rows) == 0
+        self.has_beam_origins = rows.beam_origins is not None
         self.uses_buffer = self._buffer is not None
         self._shift = self._beam_origin = self._static_origin = None
 
@@ -13274,11 +13304,28 @@ class _LadScanReader:
 
     # How each row gets its beam origin: exactly one of these is called.
 
-    def use_beam_origins(self, shift):
-        self._shift = shift
-        self._beam_origin = lambda chunk, times: (
-            chunk.beam_origins() if shift is None else chunk.beam_origins() - shift)
+    def use_beam_origins(self, scanner_position, shift):
+        """The origins recorded with the returns. A backfilled miss has none of its own:
+        it takes the recorded path's position at its pulse time. Returns how many misses
+        have no pulse time and so were given `scanner_position` instead."""
+        import numpy as np
+        timed = (self._miss_ts is not None and self._buffer.get("timestamp") is not None)
+        path = _recorded_origin_path(self.rows) if timed else None
+
+        def _origins(chunk, times):
+            if chunk is not None:
+                origins = chunk.beam_origins()
+            elif path is not None:
+                origins = np.column_stack(
+                    [np.interp(times, path[0], path[1][:, k]) for k in range(3)])
+            else:
+                origins = np.tile(np.asarray(scanner_position, dtype=np.float64),
+                                  (self._chunk_misses, 1))
+            return origins if shift is None else origins - shift
+
+        self._shift, self._beam_origin = shift, _origins
         self.labels += _ORIGIN_LABELS
+        return 0 if path is not None else len(self._miss_rows)
 
     def use_trajectory(self, trajectory, shift, warnings):
         import numpy as np
@@ -13350,6 +13397,7 @@ class _LadScanReader:
             yield _finish(xyz, columns, directions, chunk)
         for a, b in session_store.iter_ranges(len(self._miss_rows), lad_scan_store.CHUNK_ROWS):
             picked = self._miss_rows[a:b]
+            self._chunk_misses = len(picked)
             times = None if self._miss_ts is None else self._miss_ts[a:b]
             yield _finish(
                 np.asarray(self._buffer["positions"], dtype=np.float64)[picked],
@@ -14541,6 +14589,21 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
                         and lad_src.beam_origins is None),
                     wood_split=request.wood_split, backfilled=lad_src.backfilled_misses)
                 scan_flags = reader.flags
+                if reader.uses_buffer and (scan_entry.trajectory is not None
+                                           or lad_src.beam_origins is not None):
+                    # Made before Backfill refused moving scans, or before a trajectory
+                    # was attached.
+                    _lbl = (getattr(scan_entry, 'label', None)
+                            or os.path.basename(scan_entry.file_path or '')
+                            or f"scan {scan_idx + 1}")
+                    return {"success": False, "cells": [], "method_used": "helios",
+                            "error": f"Scan '{_lbl}' is from a moving platform, and its sky/miss "
+                                     "points were recovered by Backfill Misses, which works only "
+                                     "for a scanner that stood still. Most of those points are "
+                                     "wrong, so leaf area density cannot be computed from them. "
+                                     "Import a version of the scan that already contains its "
+                                     "sky/miss points.",
+                            "warnings": warnings}
                 # The buffer was computed against the hits as they were at backfill
                 # time. If a later crop removed hits, its miss ratio no longer matches
                 # them; a transform moved its positions but not its beam directions.
@@ -14632,7 +14695,7 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
                         "Scan carries per-pulse beam-origin columns (LAS ExtraBytes) "
                         "AND a trajectory; the explicit origins were used and the "
                         "trajectory was ignored.")
-                reader.use_beam_origins(lad_shift)
+                reader.use_beam_origins(origin, lad_shift)
                 scan_moving = True
             elif scan_entry.trajectory is not None:
                 # Moving-platform scan: reconstruct a PER-BEAM emission origin for
@@ -15168,12 +15231,16 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
                 "success": False,
                 "cells": [],
                 "method_used": "helios",
-                "error": "This scan has no sky/miss points, so leaf area density "
+                "error": ("This moving-platform scan has no sky/miss points, so leaf area "
+                          "density cannot be computed, and Backfill Misses cannot recover "
+                          "them for a moving scanner. Import a version of the scan that "
+                          "already contains them." if any_moving else
+                         "This scan has no sky/miss points, so leaf area density "
                          "cannot be computed — the inversion needs beams that passed "
                          "through the canopy without returning. Run Backfill Misses "
                          "first to recover them (if the scan carries a timestamp or "
                          "row/column grid), or re-import a scan that retains misses "
-                         "(E57 / structured PLY).",
+                         "(E57 / structured PLY)."),
                 "warnings": warnings,
             }
 
@@ -39894,8 +39961,8 @@ class BackfillMissesRequest(BaseModel):
     is the scanner position (per-beam directions are reconstructed from it); the
     optional angular raster (n_theta/n_phi/theta_*/phi_*) sets the scan grid the
     gapfiller reconstructs misses over, falling back to a count-based estimate
-    when omitted. `trajectory` marks a moving-platform scan (per-pulse origins
-    joined by timestamp), which forces the timestamp gapfill path.
+    when omitted. `trajectory` marks a moving-platform scan, which is refused
+    (`_MOVING_BACKFILL_ERROR`); callers send it so that it can be.
 
     `origin_known` states whether `origin` is a REAL scanner position rather than
     a placeholder. It exists because the two cases are indistinguishable in the
@@ -40799,6 +40866,17 @@ def create_multi_cloud_session(request: CloudSessionCreateRequest, http_request:
         on_abandoned=lambda _frame: _discard_multi_import_sessions(produced))
 
 
+# Why Backfill Misses refuses a moving-platform scan. Its worker registers the scan as a
+# stationary one, and Helios then measures every return's direction from that one point. On
+# a simulated platform that moved 50 m and turned, 23,922 true misses came back as 838,939,
+# of which 5,000 were real, with no error.
+_MOVING_BACKFILL_ERROR = (
+    "Backfill Misses works only for a scanner that stood still, and this scan is from a moving "
+    "platform (it has a trajectory or recorded beam origins). Recovering its misses is not "
+    "supported and would invent beams that were never fired. To compute leaf area density, "
+    "import a version of the scan that already contains its sky/miss points.")
+
+
 def _do_backfill_misses(sess, request, xyz, dirs, labels, vals, flags, progress=None,
                         n_restored: int = 0, edit_mark: "Optional[_SessionEditMark]" = None,
                         unrestorable0: int = 0) -> dict:
@@ -40824,30 +40902,10 @@ def _do_backfill_misses(sess, request, xyz, dirs, labels, vals, flags, progress=
 
     origin = request.origin
 
-    # Moving-platform: reconstruct per-beam emission origins so the timestamp
-    # gapfill path (the only one valid for moving scans) groups beams correctly.
-    moving = request.trajectory is not None
-    origins = None
-    if moving:
-        # The join key is a per-return 'timestamp'; without it _apply_trajectory_origins
-        # raises. A moving scan virtually always carries one, but eligibility only
-        # requires timestamp OR grid — so a grid-only moving scan would otherwise break
-        # the stream with a raw 500. Return a clean, actionable error in the JSON tail
-        # instead (mirrors the gapfill-failure / PyHelios-unavailable handling below).
-        try:
-            dirs, labels, vals, origins = _apply_trajectory_origins(
-                xyz, dirs, labels, vals, request.trajectory)
-        except ValueError as exc:
-            return {"backfilled": 0, "miss_count": 0, "has_misses": False,
-                    "scan_origin": list(origin), "already_had_misses": False,
-                    "error": (f"{exc} A moving-platform scan needs a per-return "
-                              "timestamp to join returns to its trajectory; re-import "
-                              "a format that retains per-point timestamps.")}
-
     # A static scan's origin is checked against where its multi-return pulses point back to
     # (see _fit_pulse_origin): a wrong origin misplaces every miss, and it also trips Helios's
     # timestamp check, whose error would blame rounded GPS times.
-    origin_warning = None if moving else _origin_mismatch_warning(
+    origin_warning = _origin_mismatch_warning(
         _fit_pulse_origin(xyz, labels, vals, origin), origin, "This scan")
 
     # Choose the reconstruction path by what we feed the cloud. The C++ dispatcher
@@ -40905,8 +40963,7 @@ def _do_backfill_misses(sess, request, xyz, dirs, labels, vals, flags, progress=
     # estimate is not one, and Helios refuses returns that do not sit on the
     # raster it is given. The endpoint only lets such a scan through with one.
     raster_declared = bool(request.n_theta and request.n_phi)
-    by_direction = (not moving and not flags["has_timestamp"]
-                    and not flags["has_grid"])
+    by_direction = not flags["has_timestamp"] and not flags["has_grid"]
 
     too_big = _single_scan_memory_error(n_pts, len(cloud_labels), "Backfilling misses for")
     if too_big:
@@ -40944,16 +41001,15 @@ def _do_backfill_misses(sess, request, xyz, dirs, labels, vals, flags, progress=
         msg = str(exc).split("ERROR (")[-1].rstrip(") ") or str(exc)
         if _is_pulse_timestamp_error(exc):
             # Helios's own remedy text is API advice (deleteHitData); say it in
-            # the app's terms. Reached by a moving scan, or a static one with no
-            # declared raster to place its returns on instead.
+            # Helios's own remedy text is API advice (deleteHitData); say it in
+            # the app's terms. Reached by a scan with no declared raster to place
+            # its returns on instead.
             msg = ("its timestamps do not identify individual pulses: returns "
                    "sharing a timestamp point in different directions, so the GPS "
                    "times were rounded on export (e.g. stored as 32-bit floats)")
-            advice = ("Re-export with full-precision (64-bit) GPS time"
-                      + ("." if moving else
-                         ", or set the scan's parameters (zenith/azimuth ranges and "
-                         "point counts) so its returns can be placed by direction "
-                         "instead."))
+            advice = ("Re-export with full-precision (64-bit) GPS time, or set the "
+                      "scan's parameters (zenith/azimuth ranges and point counts) so its "
+                      "returns can be placed by direction instead.")
         elif by_direction or placed_by_direction:
             advice = ("Its returns were placed on the scan's declared angular raster "
                       "by direction, so the scan parameters (zenith/azimuth ranges, "
@@ -40984,7 +41040,7 @@ def _do_backfill_misses(sess, request, xyz, dirs, labels, vals, flags, progress=
         # declared raster (or through their row/column indices, when the scan
         # has those). Helios checks the returns against the raster before
         # trusting it, so a wrong raster still fails loudly below.
-        if (moving or not _is_pulse_timestamp_error(exc)
+        if (not _is_pulse_timestamp_error(exc)
                 or not (flags["has_grid"] or raster_declared)):
             return _gapfill_error(exc)
         _drop_pulse_columns(cloud)
@@ -40999,10 +41055,7 @@ def _do_backfill_misses(sess, request, xyz, dirs, labels, vals, flags, progress=
     placed_by_direction = placed_by_direction or by_direction
 
     _report(0.9, "Storing misses")
-    # Reconstruct per-beam directions for the synthesized misses so LAD's beam
-    # path can re-emit them. For a moving scan we lack each synthetic miss's own
-    # origin, so fall back to the scan origin (the timestamp grouping already
-    # placed the miss in the right direction relative to it).
+    # Directions for the synthesized misses, so LAD's beam path can re-emit them.
     synth_dirs = _directions_from_origin(synth_xyz, origin)
 
     buffer = {
@@ -41020,13 +41073,6 @@ def _do_backfill_misses(sess, request, xyz, dirs, labels, vals, flags, progress=
         # Carried so a structured export can place these misses in their own
         # cells rather than falling back to angular binning.
         buffer.update(synth_grid)
-    if moving and origins is not None and synth_xyz.shape[0] > 0:
-        # Per-pulse origins aren't recoverable per synthetic miss here; store the
-        # scan-origin broadcast so the LAD reader has an origin column. Refined
-        # only if a future bulk getter exposes per-miss origins.
-        buffer["origins"] = np.tile(np.asarray(origin, dtype=np.float64),
-                                    (synth_xyz.shape[0], 1))
-
     # The gapfill is one uninterruptible native call, so this is where a cancel
     # lands. Without it a canceled run still replaced the buffer and miss octree,
     # and a cancel-and-rerun with corrected parameters was last-writer-wins.
@@ -41087,8 +41133,7 @@ def _backfill_warnings(flags: dict, *, stripped_by_helios: bool,
     misses. A static scan's rounded timestamps are no longer used at all (they
     are dropped, by our audit or by Helios's), so the import-time wording --
     which says gap-fill may misplace misses from them -- would describe a
-    reconstruction that did not happen; a moving scan still reconstructs from
-    them and keeps that wording."""
+    reconstruction that did not happen."""
     audit = flags.get("pulse_audit")
     stripped = bool(flags.get("timestamps_stripped")) or stripped_by_helios
     if stripped and audit:
@@ -41164,14 +41209,11 @@ def backfill_cloud_misses(session_id: str, request: BackfillMissesRequest,
     # A static scan's rounded timestamps are dropped rather than used: a
     # pulse clock built from them is the rounding step, and helios-core
     # refuses them. The returns are then placed through their row/column
-    # indices, or by direction on the declared raster. A moving scan keeps
-    # them -- its beam origins are joined by time, and nothing replaces that.
+    # indices, or by direction on the declared raster.
     # Gathered from the snapshot with the global lock released.
     xyz, dirs, labels, vals, flags = _session_to_lad_arrays(
         lad_src, origin, include_backfilled=False, restore_mask=_restore,
-        strip_rounded_timestamps=(
-            request.trajectory is None
-            and lad_src.beam_origins is None))
+        strip_rounded_timestamps=True)
 
     # Already carries real misses (E57 / structured PLY): nothing to recover. A
     # trivial no-op — return a plain JSON response (no streaming needed).
@@ -41184,24 +41226,16 @@ def backfill_cloud_misses(session_id: str, request: BackfillMissesRequest,
             "already_had_misses": True,
         })
 
+    if request.trajectory is not None or lad_src.beam_origins is not None:
+        raise HTTPException(status_code=400, detail=_MOVING_BACKFILL_ERROR)
+
     # Eligibility: gapfillMisses() reconstructs miss directions from a per-hit
     # timestamp, the native scan-grid row/column indices, or -- for a STATIC
     # raster scan with neither (helios-core v1.3.89+) -- each return's direction
     # on the scan's declared raster. That last route needs the raster to be the
     # scanner's, which a point-count estimate is not, so it requires one to be
-    # supplied. A moving scan has no such route: its platform pose is known only
-    # from the clock. 400 with an actionable message instead of letting Helios
-    # raise.
+    # supplied. 400 with an actionable message instead of letting Helios raise.
     if not (flags["has_timestamp"] or flags["has_grid"]):
-        if request.trajectory is not None or getattr(sess, "beam_origins", None) is not None:
-            raise HTTPException(
-                status_code=400,
-                detail=("This moving-platform scan has no sky/miss points and no way "
-                        "to reconstruct them: its misses are fired from the platform "
-                        "pose at each pulse's time, and it carries no usable per-pulse "
-                        "timestamp. Re-import a scan that retains misses or "
-                        "full-precision (64-bit) per-pulse timestamps."),
-            )
         if not (request.n_theta and request.n_phi):
             raise HTTPException(
                 status_code=400,
@@ -41219,10 +41253,8 @@ def backfill_cloud_misses(session_id: str, request: BackfillMissesRequest,
     # every hit's ray as `cart2sphere(xyz - origin)` and `cloud.addScan()` fans
     # the recovered misses from that apex, so a placeholder origin does not
     # degrade the answer — it invalidates it, while still returning a full,
-    # plausible-looking miss cloud. Refuse instead of producing that. A moving
-    # platform is exempt: its per-beam origins come from the trajectory, so the
-    # static `origin` is not what the geometry rests on.
-    if request.trajectory is None and not request.origin_known:
+    # plausible-looking miss cloud. Refuse instead of producing that.
+    if not request.origin_known:
         raise HTTPException(
             status_code=400,
             detail=("This scan has no known scanner position, so its sky/miss "

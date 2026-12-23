@@ -588,7 +588,9 @@ export function LADPopup({
   // grid — re-import a miss-retaining format).
   const needsBackfill = selectedScans.filter(s => s.data?.octree?.hasMisses !== true);
   const recoverable = needsBackfill.filter(s => isBackfillEligible(s));
-  const unrecoverable = needsBackfill.filter(s => !isBackfillEligible(s));
+  const movingWithoutMisses = needsBackfill.filter(s => s.params != null && isMovingScan(s.params));
+  const unrecoverable = needsBackfill.filter(
+    s => !isBackfillEligible(s) && !movingWithoutMisses.includes(s));
 
   const canCompute =
     selectedScans.length > 0 &&
@@ -1388,6 +1390,14 @@ export function LADPopup({
                       Backfill Misses
                     </button>
                   )}
+                </div>
+              )}
+              {movingWithoutMisses.length > 0 && (
+                <div data-testid="lad-moving-no-misses">
+                  {movingWithoutMisses.length === 1 ? 'A selected scan is' : `${movingWithoutMisses.length} selected scans are`}{' '}
+                  from a moving platform and {movingWithoutMisses.length === 1 ? 'has' : 'have'} no sky/miss
+                  points. Backfill Misses works only for a scanner that stood still, so import a
+                  version that already contains them to run LAD.
                 </div>
               )}
               {unrecoverable.length > 0 && (

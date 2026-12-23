@@ -544,9 +544,9 @@ so it always uses the **[Supply G(θ) directly](#override-g-directly)** path
 mean *G(θ)* of 0.5 (spherical / randomly-oriented leaves; set it to match the
 canopy if known), but the de Wit and Beta methods — and the vertical profile —
 work for moving scans too, since their per-beam directions are known. The point cloud must
-carry a per-return `timestamp` column (for the trajectory join) and miss
-points — run [Backfill Misses](backfill-misses.md) first if the scan has a
-timestamp but no recorded misses, as for any LAD.
+carry a per-return `timestamp` column (for the trajectory join) and its own
+sky/miss points: [Backfill Misses](backfill-misses.md) works only for a scanner
+that stood still and refuses a moving scan.
 
 **Clock alignment matters.** The return timestamps and the trajectory must use the
 **same clock**. If they don't overlap in time (a common cause: a LAS recorded in *GPS

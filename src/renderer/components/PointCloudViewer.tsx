@@ -8302,11 +8302,8 @@ export default function PointCloudViewer({
             setBackfillProgress({ label: `${prefix}${msg}`, value });
           }, 100);
         };
-        // Moving-platform scan: forward the trajectory (same wire shape and frame
-        // buildLADRequest uses) so the backend reconstructs a PER-BEAM emission
-        // origin per return (joined by timestamp) instead of fanning misses from a
-        // single static apex. Omitted (undefined → dropped from the JSON body) for
-        // static scans, which keep the single-origin path unchanged.
+        // A moving-platform scan is not eligible and never gets here. Its trajectory
+        // is sent all the same, because it is what the backend refuses one by.
         const trajectory = p?.trajectory ? poseStreamToWire(shiftPoseStream(p.trajectory, ws)) : undefined;
         // Bring the octree into the geometry's frame FIRST.
         //

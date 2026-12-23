@@ -156,7 +156,7 @@ def _read(src, restore, case, root):
         src.backfilled_misses)
     fit = reader.fit_origin(ORIGIN)
     if reader.has_beam_origins:
-        reader.use_beam_origins(shift)
+        reader.use_beam_origins(ORIGIN, shift)
     elif case.get("trajectory"):
         reader.use_trajectory(_poses(case), shift, warnings)
     else:
@@ -195,6 +195,70 @@ def test_a_split_naming_a_missing_column_is_refused_before_reading(monkeypatch):
     with pytest.raises(ValueError, match="'nope' is not on this scan"):
         main._LadScanReader(main._session_scan_rows(src),
                             wood_split=main.LADWoodSplit(slug="nope", wood_values=[1]))
+
+
+# ---- recorded beam origins and backfilled misses ----------------------------------------
+
+def _flight(times="own", deleted=None):
+    """A scan fired from a moving platform that recorded each pulse's origin, backfilled."""
+    src, _ = _build(dict(origins=True, buffer=times, shuffled=True))
+    src.beam_origins = _platform(src.timestamps)
+    if deleted is not None:
+        src.deleted = deleted(src)
+    return src
+
+
+def _platform(t):
+    s = (np.asarray(t) - 400000.0) / (700 * 1.25e-5)
+    return np.column_stack([40 * s, -6 + 5 * s ** 2, 30 - 3 * s])
+
+
+@pytest.mark.parametrize("shift", [None, np.array([-3.0, -9.0, 20.0])])
+@pytest.mark.parametrize("rows", CHUNKS)
+def test_backfilled_misses_do_not_displace_the_recorded_origins(rows, shift, tmp_path, monkeypatch):
+    """A return keeps its own recorded origin, and a miss gets the platform's position at
+    its pulse time. The scan used to drop every recorded origin once misses had joined."""
+    if rows:
+        monkeypatch.setattr(store, "CHUNK_ROWS", rows)
+    # The second half of the flight's returns are deleted; its misses still flew it.
+    src = _flight(deleted=lambda s: s.timestamps > np.median(s.timestamps))
+    reader = main._LadScanReader(main._session_scan_rows(src), backfilled=src.backfilled_misses)
+    assert reader.has_beam_origins
+    assert reader.use_beam_origins([99.0, 99.0, 99.0], shift) == 0
+    beams = reader.write(tmp_path / "scan", lambda p, o: np.ones(len(p), bool), lambda: None)
+    got = beams.values(["origin_x", "origin_y", "origin_z", "timestamp"])[:]
+    n = int(np.count_nonzero(~src.deleted))
+    assert len(got) > n + 100
+    back = np.zeros(3) if shift is None else shift
+    np.testing.assert_allclose(got[:n, :3] + back, src.beam_origins[~src.deleted], rtol=0, atol=1e-9)
+    want = _platform(got[n:, 3])
+    np.testing.assert_allclose(got[n:, :3] + back, want, rtol=0, atol=1e-3)
+    assert np.ptp(want[:, 0]) > 25, "the misses must span the flight"
+    np.testing.assert_array_equal(
+        beams.column("dirs")[:], main._directions_from_origin(beams.column("xyz")[:], got[:, :3]))
+
+
+def test_misses_without_a_pulse_time_come_from_the_scanner_position(tmp_path):
+    src = _flight(times="none")
+    reader = main._LadScanReader(main._session_scan_rows(src), backfilled=src.backfilled_misses)
+    assert reader.use_beam_origins(ORIGIN, None) == 300
+    beams = reader.write(tmp_path / "scan", lambda p, o: np.ones(len(p), bool), lambda: None)
+    got = beams.values(["origin_x", "origin_y", "origin_z"])[:]
+    n = int(np.count_nonzero(~src.deleted))
+    np.testing.assert_array_equal(got[:n], src.beam_origins[~src.deleted])
+    np.testing.assert_array_equal(got[n:], np.tile(ORIGIN, (300, 1)))
+
+
+def test_the_recorded_path_is_thinned_and_skips_unusable_rows():
+    src = _flight()
+    src.timestamps[::7] = np.nan
+    src.beam_origins[::11] = np.nan
+    rows = main._session_scan_rows(src)
+    t, o = main._recorded_origin_path(rows, max_knots=64)
+    assert 40 < len(t) <= 64 and (np.diff(t) > 0).all()
+    np.testing.assert_allclose(o, _platform(t))
+    src.timestamps[:] = np.nan
+    assert main._recorded_origin_path(main._session_scan_rows(src)) is None
 
 
 # ---- whole-scan facts found in chunks --------------------------------------------------

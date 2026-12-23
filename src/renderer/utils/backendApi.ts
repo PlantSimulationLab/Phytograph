@@ -4933,7 +4933,7 @@ export interface BackfillMissesRaster {
  * count and assumes a full 0–180°/0–360° sweep, which mismatches the real
  * scanner and fabricates misses outside the scan pattern. `trajectory` (the
  * backend `PoseStream` wire shape, built via poseStreamToWire()) marks a
- * moving-platform scan. Eligible when the scan carries a per-pulse timestamp
+ * moving-platform scan, which the backend refuses. Eligible when the scan carries a per-pulse timestamp
  * and/or scan-grid row/column indices, or -- a static raster scan -- `raster`
  * declares its angular grid (returns are then placed on it by direction); the
  * backend 400s otherwise.

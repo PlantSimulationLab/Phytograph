@@ -3,6 +3,7 @@ import { X, CloudFog } from 'lucide-react';
 import type { Scan } from '../lib/scan';
 import { hasData, isBackfillEligible, scanHasKnownOrigin, missReconSources,
          missesReconstructable } from '../lib/scan';
+import { isMovingScan } from '../lib/scanParameters';
 import { SelectAllHeader } from './SelectAllHeader';
 
 interface BackfillMissesPopupProps {
@@ -119,6 +120,9 @@ export function BackfillMissesPopup({
     [scans, initialSelectedIds],
   );
   const alreadyHasMisses = selectedDataScans.filter(s => s.data?.octree?.hasMisses === true).length;
+  const isMoving = (s: Scan) => s.params != null && isMovingScan(s.params);
+  const moving = selectedDataScans.filter(
+    s => s.data?.octree?.hasMisses !== true && isMoving(s)).length;
   // A scan blocked ONLY by a missing scanner position is a different problem from
   // one missing the recovery columns: the user can fix it (set the scan position)
   // rather than having to re-import in another format. Called out separately so
@@ -126,11 +130,12 @@ export function BackfillMissesPopup({
   // otherwise, since the columns it needs are visibly present.
   const noOrigin = selectedDataScans.filter(
     s => s.data?.octree?.hasMisses !== true
+      && !isMoving(s)
       && missesReconstructable(s)
       && !scanHasKnownOrigin(s),
   ).length;
   const unrecoverable = selectedDataScans.filter(
-    s => s.data?.octree?.hasMisses !== true && !missesReconstructable(s),
+    s => s.data?.octree?.hasMisses !== true && !isMoving(s) && !missesReconstructable(s),
   ).length;
 
   const totalPoints = useMemo(
@@ -260,10 +265,17 @@ export function BackfillMissesPopup({
             </div>
           )}
 
-          {(alreadyHasMisses > 0 || unrecoverable > 0 || noOrigin > 0) && (
+          {(alreadyHasMisses > 0 || unrecoverable > 0 || noOrigin > 0 || moving > 0) && (
             <div className="text-[10px] text-amber-300 bg-amber-500/5 border border-amber-500/30 rounded px-2 py-1.5 space-y-1" data-testid="backfill-skip-note">
               {alreadyHasMisses > 0 && (
                 <div>{alreadyHasMisses} selected scan(s) already have sky/miss points — nothing to recover.</div>
+              )}
+              {moving > 0 && (
+                <div data-testid="backfill-moving-note">
+                  {moving} selected scan(s) are from a moving platform. Backfill Misses
+                  works only for a scanner that stood still. Import a version of the scan
+                  that already contains its sky/miss points.
+                </div>
               )}
               {noOrigin > 0 && (
                 <div data-testid="backfill-no-origin-note">

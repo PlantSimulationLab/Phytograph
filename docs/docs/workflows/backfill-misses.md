@@ -35,17 +35,24 @@ producing misplaced misses.
 If a scan already retains misses, there's nothing to do. If it has no
 timestamp, no row/column grid and no scan parameters, misses **can't** be
 recovered. Set the scan's parameters, or re-import the scan in a format that
-keeps misses (E57 / structured PLY). A **moving-platform** scan always needs
-per-pulse timestamps: its misses are fired from wherever the platform was at
-each pulse's time.
+keeps misses (E57 / structured PLY).
+
+!!! warning "Moving-platform scans can't be backfilled"
+
+    Backfill Misses works only for a scanner that stood still. It rebuilds the scan
+    pattern as seen from one fixed point, which a drone, vehicle or backpack scan
+    doesn't have, and the misses it would produce are mostly invented. A scan with a
+    [trajectory](../concepts/scans.md#moving-platform-scans) or recorded beam origins is
+    refused, and Leaf Area Density won't use misses an earlier version backfilled on
+    one. To run Leaf Area Density on a moving scan, import a version that already
+    contains its sky/miss points.
 
 Timestamps only help if they tell pulses apart. If the GPS time was rounded on
 export (for example stored as a 32-bit float), several pulses share one time,
 and a scan pattern rebuilt from them would be wrong. For a static scan,
 Backfill Misses then **ignores the timestamps**. It uses the row/column grid if
 the scan has one, and otherwise places the returns on the declared raster. It
-tells you it did this. A moving-platform scan with rounded timestamps can't be
-backfilled. In every case, re-exporting with 64-bit GPS time gives the exact
+tells you it did this. In every case, re-exporting with 64-bit GPS time gives the exact
 result.
 
 !!! warning "The scanner position is required, not optional"
@@ -65,9 +72,6 @@ result.
     position against where the scan's pulses point back to, and warns with
     the fitted coordinates when they disagree (see
     [the origin check](../concepts/scans.md#the-origin-is-checked-against-multi-return-pulses)).
-
-    A **moving-platform** scan is the exception: its per-beam emission origins
-    come from the trajectory, so it doesn't depend on a single static apex.
 
 !!! note "Where the time column lives"
 
@@ -158,9 +162,3 @@ one-click **Backfill Misses** button. See
   front with a message naming the grid size and the estimated memory rather than
   running the machine out of RAM part-way through. Lower the scan's
   **Ntheta/Nphi** to match the data and re-run.
-- For [moving-platform scans](../concepts/scans.md#moving-platform-scans),
-  each return's timestamp is joined to the platform **trajectory** to
-  reconstruct a per-beam emission origin, so the recovered misses follow the
-  flight path rather than fanning from a single static apex. (The row/column
-  grid path doesn't apply to a moving sweep; a per-return timestamp is
-  required.)

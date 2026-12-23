@@ -258,6 +258,14 @@ describe('isBackfillEligible', () => {
       makeScanWithColumns(['row_index', 'column_index'], { withOrigin: true }))).toBe(true);
   });
 
+  it('is false for a moving platform, however good the columns are', () => {
+    // Reconstructed from one fixed point, a moving scan's misses are mostly invented.
+    const still = makeScanWithColumns(['timestamp', 'row_index', 'column_index'], { withOrigin: true });
+    const moving = { ...still, params: { ...DEFAULT_SCAN_PARAMETERS, trajectory: { t: [0, 1] } as never } };
+    expect(isBackfillEligible({ ...moving, params: { ...moving.params, trajectory: undefined } })).toBe(true);
+    expect(isBackfillEligible(moving)).toBe(false);
+  });
+
   it('is false without a scanner origin, however good the columns are', () => {
     // The apex is not optional: miss directions are measured FROM the scanner
     // (`cart2sphere(xyz - origin)` backend-side), so there is nothing to

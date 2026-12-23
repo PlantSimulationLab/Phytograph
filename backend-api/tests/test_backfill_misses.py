@@ -554,34 +554,6 @@ def test_origin_known_defaults_true_for_existing_callers(stub_pyhelios):
     assert resp["backfilled"] == _FakeCloud.SYNTH
 
 
-def test_moving_platform_is_exempt_from_the_origin_guard(stub_pyhelios):
-    """A moving scan's geometry rests on per-beam trajectory origins, not the
-    static apex, so an unknown `origin` is not disqualifying there.
-
-    Asserted by the error it DOES produce: this fixture has no timestamp, so the
-    trajectory join fails with its own message. Reaching that error proves the
-    origin guard did not fire first.
-    """
-    sess = _make_session(
-        _TS_POSITIONS,
-        {"row_index": [0, 1, 2], "column_index": [0, 0, 1]},
-        [{"slug": "row_index", "label": "Row Index"},
-         {"slug": "column_index", "label": "Column Index"}],
-    )
-    _register(sess)
-
-    resp = _call(
-        sess.session_id, origin=[0, 0, 0], origin_known=False,
-        trajectory={"poses": [
-            {"t": 0.0, "x": 0.0, "y": 0.0, "z": 0.0,
-             "qx": 0.0, "qy": 0.0, "qz": 0.0, "qw": 1.0},
-            {"t": 1.0, "x": 1.0, "y": 0.0, "z": 0.0,
-             "qx": 0.0, "qy": 0.0, "qz": 0.0, "qw": 1.0},
-        ]},
-    )
-    assert "timestamp" in resp.get("error", "").lower()
-
-
 # ---------------------------------------------------------------------------
 # Reader integration: the buffer flows into the misses overlay + LAD arrays
 # ---------------------------------------------------------------------------
@@ -722,47 +694,28 @@ def test_session_to_lad_arrays_gives_timeless_misses_distinct_sentinels(stub_pyh
 
 
 # ---------------------------------------------------------------------------
-# Moving-platform path: a request carrying a trajectory reconstructs per-beam
-# emission origins (joined by timestamp) instead of fanning misses from a single
-# static apex. Mirrors what the renderer now forwards (poseStreamToWire) and the
-# LAD beam path already does via _apply_trajectory_origins.
+# Moving platforms are refused: the reconstruction measures every direction from
+# one fixed point, and invents misses for a scan that has none.
 # ---------------------------------------------------------------------------
 
-def _trajectory(t0=1.0, t1=3.0):
-    """A two-pose PoseStream spanning [t0, t1] with distinct positions (identity
-    attitude) so the timestamp join yields per-return origins that VARY."""
-    return main.PoseStream(
-        poses=[
-            main.PoseSample(t=t0, x=0.0, y=0.0, z=10.0, qx=0.0, qy=0.0, qz=0.0, qw=1.0),
-            main.PoseSample(t=t1, x=20.0, y=0.0, z=10.0, qx=0.0, qy=0.0, qz=0.0, qw=1.0),
-        ],
-    )
-
-
-def test_moving_trajectory_reconstructs_per_beam_origins(stub_pyhelios):
-    # A moving-platform scan: timestamps in [1,3] join to a trajectory spanning the
-    # same range. _apply_trajectory_origins must run — appending origin_x/y/z data
-    # columns the C++ beam path reads — and the persisted buffer must carry the
-    # per-miss origins so the LAD reader gets an origin column.
+@pytest.mark.parametrize("how", ["trajectory", "beam_origins"])
+def test_a_moving_scan_is_refused_and_left_alone(stub_pyhelios, how):
     sess = _make_session(
         _TS_POSITIONS, {"timestamp": [1.0, 2.0, 3.0]},
         [{"slug": "timestamp", "label": "Timestamp"}])
+    kwargs = {}
+    if how == "trajectory":
+        kwargs["trajectory"] = main.PoseStream(poses=[
+            main.PoseSample(t=t, x=x, y=0.0, z=10.0, qx=0.0, qy=0.0, qz=0.0, qw=1.0)
+            for t, x in ((1.0, 0.0), (3.0, 20.0))])
+    else:
+        sess.beam_origins = np.array([[0.0, 0, 10], [10, 0, 10], [20, 0, 10]])
     _register(sess)
-
-    resp = _call(sess.session_id, origin=[0, 0, 10], trajectory=_trajectory())
-
-    assert resp["backfilled"] == _FakeCloud.SYNTH
-    assert resp["has_misses"] is True
-    # The trajectory join attached origin_x/y/z to the hit data map (proof the
-    # moving branch ran, not the static single-origin one).
-    cloud = stub_pyhelios.instances[-1]
-    for slug in ("origin_x", "origin_y", "origin_z"):
-        assert slug in cloud._labels_seen
-    # The miss buffer carries a broadcast per-miss origin column for the LAD reader.
-    assert sess.backfilled_misses is not None
-    origins = sess.backfilled_misses.get("origins")
-    assert origins is not None
-    assert origins.shape == (_FakeCloud.SYNTH, 3)
+    with pytest.raises(main.HTTPException) as exc:
+        _call(sess.session_id, origin=[0, 0, 10], **kwargs)
+    assert exc.value.status_code == 400
+    assert "moving" in exc.value.detail and "already contains its sky/miss points" in exc.value.detail
+    assert stub_pyhelios.instances == [] and sess.backfilled_misses is None
 
 
 def test_static_request_omits_trajectory_keeps_single_origin(stub_pyhelios):
@@ -779,26 +732,6 @@ def test_static_request_omits_trajectory_keeps_single_origin(stub_pyhelios):
     cloud = stub_pyhelios.instances[-1]
     assert "origin_x" not in cloud._labels_seen
     assert sess.backfilled_misses.get("origins") is None
-
-
-def test_moving_without_timestamp_returns_clean_error(stub_pyhelios):
-    # A grid-only session is eligible (has_grid) but a trajectory needs a per-return
-    # timestamp to join. The unguarded join would raise ValueError mid-stream; the
-    # worker must instead return a clean, actionable error in the JSON tail.
-    sess = _make_session(
-        _TS_POSITIONS,
-        {"row_index": [0, 1, 2], "column_index": [0, 0, 1]},
-        [{"slug": "row_index", "label": "Row Index"},
-         {"slug": "column_index", "label": "Column Index"}],
-    )
-    _register(sess)
-
-    resp = _call(sess.session_id, origin=[0, 0, 10], trajectory=_trajectory())
-
-    assert resp["backfilled"] == 0
-    assert resp["has_misses"] is False
-    assert "timestamp" in resp["error"].lower()
-    assert sess.backfilled_misses is None  # nothing persisted on the guarded error
 
 
 # ---------------------------------------------------------------------------
