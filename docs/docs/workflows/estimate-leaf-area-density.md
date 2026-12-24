@@ -554,9 +554,25 @@ so it always uses the **[Supply G(θ) directly](#override-g-directly)** path
 mean *G(θ)* of 0.5 (spherical / randomly-oriented leaves; set it to match the
 canopy if known), but the de Wit and Beta methods — and the vertical profile —
 work for moving scans too, since their per-beam directions are known. The point cloud must
-carry a per-return `timestamp` column (for the trajectory join) and its own
-sky/miss points: [Backfill Misses](backfill-misses.md) works only for a scanner
-that stood still and refuses a moving scan.
+carry a per-return `timestamp` column (for the trajectory join).
+
+**A flight that looks down at the ground needs no sky/miss points.** Every beam that
+passes through the canopy comes back from the ground, so the ground returns are the
+transmitted beams. LAD accepts such a scan when at least 99% of its beams through the
+voxel grid point more than 10° below the horizon, and tells you it did.
+
+- **Keep the ground in the scan.** If it was removed before import, the beams that reached
+  it are gone and leaf area reads high.
+- **Keep the voxel grid just above the ground.** Ground returns inside a voxel count as
+  leaves, and a flight has many of them. On a slope,
+  [snap the grid to the ground](#terrain-following-snap-the-grid-to-the-ground).
+- **Pulses missing from the file are left out.** Scanners lose a few percent of them. On a
+  real flight, leaving out 10% of the pulses changed leaf area index by 0.1%, while
+  counting them as beams that passed through cut it by more than half.
+
+A moving scan that also sees the sky, such as one from a vehicle or backpack, has to
+contain its sky/miss points when you import it, because
+[Backfill Misses](backfill-misses.md) works only for a scanner that stood still.
 
 **Clock alignment matters.** The return timestamps and the trajectory must use the
 **same clock**. If they don't overlap in time (a common cause: a LAS recorded in *GPS

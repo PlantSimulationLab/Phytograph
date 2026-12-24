@@ -595,7 +595,9 @@ export function LADPopup({
   const canCompute =
     selectedScans.length > 0 &&
     (reuseTri != null || selectedGrid != null) &&
-    needsBackfill.length === 0;
+    // A moving scan does without misses if it looks down at the ground. Only the run can
+    // tell, and it stops with a message when the scan does not.
+    needsBackfill.length === movingWithoutMisses.length;
 
   return (
     <div
@@ -1397,8 +1399,9 @@ export function LADPopup({
                 <div data-testid="lad-moving-no-misses">
                   {movingWithoutMisses.length === 1 ? 'A selected scan is' : `${movingWithoutMisses.length} selected scans are`}{' '}
                   from a moving platform and {movingWithoutMisses.length === 1 ? 'has' : 'have'} no sky/miss
-                  points. Backfill Misses works only for a scanner that stood still, so import a
-                  version that already contains them to run LAD.
+                  points. A flight that looks down at the ground doesn't need them: its ground
+                  returns are the beams that passed through, so keep the ground in the scan. A
+                  scan that also sees the sky can't be run without them.
                 </div>
               )}
               {unrecoverable.length > 0 && (

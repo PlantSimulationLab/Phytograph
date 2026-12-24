@@ -13304,10 +13304,12 @@ class _LadStoreFull(Exception):
     """A scan's beams do not fit in the free disk space."""
 
 
-def _recorded_origin_path(rows, max_knots: int = 1 << 20):
+def _recorded_origin_path(rows, max_knots: int = 1 << 18):
     """(times, origins) of the path a scan's recorded beam origins trace, or None when no
-    row has both. At most one point per 1/`max_knots` of the scan's duration, so its size
-    does not grow with the scan. Deleted rows count: the platform flew there all the same."""
+    row has both. The first and last point in each of `max_knots`/2 slots of the scan's
+    duration, so its size does not grow with the scan, and nothing is interpolated between
+    the end of one flight line and the start of the next where a pulse was fired. Deleted
+    rows count: the platform flew there all the same."""
     import numpy as np
     if 'timestamp' not in rows:
         return None
@@ -13326,14 +13328,32 @@ def _recorded_origin_path(rows, max_knots: int = 1 << 20):
         lo, hi = min(lo, t.min()), max(hi, t.max())
     if not np.isfinite(lo):
         return None
-    knot_t, knot_o = np.full(max_knots, np.nan), np.empty((max_knots, 3))
-    per_second = (max_knots - 1) / (hi - lo) if hi > lo else 0.0
+    slots = max(1, max_knots // 2)
+    per_second = (slots - 1) / (hi - lo) if hi > lo else 0.0
+    first_t, last_t = np.full(slots, np.inf), np.full(slots, -np.inf)
+    first_o, last_o = np.empty((slots, 3)), np.empty((slots, 3))
     for t, o in _timed():
-        slots, first = np.unique(((t - lo) * per_second).astype(np.int64), return_index=True)
-        new = np.isnan(knot_t[slots])
-        knot_t[slots[new]], knot_o[slots[new]] = t[first[new]], o[first[new]]
-    used = ~np.isnan(knot_t)
-    return knot_t[used], knot_o[used]
+        order = np.argsort(t, kind="stable")
+        t, o = t[order], o[order]
+        at, first = np.unique(((t - lo) * per_second).astype(np.int64), return_index=True)
+        last = np.r_[first[1:], len(t)] - 1
+        new = t[first] < first_t[at]
+        first_t[at[new]], first_o[at[new]] = t[first[new]], o[first[new]]
+        new = t[last] > last_t[at]
+        last_t[at[new]], last_o[at[new]] = t[last[new]], o[last[new]]
+    used = np.isfinite(first_t)
+    times = np.column_stack([first_t[used], last_t[used]]).ravel()
+    path = np.stack([first_o[used], last_o[used]], axis=1).reshape(-1, 3)
+    distinct = np.r_[True, np.diff(times) > 0]
+    return times[distinct], path[distinct]
+
+
+# A moving scan needs no misses when its beams look down: what passes through the canopy
+# comes back from the ground. A pulse with no return is then one the scanner lost, not one
+# that was transmitted. On a real flight (RIEGL, 700 m) leaving 10% of known pulses out moved
+# LAI by 0.1%, and counting them as transmitted by 60%.
+_LOOKS_DOWN_DEG = 10.0          # below the horizon
+_LOOKS_DOWN_SHARE = 0.99        # of the beams that cross the grid
 
 
 class _LadScanReader:
@@ -13373,6 +13393,9 @@ class _LadScanReader:
         self.count = rows.count + len(self._miss_rows)
         self.has_beam_origins = rows.beam_origins is not None
         self.uses_buffer = self._buffer is not None
+        self.path = None        # a moving scan's (times, positions, quaternions, lever arm)
+        self.looks_down = None  # set by `write` after `allow_no_misses`
+        self._may_lack_misses = False
         self._shift = self._beam_origin = self._static_origin = None
 
     def _row_times(self):
@@ -13394,12 +13417,16 @@ class _LadScanReader:
         have no pulse time and so were given `scanner_position` instead."""
         import numpy as np
         timed = (self._miss_ts is not None and self._buffer.get("timestamp") is not None)
-        path = _recorded_origin_path(self.rows) if timed else None
+        path = (_recorded_origin_path(self.rows)
+                if timed or (self.flags["multi"] and 'timestamp' in self.labels) else None)
+        if path is not None:
+            at = path[1] if shift is None else path[1] - shift
+            self.path = (path[0], at, np.tile([0.0, 0.0, 0.0, 1.0], (len(at), 1)), np.zeros(3))
 
         def _origins(chunk, times):
             if chunk is not None:
                 origins = chunk.beam_origins()
-            elif path is not None:
+            elif timed and path is not None:
                 origins = np.column_stack(
                     [np.interp(times, path[0], path[1][:, k]) for k in range(3)])
             else:
@@ -13409,7 +13436,7 @@ class _LadScanReader:
 
         self._shift, self._beam_origin = shift, _origins
         self.labels += _ORIGIN_LABELS
-        return 0 if path is not None else len(self._miss_rows)
+        return 0 if timed and path is not None else len(self._miss_rows)
 
     def use_trajectory(self, trajectory, shift, warnings):
         import numpy as np
@@ -13421,6 +13448,7 @@ class _LadScanReader:
         _validate_join_coverage(np.concatenate(times) if times else np.empty(0),
                                 np.asarray(stream.t, dtype=np.float64), warnings)
         self._shift = shift
+        self.path = (stream.t, stream.pos, stream.quat, stream.lever_arm)
         self._beam_origin = lambda chunk, times: origins_for_returns(stream, times)
         self.labels += _ORIGIN_LABELS
 
@@ -13429,6 +13457,13 @@ class _LadScanReader:
         self._static_origin, self._shift = origin, shift
         self._cull_origin = (origin if shift is None
                              else np.asarray(origin, dtype=np.float64) - shift)
+
+    def allow_no_misses(self):
+        """For a moving scan: have `write` find out whether its beams look down at the
+        ground (`looks_down`), in which case the grid needs no misses crossing it."""
+        self._may_lack_misses = True
+        if _MISS_SLUG not in self.labels:
+            self.labels.append(_MISS_SLUG)
 
     def _column_type(self, label):
         """The type a column is stored in: the source's own, which is narrower than the
@@ -13511,14 +13546,36 @@ class _LadScanReader:
                     f"its {kept:,} beams need {memory_budget.fmt_bytes(kept * row_bytes)} of "
                     f"temporary disk space, about {memory_budget.fmt_bytes(kept * row_bytes - free)} "
                     f"more than is free in {beams.root.parent.parent}")
+        down, misses, start, earliest = 0, 0, None, np.inf
         for xyz, directions, columns, origins in self._chunks():
             checkpoint()
             keep = crosses_grid(xyz, origins)
             beams.append({
                 "xyz": xyz[keep], "dirs": directions[keep],
                 **{c: columns[c][keep].astype(types[c], copy=False) for c in self.labels}})
+            if self._may_lack_misses and keep.any():
+                misses += int(np.count_nonzero(columns[_MISS_SLUG][keep]))
+                down += int(np.count_nonzero(
+                    directions[keep, 1] < -np.radians(_LOOKS_DOWN_DEG)))
+                start = origins[keep][0] if start is None else start
+                if 'timestamp' in columns:
+                    earliest = min(earliest, float(np.min(columns['timestamp'][keep])))
+        if self._may_lack_misses:
+            self.looks_down = len(beams) > 0 and down >= _LOOKS_DOWN_SHARE * len(beams)
+            if self.looks_down and not misses:
+                self._add_unused_miss(beams, types, start, earliest)
         beams.seal()
         return beams
+
+    def _add_unused_miss(self, beams, types, start, earliest):
+        """Helios refuses to invert without a miss. One fired straight up from the platform
+        crosses no voxel, so it changes nothing. Its pulse is the first, on its own."""
+        import numpy as np
+        xyz = np.asarray(start, dtype=np.float64)[None] + [[0.0, 0.0, 1000.0]]
+        value = {_MISS_SLUG: 1, 'target_index': 1, 'target_count': 1, 'timestamp': earliest - 1.0,
+                 **dict(zip(_ORIGIN_LABELS, start))}
+        beams.append({"xyz": xyz, "dirs": _directions_from_origin(xyz, xyz - [[0.0, 0.0, 1000.0]]),
+                      **{c: np.array([value.get(c, 0)], dtype=types[c]) for c in self.labels}})
 
 
 _ORIGIN_LABELS = ['origin_x', 'origin_y', 'origin_z']
@@ -14641,28 +14698,21 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
                 # A static scan with rounded timestamps inverts each return
                 # as its own pulse; a moving one keeps them for the
                 # trajectory join (see `_lad_labels_vals`).
-                reader = _LadScanReader(
-                    _session_scan_rows(lad_src, _del_outside),
-                    strip_rounded_timestamps=(
-                        scan_entry.trajectory is None
-                        and lad_src.beam_origins is None),
-                    wood_split=request.wood_split, backfilled=lad_src.backfilled_misses)
-                scan_flags = reader.flags
-                if reader.uses_buffer and (scan_entry.trajectory is not None
-                                           or lad_src.beam_origins is not None):
+                _moves = scan_entry.trajectory is not None or lad_src.beam_origins is not None
+                _misses = None if _moves else lad_src.backfilled_misses
+                if _moves and lad_src.backfilled_misses is not None:
                     # Made before Backfill refused moving scans, or before a trajectory
                     # was attached.
-                    _lbl = (getattr(scan_entry, 'label', None)
-                            or os.path.basename(scan_entry.file_path or '')
-                            or f"scan {scan_idx + 1}")
-                    return {"success": False, "cells": [], "method_used": "helios",
-                            "error": f"Scan '{_lbl}' is from a moving platform, and its sky/miss "
-                                     "points were recovered by Backfill Misses, which works only "
-                                     "for a scanner that stood still. Most of those points are "
-                                     "wrong, so leaf area density cannot be computed from them. "
-                                     "Import a version of the scan that already contains its "
-                                     "sky/miss points.",
-                            "warnings": warnings}
+                    warnings.append(
+                        f"Scan '{getattr(scan_entry, 'label', None) or os.path.basename(scan_entry.file_path or '') or scan_idx + 1}' "
+                        "is from a moving platform, so the sky/miss points Backfill Misses "
+                        "recovered for it were left out: most of them are beams that were "
+                        "never fired.")
+                reader = _LadScanReader(
+                    _session_scan_rows(lad_src, _del_outside),
+                    strip_rounded_timestamps=not _moves,
+                    wood_split=request.wood_split, backfilled=_misses)
+                scan_flags = reader.flags
                 # The buffer was computed against the hits as they were at backfill
                 # time. If a later crop removed hits, its miss ratio no longer matches
                 # them; a transform moved its positions but not its beam directions.
@@ -14791,6 +14841,8 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
             # whose beams never touch the grid — the biggest win for a localized
             # grid in a large scene. For moving scans `cull_origin` is per-beam.
             n_before = reader.count
+            if scan_moving:
+                reader.allow_no_misses()
             # Pass the snapped grid's column offsets so the cull AABB covers the
             # lifted (terrain-following) voxel extent — otherwise beams to the
             # uphill canopy are dropped and those lifted voxels return empty.
@@ -14807,6 +14859,22 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
                 return {"success": False, "cells": [], "method_used": "helios",
                         "error": f"Scan '{cull_name}' cannot be prepared: {exc}",
                         "warnings": warnings}
+            if scan_moving and not scan_flags["has_misses"]:
+                if not reader.looks_down:
+                    return {"success": False, "cells": [], "method_used": "helios",
+                            "error": f"Scan '{cull_name}' is from a moving platform and has no "
+                                     "sky/miss points. It can do without them only if it looks "
+                                     "down at the ground, and "
+                                     + ("some of its beams through the voxel grid do not. Import "
+                                        "a version of the scan that contains its sky/miss points."
+                                        if len(beams) else "none of its beams cross the voxel "
+                                        "grid. Check that the grid is on the scan."),
+                            "warnings": warnings}
+                scan_flags["has_misses"] = True
+                warnings.append(
+                    f"Scan '{cull_name}' has no sky/miss points and looks down, so its ground "
+                    "returns were taken as the beams that passed through. If the ground was "
+                    "removed from the scan before it was imported, leaf area will read high.")
             labels = reader.labels
             xyz, dirs, vals = beams.column("xyz"), beams.column("dirs"), beams.values(labels)
             n_after = len(beams)
@@ -14949,6 +15017,9 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
                 "phi_max": phi_max,
                 "multi": scan_multi,
                 "moving": scan_moving,
+                # Where the platform was, for Helios to check that the returns sharing a
+                # time are one pulse's. Seen from one fixed point they never are.
+                "path": reader.path if scan_multi else None,
                 "has_timestamp": scan_flags["has_timestamp"],
                 "has_misses": scan_flags["has_misses"],
                 "has_wood_class": bool(scan_flags.get("has_wood_class")),
@@ -14986,8 +15057,7 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
         cloud = LiDARCloud()
         cloud.disableMessages()
         for entry, scan_entry in zip(scans_arrays, request.scans):
-            cloud.addScan(
-                origin=entry["origin"],
+            _scan = dict(
                 Ntheta=entry["n_theta"],
                 theta_range=(math.radians(entry["theta_min"]), math.radians(entry["theta_max"])),
                 Nphi=entry["n_phi"],
@@ -14995,6 +15065,14 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
                 exit_diameter=(scan_entry.beam_exit_diameter or 0.0),
                 beam_divergence=((scan_entry.beam_divergence or 0.0) / 1000.0),
             )
+            if entry["path"] is None:
+                cloud.addScan(origin=entry["origin"], **_scan)
+            else:
+                _t, _pos, _quat, _lever = entry["path"]
+                # The pulse rate and start time are only for filling gaps, which LAD does not do.
+                cloud.addScanMoving(traj_t=_t.tolist(), traj_pos=_pos.tolist(),
+                                    traj_rot=_quat.tolist(), lever_arm=_lever.tolist(),
+                                    pulse_rate_hz=1.0, t0=float(_t[0]), **_scan)
         if streamed:
             import lad_multireturn as _lmr
             helios_beams = lad_stream.StreamedBeams(
@@ -15377,10 +15455,7 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
                 "success": False,
                 "cells": [],
                 "method_used": "helios",
-                "error": ("This moving-platform scan has no sky/miss points, so leaf area "
-                          "density cannot be computed, and Backfill Misses cannot recover "
-                          "them for a moving scanner. Import a version of the scan that "
-                          "already contains them." if any_moving else
+                "error": (
                          "This scan has no sky/miss points, so leaf area density "
                          "cannot be computed — the inversion needs beams that passed "
                          "through the canopy without returning. Run Backfill Misses "
@@ -41083,9 +41158,10 @@ def create_multi_cloud_session(request: CloudSessionCreateRequest, http_request:
 # of which 5,000 were real, with no error.
 _MOVING_BACKFILL_ERROR = (
     "Backfill Misses works only for a scanner that stood still, and this scan is from a moving "
-    "platform (it has a trajectory or recorded beam origins). Recovering its misses is not "
-    "supported and would invent beams that were never fired. To compute leaf area density, "
-    "import a version of the scan that already contains its sky/miss points.")
+    "platform (it has a trajectory or recorded beam origins). For a flight that looks down at "
+    "the ground, Leaf Area Density does not need sky/miss points: run it directly, keeping the "
+    "ground points. For a scan that also sees the sky, import a version that already contains "
+    "its sky/miss points.")
 
 
 def _do_backfill_misses(sess, request, source, progress=None,

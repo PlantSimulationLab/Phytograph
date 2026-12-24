@@ -52,11 +52,11 @@ test('Backfill Misses is refused for a moving-platform scan', async () => {
     await expect(page.getByTestId('backfill-run-button')).toBeDisabled();
     await page.getByTestId('backfill-close').click();
 
+    // LAD offers no way back to it (lad-flight.spec.ts runs one).
     await select();
     await page.getByTestId('tool-compute-lad').click();
-    await expect(page.getByTestId('lad-moving-no-misses')).toContainText('from a moving platform');
+    await expect(page.getByTestId('lad-moving-no-misses')).toContainText("doesn't need them");
     await expect(page.getByTestId('lad-backfill-button')).toHaveCount(0);
-    await expect(page.getByTestId('lad-compute-button')).toBeDisabled();
   } finally {
     await close();
   }

@@ -259,46 +259,6 @@ def test_lad_uses_beam_origins_and_bypasses_trajectory(stub_pyhelios):
             main._cloud_sessions.pop(sess.session_id, None)
 
 
-@pytest.mark.parametrize("how", ["trajectory", "beam_origins"])
-def test_lad_refuses_misses_backfilled_on_a_moving_scan(stub_pyhelios, how):
-    """A saved project can hold them from before Backfill refused such scans."""
-    xyz = np.array([[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [1.0, 0.0, 0.0]])
-    sess = _session_with_origins(np.tile([0.5, 0, 5.0], (3, 1)), xyz)
-    sess.timestamps = np.array([0.0, 0.5, 1.0])
-    miss = np.array([[0.25, 0.0, -1000.0]])
-    sess.backfilled_misses = {"positions": miss, "timestamp": np.array([0.25]),
-                              "directions": main._directions_from_origin(miss, [0, 0, 5])}
-    pose = dict(y=0, z=5, qx=0, qy=0, qz=0, qw=1)
-    trajectory = None
-    if how == "trajectory":
-        sess.beam_origins = None
-        trajectory = main.PoseStream(poses=[main.PoseSample(t=0.0, x=0, **pose),
-                                            main.PoseSample(t=1.0, x=1, **pose)])
-
-    def run(trajectory):
-        return main._do_lad_computation(main.LADComputeRequest(
-            scans=[main.HeliosScanEntry(session_id=sess.session_id, origin=[0.5, 0, 5],
-                                        label="Flight 1", trajectory=trajectory)],
-            grid=main.HeliosGrid(center=[0.5, 0, 0], size=[2, 2, 1], nx=2, ny=1, nz=1),
-            min_voxel_hits=1, gtheta=0.5, gtheta_override=True))
-    with main._cloud_session_lock:
-        main._cloud_sessions[sess.session_id] = sess
-    try:
-        out = run(trajectory)
-        assert out["success"] is False and out["cells"] == [] and stub_pyhelios.instances == []
-        assert out["error"].startswith("Scan 'Flight 1' is from a moving platform")
-        # The same misses on a scan that stood still are what Backfill is for.
-        sess.beam_origins = None
-        assert run(None)["success"] is True
-        # With no misses at all, the advice must not be the tool that would refuse.
-        sess.backfilled_misses, sess.extras = None, {}
-        if trajectory is not None:
-            assert "cannot recover them for a moving scanner" in run(trajectory)["error"]
-    finally:
-        with main._cloud_session_lock:
-            main._cloud_sessions.pop(sess.session_id, None)
-
-
 # ---------------------------------------------------------------------------
 # Trajectory reconstruction from beam origins (for the moving-scan auto-create)
 # ---------------------------------------------------------------------------

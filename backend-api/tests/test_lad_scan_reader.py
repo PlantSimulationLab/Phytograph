@@ -250,13 +250,26 @@ def test_misses_without_a_pulse_time_come_from_the_scanner_position(tmp_path):
     np.testing.assert_array_equal(got[n:], np.tile(ORIGIN, (300, 1)))
 
 
+def test_the_recorded_path_keeps_both_ends_of_a_flight_line(monkeypatch):
+    """Two lines, two minutes apart: thinned to one point a slot, the end of the first was
+    drawn on its way to the second, meters from where its pulses were fired."""
+    monkeypatch.setattr(store, "CHUNK_ROWS", 77)
+    t = np.r_[np.linspace(0, 1, 500), np.linspace(120, 121, 500)]
+    o = np.column_stack([np.r_[50 * t[:500], 900 - 50 * t[500:]], np.where(t < 60, 0, 80), 0 * t + 30])
+    order = np.random.default_rng(0).permutation(1000)
+    rows = store.ScanRows(o[order], {"timestamp": t[order]}, None, o[order])
+    pt, po = main._recorded_origin_path(rows, max_knots=100)
+    for k in range(3):
+        np.testing.assert_allclose(np.interp(t, pt, po[:, k]), o[:, k], atol=1e-9)
+
+
 def test_the_recorded_path_is_thinned_and_skips_unusable_rows():
     src = _flight()
     src.timestamps[::7] = np.nan
     src.beam_origins[::11] = np.nan
     rows = main._session_scan_rows(src)
     t, o = main._recorded_origin_path(rows, max_knots=64)
-    assert 40 < len(t) <= 64 and (np.diff(t) > 0).all()
+    assert 50 < len(t) <= 64 and (np.diff(t) > 0).all()
     np.testing.assert_allclose(o, _platform(t))
     src.timestamps[:] = np.nan
     assert main._recorded_origin_path(main._session_scan_rows(src)) is None

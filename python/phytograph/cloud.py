@@ -636,7 +636,8 @@ class Cloud:
 
         ``scan`` gives the geometry (:class:`~phytograph.Scan` for THIS cloud);
         ``None`` uses :meth:`Scan.from_cloud`. A scan from a moving platform
-        is refused: its misses can only come from the file. Returns
+        is refused: a flight that looks down at the ground needs none for
+        ``lad()``, and others can only get them from the file. Returns
         ``miss_count`` and what was restored."""
         from .results import Scan
         scan = scan if scan is not None else Scan.from_cloud(self)

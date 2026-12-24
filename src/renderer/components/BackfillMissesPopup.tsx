@@ -273,8 +273,8 @@ export function BackfillMissesPopup({
               {moving > 0 && (
                 <div data-testid="backfill-moving-note">
                   {moving} selected scan(s) are from a moving platform. Backfill Misses
-                  works only for a scanner that stood still. Import a version of the scan
-                  that already contains its sky/miss points.
+                  works only for a scanner that stood still. A flight that looks down at the
+                  ground doesn't need it: run Leaf Area Density directly.
                 </div>
               )}
               {noOrigin > 0 && (

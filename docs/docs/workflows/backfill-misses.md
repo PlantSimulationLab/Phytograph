@@ -44,8 +44,14 @@ keeps misses (E57 / structured PLY).
     doesn't have, and the misses it would produce are mostly invented. A scan with a
     [trajectory](../concepts/scans.md#moving-platform-scans) or recorded beam origins is
     refused, and Leaf Area Density won't use misses an earlier version backfilled on
-    one. To run Leaf Area Density on a moving scan, import a version that already
-    contains its sky/miss points.
+    one.
+
+    **A flight that looks down at the ground doesn't need this tool.** What passes through
+    the canopy comes back from the ground, so [Leaf Area
+    Density](estimate-leaf-area-density.md#moving-platform-scans) runs on it as it is. The
+    pulses missing from such a scan are ones the scanner lost, not beams that passed
+    through. A moving scan that also sees the sky has to contain its sky/miss points when
+    you import it.
 
 Timestamps only help if they tell pulses apart. If the GPS time was rounded on
 export (for example stored as a 32-bit float), several pulses share one time,

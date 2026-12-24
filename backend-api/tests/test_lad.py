@@ -56,6 +56,10 @@ class _FakeCloud:
         self.calls.append(("addScan", kwargs))
         return len([c for c in self.calls if c[0] == "addScan"]) - 1
 
+    def addScanMoving(self, **kwargs):
+        self.calls.append(("addScanMoving", kwargs))
+        return self.addScan(**kwargs)
+
     def addHitPointsWithData(self, scanID, xyz, dirs, labels, vals):
         self.calls.append(("addHitPointsWithData", scanID, len(xyz), tuple(labels or [])))
 
