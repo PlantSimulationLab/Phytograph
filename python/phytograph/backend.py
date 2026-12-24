@@ -950,7 +950,10 @@ class Backend:
             says what it chose. When that Lmax is many times the point spacing
             the result's ``warnings`` say so (bridged triangles bias G(theta),
             usually upward in LAD): then set a number nearer the spacing
-            (:meth:`check_spacing`). A number is a fixed cutoff.
+            (:meth:`check_spacing`). A number is a fixed cutoff. With more
+            than 6 million returns inside the grid the backend does the same
+            steps itself, without sending the mesh here, and the spacing
+            check is left to you.
         max_aspect_ratio : float
             Thinnest triangle kept. Higher keeps more slivers.
         min_voxel_hits : int, optional
@@ -1038,8 +1041,14 @@ class Backend:
         if isinstance(lmax, str) and lmax != "auto":
             raise ValueError(f"lmax must be a number of meters or 'auto', not {lmax!r}")
         auto = isinstance(lmax, str)
+        entries, grid_body = [s._entry(shift) for s in scans], grid._body(shift)
+        inside = False
         if mesh is None and auto:
-            mesh = self.leaf_triangulate(scans, grid)
+            # Past this size the backend builds the mesh inside the run, as the app does.
+            inside = self._transport.post_json(
+                "/api/lad/mesh-size", {"scans": entries, "grid": grid_body})["too_large"]
+            if not inside:
+                mesh = self.leaf_triangulate(scans, grid)
         buffers = None
         spacing: Dict[str, Any] = {}
         if mesh is not None:
@@ -1053,10 +1062,11 @@ class Backend:
                 # The check the app shows beside its estimate: an Lmax many times
                 # the point spacing bridges separate leaves and biases G(theta).
                 spacing = self.check_spacing(scans, grid, lmax=lmax)
-        body: Dict[str, Any] = {"scans": [s._entry(shift) for s in scans],
-                                "grid": grid._body(shift)}
+        body: Dict[str, Any] = {"scans": entries, "grid": grid_body}
+        if inside:
+            body["new_triangulation"] = {"max_aspect_ratio": max_aspect_ratio}
         body.update({k: v for k, v in dict(
-            lmax=lmax, max_aspect_ratio=max_aspect_ratio, min_voxel_hits=min_voxel_hits,
+            lmax=None if inside else lmax, max_aspect_ratio=max_aspect_ratio, min_voxel_hits=min_voxel_hits,
             element_width=element_width, gtheta=gtheta, gtheta_override=gtheta_override,
             gtheta_spec=None if gtheta_spec is None else dict(gtheta_spec),
             gtheta_estimator=gtheta_estimator,
@@ -1086,7 +1096,7 @@ class Backend:
             out.warnings.append(spacing["message"])
             from .advisories import BackendWarning, warn
             warn(BackendWarning, spacing["message"], "lad")
-        out.raw["lmax_used"] = lmax
+        out.raw["lmax_used"] = res["new_triangulation"]["lmax"] if inside else lmax
         return out
 
     @staticmethod

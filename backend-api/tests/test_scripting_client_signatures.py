@@ -87,6 +87,7 @@ TOOLS = [
         "theta_max": "request-level fallback; every pg.Scan sends its own theta/phi",
         "phi_min": "request-level fallback; every pg.Scan sends its own theta/phi",
         "phi_max": "request-level fallback; every pg.Scan sends its own theta/phi",
+        "new_triangulation": "sent by lmax='auto' on a run too large for the mesh to come back",
     }),
 ]
 

@@ -258,3 +258,20 @@ def test_adjust_leaf_angles_matches_a_scanned_distribution(backend):
     assert np.abs(a.vertices - leaves.vertices).max() > 1e-3         # leaves were turned
     with pytest.raises(ValueError, match="add_leaves"):
         q.adjust_leaf_angles(pg.Mesh(vertices=a.vertices, faces=a.faces), tri)
+
+
+def test_automatic_lmax_on_a_large_run_is_the_same_answer(monkeypatch):
+    """Past the size limit (lowered here) the backend builds the mesh inside the run. At
+    world coordinates, so the frame it works in is checked too."""
+    monkeypatch.setenv("PHYTOGRAPH_LAD_MESH_MAX_RETURNS", "100")
+    with pg.Backend(source="dev") as large:
+        c, scan, grid = _cube(large, np.array([612345.0, 4271234.0, 85.0]))
+        with c:
+            tri = large.leaf_triangulate([scan], grid)
+            shown = large.lad([scan], grid, lmax="auto", max_aspect_ratio=10,
+                              min_voxel_hits=1, mesh=tri)
+            inside = large.lad([scan], grid, lmax="auto", max_aspect_ratio=10, min_voxel_hits=1)
+    assert inside.raw["new_triangulation"]["lmax_estimated"]
+    assert shown.raw["new_triangulation"] is None
+    assert inside.raw["lmax_used"] == pytest.approx(shown.raw["lmax_used"], rel=1e-6)
+    np.testing.assert_allclose(inside.lad, shown.lad, rtol=1e-6)

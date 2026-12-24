@@ -1014,6 +1014,9 @@ export interface LADResultEntry {
   // The multi-return correction, when the run asked for it: what it measured
   // (kappa and its diagnostics) or why it refused. Mirrors the backend block.
   multireturnCorrection?: LADMultireturnCorrection;
+  // The mesh behind G(theta) when the run was too large to show it: the limits it was
+  // cut at and how many triangles were left. Otherwise the mesh is in the Meshes list.
+  hiddenMesh?: { lmax: number; lmaxEstimated: boolean; maxAspectRatio: number; triangles: number };
   opacity: number;           // 0..1 cell translucency
   // Group-scale Pimont (2018) uncertainty summary over solved voxels — the
   // recommended aggregate, shown in the result panel. Absent for results

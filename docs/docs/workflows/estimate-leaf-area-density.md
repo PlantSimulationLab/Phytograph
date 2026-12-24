@@ -58,7 +58,8 @@ surface.
   the beams that can cross the grid, usually a few percent of a distant scan.
   Every beam of a scanner *inside* the grid crosses it, so that scan is used
   whole. There is no fixed limit on the number of points, and adding scans needs
-  almost no more memory, only temporary disk space (about 60 bytes per beam). What
+  almost no more memory, only temporary disk space (about 60 bytes per beam, and 80
+  per return triangulated on a [large run](#steps)). What
   must fit in memory is the triangulation of the largest single scan. If it cannot,
   LAD stops and names the scan. [Supply G(θ)](#override-g-directly), which needs no
   triangulation, or split the voxel grid into smaller grids and run each one: every voxel
@@ -151,6 +152,13 @@ surface.
             and choose **Reuse: \<that mesh\>** to recompute on the corrected
             surface. If a reused mesh's source scans are no longer all present,
             the tool blocks the run rather than silently changing the result.
+
+        !!! note "Large runs don't show their mesh"
+            With more than 6 million returns inside the grid (first returns, for a
+            multi-return scan), the mesh is built and used the same way but isn't added
+            to the Meshes panel, because holding every scan's triangles is what would run
+            out of memory. A message says so, and the result lists the Lmax used and the
+            number of triangles. To try another Lmax, run again with a value typed in.
     - **G(θ) from the mesh.** *(Derive-from-triangulation only.)* How *G(θ)* is
       read off the triangles:
         - **Leaf-angle distribution** *(default)*: each voxel's distribution of leaf

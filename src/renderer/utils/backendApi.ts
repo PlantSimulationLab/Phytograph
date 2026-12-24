@@ -1898,6 +1898,10 @@ export interface LADRequest {
   grid: HeliosGrid;              // REQUIRED — the LAD voxel grid
   lmax: number;                 // max triangle edge length (G-function)
   max_aspect_ratio: number;     // max triangle aspect ratio
+  // Set when the mesh is too large for the app to hold (see checkLADMeshSize): the
+  // backend triangulates inside the run, as "New triangulation" does, and keeps
+  // triangles within these limits instead of the two above. No `lmax` = estimate it.
+  new_triangulation?: { lmax?: number; max_aspect_ratio: number };
   min_voxel_hits: number;       // min ray hits for a voxel to be solved
   // Occlusion screening: a voxel probed by less than this much TOTAL beam path
   // (meters) is reported as occluded rather than measured. Omit to let the
@@ -2041,6 +2045,14 @@ export interface LADResponse {
   // rotated voxel grid; the renderer orients each result voxel cube by it so the
   // LAD grid aligns with the original (rotated) grid mesh. Omitted/0 = axis-aligned.
   grid_rotation?: number;
+  // The mesh built inside the run, when `new_triangulation` asked for one.
+  new_triangulation?: {
+    lmax: number;
+    lmax_estimated: boolean;
+    max_aspect_ratio: number;
+    triangles: number;         // kept within the limits
+    candidates: number;
+  } | null;
   bounds: number[][];          // [[lo...], [hi...]]
   is_multi_return: boolean;
   return_mode: string;         // "single" | "multi"
@@ -2153,6 +2165,15 @@ export function ladResponseFromFrame(frame: BinaryFrame): LADResponse {
     }
   }
   return { ...rest, cells } as unknown as LADResponse;
+}
+
+/** Whether a new triangulation of a LAD request's scans is too large to hold in the app,
+ *  by the returns inside its grid. */
+export function checkLADMeshSize(
+  request: LADRequest,
+  signal?: AbortSignal,
+): Promise<{ returns: number; limit: number; too_large: boolean }> {
+  return postSegment('/api/lad/mesh-size', { scans: request.scans, grid: request.grid }, signal);
 }
 
 export async function computeLAD(

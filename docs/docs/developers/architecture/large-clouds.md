@@ -877,6 +877,28 @@ An inversion stopped partway is canceled in Helios as well. Off (`0`), or with
 (`_StoredBeams`); that route is the reference `tests/test_lad_streamed_equivalence.py`
 compares every field of the result against, for each kind of request.
 
+**A large "New triangulation" is built inside the leaf-area run** (`lad_mesh`). The app's
+own route triangulates first, shows the mesh, filters it, and sends the kept triangles
+back, so the window and the backend each hold every scan's mesh. `POST /api/lad/mesh-size`
+counts the returns inside the grid, a chunk at a time and only until the limit is passed.
+Above `_LAD_MESH_MAX_RETURNS` (6 M, or `PHYTOGRAPH_LAD_MESH_MAX_RETURNS`) the app sends
+`new_triangulation` with the request instead. 6 M returns make about 12 M triangles, the
+most the triangulation endpoint returns, so nothing that used to come back whole is hidden.
+
+`lad_mesh.LeafMesh` follows the app's steps exactly, and
+`tests/test_lad_new_triangulation.py` requires every field of the result to match them:
+
+- Each scan is triangulated in its own cloud, with no Lmax or aspect limit, and its
+  triangles are written to disk (42 B each).
+- Lmax is estimated from every triangle, then the filter is applied as they are read back.
+- It does not triangulate again at the chosen Lmax. For multi-return scans Helios sets its
+  own separation filter from the triangles left at the Lmax it is given, so that would
+  give a different mesh.
+
+The Lmax estimate holds one float32 per triangle at a time, for its medians. Helios's
+per-beam G(theta) (`own_beam`) needs the kept triangles themselves, so with that option
+memory still grows with the whole mesh.
+
 What limits a run now is triangulating its largest scan, at roughly 190 B per return
 triangulated (inside the grid, first return of each pulse). Helios refuses a scan needing
 more than 80% of physical RAM, and `_lad_triangulation_error` rewords that to name the

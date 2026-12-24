@@ -382,6 +382,14 @@ export function LADResultsPanel({
                       </div>
                     </div>
                   )}
+                  {result.hiddenMesh && (
+                    <div className="text-[10px] text-neutral-400" data-testid="lad-hidden-mesh">
+                      G(θ) from {result.hiddenMesh.triangles.toLocaleString()} triangles, Lmax{' '}
+                      {(result.hiddenMesh.lmax * 100).toFixed(1)} cm
+                      {result.hiddenMesh.lmaxEstimated ? ' (estimated)' : ''}, aspect ≤{' '}
+                      {result.hiddenMesh.maxAspectRatio}. Too large to show as a mesh.
+                    </div>
+                  )}
                   {result.multireturnCorrection && (
                     <MultireturnCorrectionSummary corr={result.multireturnCorrection} />
                   )}

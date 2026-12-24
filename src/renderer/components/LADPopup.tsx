@@ -1108,7 +1108,8 @@ export function LADPopup({
                 (Otsu estimate, recommended), or enter a value to force it. Either way,
                 review the mesh and adjust its filter there, then reopen this dialog and
                 pick it under <span className="text-neutral-200">Triangulation</span> to
-                recompute.
+                recompute. With more than about 6 million returns inside the grid, the mesh
+                is used but not shown; to try another Lmax, run again with a value set here.
               </div>
             )}
 

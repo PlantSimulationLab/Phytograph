@@ -41,6 +41,7 @@ import las_precision
 import pth_reader
 import tiled
 import label_segments
+import lad_mesh
 import lad_scan_store
 import lad_stream
 import open3d_warmup
@@ -10253,6 +10254,13 @@ class LADWoodSplit(BaseModel):
     leaf_values: List[float] = []
 
 
+class LADNewTriangulation(BaseModel):
+    """Triangulate inside the LAD run as the app's "New triangulation" does
+    (`lad_mesh`): each scan with no limits, then keep triangles within these."""
+    lmax: Optional[float] = Field(None, gt=0)      # None: estimated from the mesh
+    max_aspect_ratio: float = Field(4.0, gt=0)
+
+
 class LADComputeRequest(BaseModel):
     """Request model for leaf area density computation.
 
@@ -10272,6 +10280,9 @@ class LADComputeRequest(BaseModel):
     dem: Optional[DemRaster] = None
     lmax: float = 0.1                      # max triangle edge length (G-function)
     max_aspect_ratio: float = 4.0         # max triangle aspect ratio
+    # Set for a run too large to send its mesh through the app (/api/lad/mesh-size). It
+    # replaces `lmax` and `max_aspect_ratio`; the result reports the ones used.
+    new_triangulation: Optional[LADNewTriangulation] = None
     min_voxel_hits: Optional[int] = None  # min ray hits for a voxel to be solved
     # Characteristic vegetation element width (m); broadleaf ~0.05, conifer ~0.002.
     # Drives the Pimont et al. (2018) per-voxel sampling-uncertainty computation,
@@ -11175,15 +11186,24 @@ _HELIOS_MERGED_MESSAGE = (
 )
 
 
-def _otsu_threshold_eta(log_vals, nbins: int = 256):
-    """Otsu's threshold + separability eta on 1-D values (here log edge lengths).
+def _otsu_threshold_eta(log_chunks, nbins: int = 256):
+    """Otsu's threshold + separability eta on 1-D values (here log edge lengths), given as
+    a function returning an iterable of float64 arrays, which is called twice.
     eta = max between-class variance / total variance, in [0, 1] (1 = cleanly
     bimodal, 0 = unimodal). Returns (threshold_log, eta); threshold_log is NaN
     when there's too little spread to threshold."""
     import numpy as np
-    if len(log_vals) < 8 or np.allclose(log_vals, log_vals[0]):
+    n, lo, hi, first = 0, np.inf, -np.inf, None
+    for v in log_chunks():
+        if len(v):
+            first = v[0] if first is None else first
+            n, lo, hi = n + len(v), min(lo, v.min()), max(hi, v.max())
+    if n < 8 or np.allclose([lo, hi], first):
         return float("nan"), 0.0
-    hist, bin_edges = np.histogram(log_vals, bins=nbins)
+    hist = np.zeros(nbins, dtype=np.int64)
+    for v in log_chunks():
+        h, bin_edges = np.histogram(v, bins=nbins, range=(lo, hi))
+        hist += h
     centers = 0.5 * (bin_edges[:-1] + bin_edges[1:])
     p = hist.astype(np.float64) / max(hist.sum(), 1)
     omega = np.cumsum(p)
@@ -11226,43 +11246,58 @@ def _helios_filter_estimate(edge_max, scan_ids) -> dict:
     so the returned lmax can never sit below the whole candidate set and filter
     the mesh down to nothing."""
     import numpy as np
-    e_all = np.asarray(edge_max, dtype=np.float64)
-    e_all = e_all[e_all > 0]
-    if e_all.size < 16:
+    step = lad_scan_store.CHUNK_ROWS
+
+    # A large LAD run hands over the edges of every scan's mesh, mapped from disk, so
+    # nothing here copies them whole except a median, in the type they are stored in.
+    def _chunks(above=0.0, upto=math.inf, scan=None):
+        for a in range(0, len(edge_max), step):
+            v = np.asarray(edge_max[a:a + step])
+            keep = (v > above) & (v <= upto)
+            if scan is not None:
+                keep &= np.asarray(scan_ids[a:a + step]) == scan
+            yield v[keep]
+
+    def _quantile(share, **which):
+        v = np.concatenate([*_chunks(**which)])
+        at = share * (len(v) - 1)
+        lo, hi = int(math.floor(at)), int(math.ceil(at))
+        v.partition((lo, hi))
+        return float(v[lo]) + (at - lo) * (float(v[hi]) - float(v[lo]))
+
+    def _count(**which):
+        return sum(len(v) for v in _chunks(**which))
+
+    if _count() < 16:
         return {"lmax": None, "eta": 0.0, "label": "n/a",
                 "sep_ratio": None, "sep_label": "n/a",
                 "merged": False, "merged_message": None}
     # Estimate over real geometry only: drop degenerate micro-triangles that would
     # otherwise dominate the Otsu split. Keep the full set when the floor would
     # leave too few candidates to threshold meaningfully.
-    floor = float(np.median(e_all)) * _HELIOS_DEGENERATE_EDGE_FRACTION
-    e = e_all[e_all > floor]
-    if e.size < 16:
-        e = e_all
-    thr_log, eta = _otsu_threshold_eta(np.log(e))
+    floor = _quantile(0.5) * _HELIOS_DEGENERATE_EDGE_FRACTION
+    if _count(above=floor) < 16:
+        floor = 0.0
+    thr_log, eta = _otsu_threshold_eta(
+        lambda: (np.log(v.astype(np.float64)) for v in _chunks(above=floor)))
     lmax = float(np.exp(thr_log)) if math.isfinite(thr_log) else None
     # Never seed a filter that keeps nothing: Otsu's threshold is a bin CENTER, so
     # even on a healthy unimodal set it can land just under the smallest edge.
     # Clamping to the minimum real edge guarantees the seeded mesh has ≥1 triangle.
-    if lmax is not None and e.size:
-        lmax = max(lmax, float(e.min()))
+    if lmax is not None:
+        lmax = max(lmax, min(float(v.min()) for v in _chunks(above=floor) if len(v)))
     # Merged-cloud guard, per scan (each is triangulated independently). Runs over
-    # the SAME non-degenerate subset the estimate used, so `sids` is masked by both
-    # the positive-edge and the degenerate-floor filters to stay row-aligned with
-    # `e` — a sliver cluster would otherwise crush the 5th percentile and trip the
-    # merged heuristic on a perfectly ordinary single-scan cloud.
+    # the SAME non-degenerate subset the estimate used: a sliver cluster would
+    # otherwise crush the 5th percentile and trip the merged heuristic on a
+    # perfectly ordinary single-scan cloud.
     merged = False
-    sids = np.asarray(scan_ids, dtype=np.int64)
-    edges_arr = np.asarray(edge_max, dtype=np.float64)
-    pos = edges_arr > 0
-    sids = sids[pos]
-    if e.size != e_all.size:
-        sids = sids[edges_arr[pos] > floor]
-    for s in np.unique(sids):
-        es = e[sids == s]
-        if es.size < 64:
+    scans = {int(v) for a in range(0, len(scan_ids), step)
+             for v in np.unique(np.asarray(scan_ids[a:a + step]))}
+    for scan in sorted(scans):
+        if _count(above=floor, scan=scan) < 64:
             continue
-        ratio = float(np.median(es)) / max(float(np.percentile(es, 5)), 1e-9)
+        ratio = (_quantile(0.5, above=floor, scan=scan)
+                 / max(_quantile(0.05, above=floor, scan=scan), 1e-9))
         if ratio > _HELIOS_MERGED_RATIO:
             merged = True
             break
@@ -11278,12 +11313,10 @@ def _helios_filter_estimate(edge_max, scan_ids) -> dict:
     sep_ratio = None
     sep_label = "n/a"
     if lmax is not None and math.isfinite(thr_log):
-        lower = e[e <= lmax]
-        upper = e[e > lmax]
-        if lower.size and upper.size:
-            med_lo = float(np.median(lower))
+        if _count(above=floor, upto=lmax) and _count(above=lmax):
+            med_lo = _quantile(0.5, above=floor, upto=lmax)
             if med_lo > 0:
-                sep_ratio = float(np.median(upper)) / med_lo
+                sep_ratio = _quantile(0.5, above=lmax) / med_lo
                 sep_label = ("High" if sep_ratio >= 4.0
                              else "Medium" if sep_ratio >= 2.0 else "Low")
     return {"lmax": lmax, "eta": eta, "label": label,
@@ -15009,7 +15042,7 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
             # times and per-beam origins from `vals`, and would silently do without them.
             for entry in scans_arrays:
                 entry["dirs"] = None
-                if request.gtheta_spec is None:
+                if request.gtheta_spec is None and request.new_triangulation is None:
                     entry["vals"] = None
         # Honor the grid box's azimuthal rotation. Helios stores the cells in the
         # rotated frame, so getCellCenter returns rotated centers and the beam
@@ -15133,6 +15166,16 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
                 f"gtheta_estimator={request.gtheta_estimator!r} applies to a triangulated "
                 "G(theta) only; it was ignored because this run inverts with a supplied "
                 "G(theta).")
+        def _mesh_box():
+            # A centimeter of margin: Helios decides what is inside the grid.
+            lo, hi = (0.0, 0.0) if column_offsets is None else (min(column_offsets), max(column_offsets))
+            return ([grid_center[0], grid_center[1], grid_center[2] + (lo + hi) / 2],
+                    [grid_size[0] + 0.02, grid_size[1] + 0.02, grid_size[2] + 0.02 + hi - lo],
+                    grid_rotation_deg)
+
+        mesh_report = None
+        if request.new_triangulation is not None and reuse_mesh is not None:
+            raise ValueError("A run can build a new triangulation or reuse one, not both.")
         if use_supplied_gtheta:
             # A reused triangulation is meaningless when we invert from a supplied
             # G(theta) (no mesh is used). Reject loudly rather than silently ignore.
@@ -15213,6 +15256,70 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
                              "and grid overlap.",
                     "warnings": warnings,
                 }
+        elif request.new_triangulation is not None:
+            assert lad_shift is None, "only a moving scan shifts the frame, and it has no mesh"
+            limits = request.new_triangulation
+            mesh = lad_mesh.LeafMesh(beams_dir / "mesh", lad_mesh.GridBox(
+                grid_center, grid_size, (grid_nx, grid_ny, grid_nz), grid_rotation_deg,
+                column_offsets, terrain_kept_mask))
+            for _si, entry in enumerate(scans_arrays):
+                _report(0.55 + 0.17 * _si / n_scans, f"Triangulating scan {_si + 1} of {n_scans}")
+                try:
+                    mesh.add_scan(_si, entry, LiDARCloud, _ckpt)
+                except Exception as exc:
+                    too_big = _lad_triangulation_error(exc, culled_scans[_si:_si + 1])
+                    if too_big is None:
+                        raise
+                    return {"success": False, "cells": [], "method_used": "helios",
+                            "error": too_big, "warnings": warnings}
+            mesh.seal()
+            _report(0.72, "Estimating Lmax")
+            estimate = _helios_filter_estimate(mesh.edges, mesh.scans)
+            _lmax = limits.lmax if limits.lmax is not None else estimate["lmax"]
+            if _lmax is None:                       # too little spread to estimate: keep all
+                _lmax = float(mesh.edges.max()) if len(mesh) else 1.0
+            request = request.model_copy(update={
+                "lmax": _lmax, "max_aspect_ratio": limits.max_aspect_ratio})
+            _report(0.74, "Measuring leaf angles")
+            wood_axis = _make_wood_axis_classifier(
+                scan_xyz_for_counts, scan_class_for_counts, box=_mesh_box())
+            if want_tri_correction:
+                tri_corr, _locate = _make_tri_gtheta_correction(
+                    cloud, scans_arrays, request.lmax, request.max_aspect_ratio,
+                    grid_nx, grid_ny, wood_axis, grid_rotation_rad, column_offsets,
+                    (grid_nx, grid_ny, grid_nz), method=request.gtheta_estimator,
+                    checkpoint=_ckpt)
+            n_kept, _held = 0, []
+            for _v, _sids in mesh.kept(request.lmax, request.max_aspect_ratio, _ckpt):
+                n_kept += len(_v)
+                if wood_axis is not None:
+                    wood_axis.add_chunk(_v)
+                if tri_corr is not None:
+                    # By its center, as a reused triangle is.
+                    tri_corr.add_chunk(_v, _sids.astype(np.int64), _locate(_v.mean(axis=1)))
+                else:
+                    _held.append((_v, _sids))
+            mesh_report = {"lmax": request.lmax, "lmax_estimated": limits.lmax is None,
+                           "max_aspect_ratio": request.max_aspect_ratio,
+                           "candidates": len(mesh), "triangles": n_kept, "estimate": estimate}
+            if n_kept == 0:
+                return {"success": False, "cells": [], "method_used": "helios",
+                        "error": "No triangles generated — cannot compute the G-function. "
+                                 "Try increasing Lmax or adjusting max_aspect_ratio.",
+                        "warnings": warnings}
+            if _held:
+                # Helios's own estimate needs the mesh itself.
+                cloud.setExternalTriangulation(
+                    np.concatenate([v for v, _s in _held]).reshape(-1),
+                    np.concatenate([_s for _v, _s in _held]).astype(np.int32))
+                _held = None
+            if estimate["merged"]:
+                warnings.append(estimate["merged_message"])
+            if limits.lmax is None and estimate["label"] == "Low":
+                warnings.append(
+                    f"The Lmax estimate ({100 * request.lmax:.1f} cm) is uncertain: the edge "
+                    "lengths within leaves and across gaps overlap, so G(theta) is sensitive "
+                    "to it. Compare a run with Lmax set by hand.")
         else:
             _ckpt()
             # The inversion needs only the per-voxel leaf-angle sums, which the
@@ -15228,13 +15335,8 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
             # (720 MB of vertices at 20 M triangles), undoing the very design
             # this sink exists for. The classifier subsamples to a fixed cap, so
             # its cost is flat in mesh size and it retains a 3x3 matrix.
-            # A centimeter of margin: Helios decides what is inside the grid.
-            _z_lift = (0.0, 0.0) if column_offsets is None else (min(column_offsets), max(column_offsets))
             wood_axis = _make_wood_axis_classifier(
-                scan_xyz_for_counts, scan_class_for_counts,
-                box=([grid_center[0], grid_center[1], grid_center[2] + sum(_z_lift) / 2],
-                     [grid_size[0] + 0.02, grid_size[1] + 0.02,
-                      grid_size[2] + 0.02 + _z_lift[1] - _z_lift[0]], grid_rotation_deg))
+                scan_xyz_for_counts, scan_class_for_counts, box=_mesh_box())
             _report(0.55, "Triangulating hit points")
             _locate = None
             if want_tri_correction:
@@ -15888,6 +15990,8 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
             # to orient each voxel cube so the result grid aligns with the box.
             "grid_rotation": grid_rotation_deg,
             "bounds": [bb_lo, bb_hi],
+            # What a new triangulation built inside this run came to; None for the others.
+            "new_triangulation": mesh_report,
             "terrain_follow": bool(request.terrain_follow or column_offsets is not None),
             "dropped_columns": int(terrain_dropped),
             "is_multi_return": is_multi,
@@ -16622,6 +16726,54 @@ async def lad_compute(http_request: Request):
     run_id, cancel_event = _new_cancel_token()
     return _bin_frame_streaming_response(
         _run, request=http_request, cancel_event=cancel_event, run_id=run_id)
+
+
+# Above this many returns inside the grid, LAD builds the mesh of a "New triangulation"
+# itself and the app does not show it. A return makes about two triangles, so this is
+# where the triangulation endpoint starts leaving triangles out of the mesh it returns.
+_LAD_MESH_MAX_RETURNS = _HELIOS_MAX_RETURN_TRIANGLES // 2
+
+
+class LADMeshSizeRequest(BaseModel):
+    scans: List[HeliosScanEntry]
+    grid: HeliosGrid
+
+
+class LADMeshSizeResponse(BaseModel):
+    returns: int            # counted up to just past the limit
+    limit: int
+    too_large: bool
+
+
+@app.post("/api/lad/mesh-size", response_model=LADMeshSizeResponse)
+def lad_mesh_size(request: LADMeshSizeRequest):
+    """Whether a new triangulation of these scans is too large to hold in the app. The scans
+    and grid are those of the LAD request, in its frame."""
+    try:
+        limit = max(1, int(os.environ["PHYTOGRAPH_LAD_MESH_MAX_RETURNS"]))
+    except (KeyError, ValueError):
+        limit = _LAD_MESH_MAX_RETURNS
+    g = request.grid
+    box = lad_mesh.GridBox(g.center, g.size, (g.nx, g.ny, g.nz), g.rotation,
+                           g.column_offsets, g.kept_columns)
+    n = 0
+    for scan in request.scans:
+        try:
+            sess = _resolve_scan_session(scan, "The LAD computation")
+            if sess is not None:
+                with _cloud_session_lock:
+                    source = _lad_source_snapshot_locked(sess)
+                rows = _session_scan_rows(source)
+            elif scan.points:
+                rows = _inline_scan_rows(scan.points, scan.scalar_columns)
+            else:
+                rows = _file_scan_rows(scan.file_path, scan.ascii_format)
+        except (ValueError, OSError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        n += lad_mesh.count_returns(rows, box, limit - n, lambda: None)
+        if n > limit:
+            break
+    return LADMeshSizeResponse(returns=n, limit=limit, too_large=n > limit)
 
 
 class SnapGridRequest(BaseModel):

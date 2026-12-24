@@ -20,7 +20,7 @@ import { groupDisplayColor, groupLocalCentroid, groupTriangleMask, hasGroups, in
 import * as THREE from 'three';
 import { Eye, EyeOff, Maximize2, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Circle, Square, Move3d, Crosshair, Crop, Trash2, Layers, CheckSquare, XSquare, Triangle, Loader2, Box, Merge, ChevronRight, ChevronDown, Download, Plus, Home, Sprout, Trees, CircleDot, Minus, Grid3x3, ChartScatter, ChartColumn, Eraser, Filter, Globe, Search, Dna, Radio, Pencil, FileUp, Copy, Compass, CloudFog, Mountain, X, TreeDeciduous, MousePointerClick, Brush, Layers3, Sparkles, Calculator, ClipboardList, Clover} from 'lucide-react';
 import GIF from 'gif.js';
-import { triangulatePointCloud, TriangulationMethod, extractSkeleton, generatePlantModel, generatePlantStreaming, runLidarScan, type LidarScanMaterial, exportPointCloudLasLaz, createPlantSession, advancePlantSession, computeAlignmentDistance, AlignmentDistanceResponse, icpRegisterMeshToCloud, icpRegisterCloudToCloud, icpRegisterMeshToMesh, globalRegisterCloudToCloud, multiScanRegister, type MultiScanRegisterRequest, type ICPRegistrationResponse, type CloudToCloudICPRequest, type SceneType, HeliosTriangulationRequest, heliosTriangulate, computeLAD, type LADRequest, checkTriangulationSpacing, morphPlant, PlantMorphRequest, deletePlantSession, deleteCloudRegion, resetCloudEdits, bakeCloudSession, sessionResample, type ResampleSpec, type SessionResampleResult, labelCloudRegion, resetCloudLabelEdits, commitCloudLabels, getCloudLabelSummary, describeBackendError, createCloudSession, sessionFilter, sessionTransform, rebuildSessionOctree, sessionSplit, sessionExtract, sessionExtractByColumn, duplicateCloudSession, sessionSegmentGround, sessionSegmentTrees, sessionSegmentWood, sessionSegmentOrgans, sessionComputeNormals, sessionNormalsStatus, listScalarFields, scalarFieldStatsMulti, computeScalarField, manageScalarField, ExpressionError, type ScalarFieldListResult, segmentGround, segmentTrees, segmentWood, segmentOrgans, type OrganSegmentationCounts, type OrganUnits, generateDEM, generateSessionDEM, exportDemRaster, type DemInterpMethod, type DemSurfaceType, buildQSM, addQSMLeaves, adjustQSMLeafAngles, type QSMLeavesRequest, type QSMAdjustLeafAnglesRequest, type LeafAngleTriangulationBuffers, type CropOctreeRegion, type BackendPointSource, type OctreeMetadata, type HeliosGrid, backfillMisses, type BackfillMissesRaster, type BinaryFrameProgress, cancelRun, ScanCanceledError, CostWarningError, snapGridToGround, fitCrown, type CrownFitCrown, runTreeInventory, buildTreeQSMs, detectStems, uploadProjectScene, downloadProjectScene, saveProject, openProject, deleteCloudSession, waitForBackendHealthy, type TreeInventoryTree, type TreeInventoryStand, type TreeQSMResult, type StemCurveRow, exportLAD, type LADExportResponse } from '../utils/backendApi';
+import { triangulatePointCloud, TriangulationMethod, extractSkeleton, generatePlantModel, generatePlantStreaming, runLidarScan, type LidarScanMaterial, exportPointCloudLasLaz, createPlantSession, advancePlantSession, computeAlignmentDistance, AlignmentDistanceResponse, icpRegisterMeshToCloud, icpRegisterCloudToCloud, icpRegisterMeshToMesh, globalRegisterCloudToCloud, multiScanRegister, type MultiScanRegisterRequest, type ICPRegistrationResponse, type CloudToCloudICPRequest, type SceneType, HeliosTriangulationRequest, heliosTriangulate, checkLADMeshSize, computeLAD, type LADRequest, checkTriangulationSpacing, morphPlant, PlantMorphRequest, deletePlantSession, deleteCloudRegion, resetCloudEdits, bakeCloudSession, sessionResample, type ResampleSpec, type SessionResampleResult, labelCloudRegion, resetCloudLabelEdits, commitCloudLabels, getCloudLabelSummary, describeBackendError, createCloudSession, sessionFilter, sessionTransform, rebuildSessionOctree, sessionSplit, sessionExtract, sessionExtractByColumn, duplicateCloudSession, sessionSegmentGround, sessionSegmentTrees, sessionSegmentWood, sessionSegmentOrgans, sessionComputeNormals, sessionNormalsStatus, listScalarFields, scalarFieldStatsMulti, computeScalarField, manageScalarField, ExpressionError, type ScalarFieldListResult, segmentGround, segmentTrees, segmentWood, segmentOrgans, type OrganSegmentationCounts, type OrganUnits, generateDEM, generateSessionDEM, exportDemRaster, type DemInterpMethod, type DemSurfaceType, buildQSM, addQSMLeaves, adjustQSMLeafAngles, type QSMLeavesRequest, type QSMAdjustLeafAnglesRequest, type LeafAngleTriangulationBuffers, type CropOctreeRegion, type BackendPointSource, type OctreeMetadata, type HeliosGrid, backfillMisses, type BackfillMissesRaster, type BinaryFrameProgress, cancelRun, ScanCanceledError, CostWarningError, snapGridToGround, fitCrown, type CrownFitCrown, runTreeInventory, buildTreeQSMs, detectStems, uploadProjectScene, downloadProjectScene, saveProject, openProject, deleteCloudSession, waitForBackendHealthy, type TreeInventoryTree, type TreeInventoryStand, type TreeQSMResult, type StemCurveRow, exportLAD, type LADExportResponse } from '../utils/backendApi';
 import { showToast } from './Toast';
 import {
   getSettings, getClassPalettes, saveClassPalette, deleteClassPalette,
@@ -21766,7 +21766,31 @@ export default function PointCloudViewer({
       // for the inversion. On triangulation failure/cancel, handleHeliosTriangulate
       // already toasted (chained mode re-throws), and a null mesh means we can't
       // proceed — bail before the inversion.
+      // A mesh too large to hold here is built inside the LAD run instead, by the same
+      // steps, and not shown. The aspect limit follows the rule below: the dialog's value
+      // when the user set an Lmax, else the default the mesh is seeded with.
+      let meshHidden = false;
       if (newTri && !reuseMesh) {
+        setLadProgress({ label: 'Checking triangulation size…', value: null });
+        const size = await checkLADMeshSize(request, abort.signal);
+        if (abort.signal.aborted) return;
+        meshHidden = size.too_large;
+        if (meshHidden) {
+          request = {
+            ...request,
+            new_triangulation: newTri.lmax !== undefined
+              ? { lmax: newTri.lmax, max_aspect_ratio: newTri.maxAspectRatio }
+              : { max_aspect_ratio: 4.0 },
+          };
+          gridMeshId = newTri.gridMeshId || undefined;
+          showToast({
+            type: 'info',
+            title: 'Large triangulation',
+            message: `More than ${size.limit.toLocaleString()} returns are inside the voxel grid, so the surface mesh is used for the calculation but not added to the Meshes panel.`,
+          });
+        }
+      }
+      if (newTri && !reuseMesh && !meshHidden) {
         setLadProgress({ label: 'Triangulating hit points…', value: null });
         // ALWAYS triangulate wide-open (1e9 from buildHeliosTriangulationRequest)
         // so the backend computes the Otsu estimate over the FULL candidate
@@ -21968,6 +21992,14 @@ export default function PointCloudViewer({
         } : {}),
         ...(response.multireturn_correction
           ? { multireturnCorrection: response.multireturn_correction } : {}),
+        ...(response.new_triangulation ? {
+          hiddenMesh: {
+            lmax: response.new_triangulation.lmax,
+            lmaxEstimated: response.new_triangulation.lmax_estimated,
+            maxAspectRatio: response.new_triangulation.max_aspect_ratio,
+            triangles: response.new_triangulation.triangles,
+          },
+        } : {}),
         // An applied correction is what the user asked to see: color by it.
         ...(response.multireturn_correction?.applied ? { displayField: 'lad_corrected' as const } : {}),
       };
