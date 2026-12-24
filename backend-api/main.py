@@ -14188,6 +14188,15 @@ def _make_wood_axis_classifier(scan_xyz_for_counts, scan_class_for_counts, box=N
     return _WoodTriangleClassifier(np.vstack(pts), np.concatenate(cls))
 
 
+def _has_area(triangles) -> bool:
+    """Whether any of the (T, 3, 3) `triangles` is more than a line or a point."""
+    import numpy as np
+    return any(
+        bool(np.any(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])))
+        for a, b in session_store.iter_ranges(len(triangles), lad_scan_store.CHUNK_ROWS)
+        for t in (np.asarray(triangles[a:b], dtype=np.float64),))
+
+
 def _make_tri_gtheta_correction(cloud, scans_arrays, lmax, aspect, grid_nx, grid_ny,
                                 wood_classifier, grid_rotation_rad, column_offsets, ndiv,
                                 method="liad", checkpoint=None):
@@ -15165,42 +15174,51 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
                 if not (0.0 < supplied_gtheta <= 1.0):
                     raise ValueError("gtheta must be in (0, 1] (0.5 = spherical).")
         elif reuse_mesh is not None:
-            # Reuse a previously-run triangulation: inject it instead of re-running
-            # the Delaunay pass. The renderer already translated the mesh vertices
+            # Reuse a previously-run triangulation instead of re-running the
+            # Delaunay pass. The renderer already translated the mesh vertices
             # into the cloud's STORED frame (extractReuseMeshPayload subtracts the
             # cloud's worldShift), so they match the session's STORED points directly.
             # Reuse is static-only, so lad_shift (a moving-scan precision recenter) is
             # never applied here — assert that invariant. Expand the indexed mesh to
-            # the flat 9-floats-per-triangle soup setExternalTriangulation expects.
+            # its triangles' vertices.
+            #
+            # Only Helios's own G(theta) (`own_beam`) needs the mesh in the cloud. It
+            # finds each triangle's voxel by testing every voxel, so handing over 2.1 M
+            # triangles in a 32,000-voxel grid took 110 s of a 140 s run.
             assert lad_shift is None, \
                 "triangulation reuse is static-only; lad_shift must be None"
             _ckpt()
             _report(0.55, "Reusing triangulation")
             verts, tri_idx, scan_ids = reuse_mesh
-            soup = verts[tri_idx].reshape(-1).astype(np.float32, copy=False)
-            cloud.setExternalTriangulation(soup, scan_ids)
+            _v = verts[tri_idx].astype(np.float32, copy=False)          # (T, 3, 3)
+            scan_ids = np.asarray(scan_ids)
+            if len(scan_ids) and not (0 <= scan_ids.min() and scan_ids.max() < n_scans):
+                raise ValueError(
+                    "The reused triangulation names a scan that is not in this run. Reuse it "
+                    "with the scans it was built from.")
+            if not want_tri_correction:
+                cloud.setExternalTriangulation(_v.reshape(-1), scan_ids)
             # Measure the branch axis from the SAME mesh, for G_wood. This path
             # is the one the UI normally takes (the dialog's "run a new
             # triangulation" runs Helios first and then REUSES that mesh), so
             # skipping it here would leave the measurement almost never firing.
-            # `soup` is already materialized for setExternalTriangulation, so
-            # reading it costs no extra transfer; the classifier subsamples to
-            # its cap, so the work is bounded regardless of mesh size.
+            # The classifier subsamples to its cap, so the work is bounded
+            # regardless of mesh size.
             wood_axis = _make_wood_axis_classifier(
                 scan_xyz_for_counts, scan_class_for_counts)
             if wood_axis is not None:
-                wood_axis.add_chunk(np.asarray(soup, dtype=np.float32).reshape(-1, 9))
+                wood_axis.add_chunk(_v)
             if want_tri_correction:
                 tri_corr, _locate = _make_tri_gtheta_correction(
                     cloud, scans_arrays, request.lmax, request.max_aspect_ratio,
                     grid_nx, grid_ny, wood_axis, grid_rotation_rad, column_offsets,
                     (grid_nx, grid_ny, grid_nz), method=request.gtheta_estimator,
                     checkpoint=_ckpt)
-                _v = np.asarray(soup, dtype=np.float32).reshape(-1, 3, 3)
-                # setExternalTriangulation assigns a reused triangle by its CENTROID.
-                tri_corr.add_chunk(_v, np.asarray(scan_ids), _locate(_v.mean(axis=1)))
-                del _v
-            if cloud.getTriangleCount() == 0:
+                # By its CENTER, as setExternalTriangulation assigns a reused triangle.
+                tri_corr.add_chunk(_v, scan_ids, _locate(_v.mean(axis=1)))
+            usable = (_has_area(_v) if want_tri_correction else cloud.getTriangleCount() > 0)
+            del _v
+            if not usable:
                 return {
                     "success": False,
                     "cells": [],

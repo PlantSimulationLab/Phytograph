@@ -895,6 +895,11 @@ most the triangulation endpoint returns, so nothing that used to come back whole
   own separation filter from the triangles left at the Lmax it is given, so that would
   give a different mesh.
 
+A reused mesh goes to Helios (`setExternalTriangulation`) only for its per-beam G(theta).
+Helios finds each triangle's voxel by testing every voxel, which took 110 s for 2.1 M
+triangles in 32,256 voxels, and the default G(theta) is worked out from the triangles in
+Python.
+
 The Lmax estimate holds one float32 per triangle at a time, for its medians. Helios's
 per-beam G(theta) (`own_beam`) needs the kept triangles themselves, so with that option
 memory still grows with the whole mesh.

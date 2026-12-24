@@ -127,6 +127,37 @@ class TestReuseEquivalence:
         assert result["success"] is True, result.get("error")
         assert calls["n"] == 0, "reuse path must not re-run triangulateHitPoints"
 
+    @pytest.mark.parametrize("estimator,handed_over", [("liad", 0), ("own_beam", 1)])
+    def test_the_mesh_goes_to_helios_only_for_its_own_gtheta(self, monkeypatch, estimator,
+                                                             handed_over):
+        """Helios tests every triangle against every voxel: 110 s of a 140 s run on a real
+        project, for a G(theta) the run then did not use."""
+        pytest.importorskip("pyhelios")
+        from pyhelios import LiDARCloud
+        req = _request().model_copy(update={"gtheta_estimator": estimator})
+        verts, indices, scan_ids, _ = _capture_mesh(_request(), monkeypatch)
+        calls = []
+        real = LiDARCloud.setExternalTriangulation
+        monkeypatch.setattr(LiDARCloud, "setExternalTriangulation",
+                            lambda self, *a: (calls.append(1), real(self, *a))[1])
+        result = main._do_lad_computation(req, reuse_mesh=(verts, indices, scan_ids))
+        assert result["success"] is True, result.get("error")
+        assert len(calls) == handed_over and result["cells"][0]["lad"] > 1
+
+    @pytest.mark.parametrize("estimator", ["liad", "own_beam"])
+    def test_an_unusable_mesh_is_refused(self, monkeypatch, estimator):
+        pytest.importorskip("pyhelios")
+        req = _request().model_copy(update={"gtheta_estimator": estimator})
+        line = np.array([[0, 0, .5], [.1, 0, .5], [.2, 0, .5]], np.float32)
+        flat = main._do_lad_computation(req, reuse_mesh=(
+            line, np.array([[0, 1, 2]], np.uint32), np.zeros(1, np.int32)))
+        assert not flat["success"] and "no triangles" in flat["error"]
+        corner = np.array([[0, 0, .5], [.1, 0, .5], [0, .1, .5]], np.float32)
+        for scan in (1, -1):
+            wrong = main._do_lad_computation(req, reuse_mesh=(
+                corner, np.array([[0, 1, 2]], np.uint32), np.array([scan], np.int32)))
+            assert not wrong["success"] and "names a scan that is not in this run" in wrong["error"]
+
     def test_reuse_scan_ids_in_any_order(self, monkeypatch):
         """Single-scan mesh: every triangle's scan id is 0, which must point at the
         sole request scan regardless. (The renderer remaps to request order; this
