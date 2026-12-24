@@ -401,9 +401,11 @@ def write_session(zf: zipfile.ZipFile, key: str, fields: dict,
 
 
 def read_session(zf: zipfile.ZipFile, key: str,
-                 allocate: Optional[Callable[[str, tuple, np.dtype], np.ndarray]] = None) -> dict:
+                 allocate: Optional[Callable[[str, tuple, np.dtype], np.ndarray]] = None,
+                 allocate_miss: Optional[Callable[[str, tuple, np.dtype], np.ndarray]] = None) -> dict:
     """The fields of one saved session. Point-aligned columns go through
-    `allocate(column_name, shape, dtype)` when given (a store), else RAM.
+    `allocate(column_name, shape, dtype)` when given (a store), else RAM; the
+    recovered misses, which have their own rows, through `allocate_miss`.
     Returns the same shape of dict `write_session` takes, plus `n`."""
     key = check_name(key)
     base = f"sessions/{key}"
@@ -440,7 +442,10 @@ def read_session(zf: zipfile.ZipFile, key: str,
                 d[a] = read_array(zf, f"{base}/history/{check_name(m)}")
             out.append(d)
         fields["label_history"][str(slug)] = out
-    misses = {k: read_array(zf, f"{base}/misses/{check_name(k)}") for k in doc.get("backfilled_misses") or []}
+    misses = {}
+    for k in doc.get("backfilled_misses") or []:
+        misses[k] = read_array(zf, f"{base}/misses/{check_name(k)}", allocate_miss and (
+            lambda shape, dtype, name=k: allocate_miss(name, shape, dtype)))
     fields["backfilled_misses"] = misses or None
     fields.update({k: doc.get("scalars", {}).get(k) for k in SESSION_SCALARS})
     return fields

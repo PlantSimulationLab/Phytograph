@@ -44,6 +44,7 @@ import label_segments
 import lad_mesh
 import lad_scan_store
 import lad_stream
+import miss_store
 import open3d_warmup
 from pytexit import py2tex
 
@@ -13679,85 +13680,38 @@ def _attach_origins(xyz, labels, vals, origins):
     return dirs, labels, vals
 
 
-def _run_gapfill_extract(cloud):
-    """Recover sky/miss points on a built PyHelios cloud and return the synthesized
-    ones as (synth_xyz (M,3) float64, count int, grid {slug: (M,)} | None).
-
-    gapfillMisses() (which auto-selects the row/column or timestamp path in C++)
-    APPENDS the reconstructed misses to the cloud, each flagged as a miss. We slice
-    them out via the BULK numpy getters — getHitMissArray() (the per-hit miss flag,
-    1 == sky/miss) selects the rows, getHitsXYZRGBArrays() supplies their coords —
-    never the per-hit getHitXYZ loop, which would be millions of FFI crossings at
-    10M scale. Because we only call this on a cloud built from a scan with NO real
-    misses (the endpoint guards on that), every miss-flagged row is a synthesized
-    one. The real hits are left behind — the session already holds them.
-
-    `grid` carries the synthesized misses' raster address when the C++ knew it.
-    The ROW/COLUMN path iterates the grid to find empty cells, so it attaches
-    'row'/'column' to every miss it emits; the TIMESTAMP path reconstructs pulse
-    grouping from per-hit times without ever forming a raster, so it attaches
-    none, and this returns None. Read through the columnar bulk getter for the
-    same reason as everything else here — a per-hit loop is unaffordable at
-    scale — with the absent sentinel telling the two paths apart.
-
-    `timestamp` is the per-miss pulse time when the C++ wrote one (the
-    timestamp path stamps every synthesized miss with its reconstructed pulse
-    time; the row/column path does when the scan carried times), else None.
-    It matters because the LAD inversion groups returns into BEAMS by shared
-    timestamp: every miss handed to Helios with the same time is one beam, so
-    a miss population without its own times would count as a single
-    transmitted pulse. Returns (synth_xyz, count, grid, timestamp).
-    """
+def _read_misses(cloud, scan_id: int, count: int, origin, session_id: str, by_time: bool,
+                 checkpoint) -> "miss_store.MissBuffer":
+    """The `count` misses a gap-fill gave a scan, as a session's miss buffer: positions,
+    beam directions and, if it was filled from timestamps (`by_time`), each one's own pulse
+    time. The inversion groups returns into beams by shared time, so those times keep every
+    miss its own transmitted pulse. Otherwise each one's row and column in the scan's
+    raster. Not both: by time, Helios numbers a raster it measured itself, from the first
+    return on, so its cells are not the ones the scan's own row and column name."""
     import numpy as np
-
-    cloud.gapfillMisses()
-    miss_flag = np.asarray(cloud.getHitMissArray(), dtype=np.int32)
-    xyz, _rgb = cloud.getHitsXYZRGBArrays()
-    xyz = np.asarray(xyz, dtype=np.float64)
-    if miss_flag.shape[0] != xyz.shape[0]:
-        # Defensive: bulk getters must agree on hit count. If they don't, recover
-        # nothing rather than mis-slice. The same FOUR values as the main return
-        # (positions, count, grid, timestamps): with three, every caller's
-        # unpack raised, so "recover nothing" became a crash.
-        return np.empty((0, 3), np.float64), 0, None, None
-    mask = miss_flag != 0
-    synth_xyz = np.ascontiguousarray(xyz[mask], dtype=np.float64)
-
-    # C++ hit-data labels are the bare 'row'/'column' the dispatcher probes; the
-    # session/export side spells them row_index/column_index (see _GRID_INDEX_SLUGS).
-    _ABSENT = -9999.0
-    grid = {}
-    for label, slug in (("row", "row_index"), ("column", "column_index")):
-        try:
-            col = np.asarray(cloud.getHitDataColumnArray(label, _ABSENT),
-                             dtype=np.float64)
-        except Exception:
-            grid = {}
-            break
-        if col.shape[0] != mask.shape[0]:
-            grid = {}
-            break
-        vals = col[mask]
-        # The timestamp path attaches no raster address at all. A PARTIAL one
-        # would mean some misses have no cell, which no consumer can use, so
-        # take the grid only when every synthesized miss carries one.
-        if vals.size == 0 or (vals == _ABSENT).any():
-            grid = {}
-            break
-        grid[slug] = np.ascontiguousarray(vals)
-
-    synth_ts = None
+    out = miss_store.MissBuffer.create(_session_spill_root(), session_id, count)
     try:
-        ts_col = np.asarray(cloud.getHitDataColumnArray("timestamp", _ABSENT),
-                            dtype=np.float64)
-        if ts_col.shape[0] == mask.shape[0]:
-            ts_vals = ts_col[mask]
-            if ts_vals.size > 0 and not (ts_vals == _ABSENT).any():
-                synth_ts = np.ascontiguousarray(ts_vals)
-    except Exception:  # noqa: BLE001 - an absent column is just "no timestamps"
-        synth_ts = None
-
-    return synth_xyz, int(mask.sum()), (grid or None), synth_ts
+        out.allocate("positions", (count, 3), np.float64)
+        out.allocate("directions", (count, 3), np.float32)
+        for a, b in session_store.iter_ranges(count):
+            checkpoint()
+            part = cloud.getVirtualMissRange(scan_id, a, b - a)
+            xyz = np.asarray(part.xyz, dtype=np.float64)
+            out["positions"][a:b] = xyz
+            out["directions"][a:b] = _directions_from_origin(xyz, origin)
+            for name, values in ((("timestamp", part.timestamp),) if by_time else
+                                 (("row_index", part.row), ("column_index", part.column))):
+                # A time Helios could not give (NaN) is no time: LAD then numbers the misses.
+                if a == 0 and not np.isnan(values).any():
+                    out.allocate(name, (count,), np.float64)
+                if name in out:
+                    out[name][a:b] = values
+        if out.store is not None:
+            out.store.flush()
+    except BaseException:
+        out.discard(_delete_session_store_dir)
+        raise
+    return out
 
 
 def _dem_in_lad_frame(dem: "DemRaster", lad_shift) -> "DemRaster":
@@ -37820,7 +37774,8 @@ def _spill_cloud_session(sess: "CloudSession") -> Optional[dict]:
     root = _session_spill_root()
     path = root / f"{sess.session_id}{_SESSION_SPILL_SUFFIX}"
     tmp = root / f"{sess.session_id}{_SESSION_SPILL_SUFFIX}.tmp"
-    store_dir = None
+    store_dir = miss_dir = None
+    miss_bytes = 0
     try:
         root.mkdir(parents=True, exist_ok=True)
         # A large session goes to (or already lives in) its columnar store:
@@ -37832,6 +37787,13 @@ def _spill_cloud_session(sess: "CloudSession") -> Optional[dict]:
             store = _session_write_back_to_store(sess, attach=False)
             store_dir = str(store.root)
             to_pickle = _session_detach_for_pickle(sess)
+        # Recovered misses on disk stay there: only where they are is recorded.
+        misses = sess.backfilled_misses
+        if getattr(misses, "store", None) is not None:
+            miss_dir, miss_bytes = str(misses.root), misses.store.bytes_on_disk()
+            if to_pickle is sess:
+                to_pickle = _copy.copy(sess)
+            to_pickle.backfilled_misses = None
         with open(tmp, "wb", buffering=1 << 20) as fh:
             pickle.dump(to_pickle, fh, protocol=pickle.HIGHEST_PROTOCOL)
         # os.replace, not Path.rename: replace overwrites an existing spill
@@ -37852,7 +37814,8 @@ def _spill_cloud_session(sess: "CloudSession") -> Optional[dict]:
         return None
     return {
         "path": path,
-        "bytes": int(size) + (int(sess.store.bytes_on_disk()) if sess.store is not None else 0),
+        "bytes": (int(size) + int(miss_bytes)
+                  + (int(sess.store.bytes_on_disk()) if sess.store is not None else 0)),
         "at": time.time(),
         # The session's OWN last-use time, carried across the spill so
         # `_trim_session_spills` can rank by genuine idleness. `at` only says
@@ -37863,6 +37826,7 @@ def _spill_cloud_session(sess: "CloudSession") -> Optional[dict]:
         # evicted clouds without reading every one of them back first.
         "merge_profile": _merge_profile_or_none(sess),
         "store_dir": store_dir,
+        "miss_store_dir": miss_dir,
         # Recorded so `_live_session_octree_ids` keeps pinning the octrees of a
         # cloud that is still in the user's scene but no longer in RAM. Without
         # it, eviction would unpin them and the next convert could delete the
@@ -37907,6 +37871,9 @@ def _restore_cloud_session(session_id: str) -> "Optional[CloudSession]":
                 sess = pickle.load(fh)
             if entry.get("store_dir"):
                 _session_reattach_store(sess, entry["store_dir"])
+            if entry.get("miss_store_dir"):
+                sess.backfilled_misses = miss_store.MissBuffer(
+                    session_store.SessionStore.open(_Path(entry["miss_store_dir"])))
         except Exception:
             # A truncated or unreadable spill is a MISS, not a crash: the caller
             # then reports the same 404 it would have reported before spilling
@@ -37957,8 +37924,10 @@ def _drop_session_spill(session_id: str) -> None:
         _delete_session_store_dir(store_dir)
     # A bake re-homes a store-backed session in `<id>.g<N>.store`
     # (`_compact_session_store_locked`), which the fixed name above misses.
-    for later in _session_spill_root().glob(f"{session_id}.g*.store"):
-        _delete_session_store_dir(later)
+    # Recovered misses have directories of their own (`miss_store`).
+    for kind in ("g", "m"):
+        for later in _session_spill_root().glob(f"{session_id}.{kind}*.store"):
+            _delete_session_store_dir(later)
 
 
 def _trim_session_spills() -> None:
@@ -38022,6 +37991,8 @@ def _trim_session_spills() -> None:
             _Path(entry["path"]).unlink()
         except OSError:
             pass
+        if entry.get("miss_store_dir"):
+            _delete_session_store_dir(entry["miss_store_dir"])
         if entry.get("store_dir"):
             _delete_session_store_dir(entry["store_dir"])
 
@@ -38396,6 +38367,8 @@ class CloudSession:
     #   timestamp  (M,)  float64 — when the source carried it (optional)
     #   origins    (M,3) float64 — per-pulse emission points (moving scans only)
     # `is_miss` is implicitly 1 for every row, so no flag array is stored.
+    # A large one is a `miss_store.MissBuffer` of memory maps. Its arrays are replaced,
+    # never written in place, and a replaced buffer's directory is deleted.
     backfilled_misses: Optional[dict] = None
     # Derived projected-miss octree built alongside the hits octree (create / bake
     # / backfill). Streamed via app://octree/<id>/ exactly like the hits octree but
@@ -39797,13 +39770,20 @@ def _gather_miss_positions(sess: "CloudSession",
     if radius <= 0:
         radius = 1.0
 
-    d = miss_pos - origin_arr
-    n = np.linalg.norm(d, axis=1)
-    drawable = n > 1e-9  # drop misses at the origin (no beam direction yet)
-    d = d[drawable]
-    n = n[drawable]
-    relocated = origin_arr + (d / n[:, None]) * radius
-    return np.ascontiguousarray(relocated, dtype=np.float64), float(radius)
+    # In pieces, into a scratch file when there are many (see `scratch_dir` above).
+    on_disk = scratch_dir is not None and miss_store.goes_to_disk(len(miss_pos))
+    relocated = (np.empty(miss_pos.shape, np.float64) if not on_disk else
+                 np.lib.format.open_memmap(str(_Path(scratch_dir) / "miss_shell.npy"), mode="w+",
+                                           dtype=np.float64, shape=miss_pos.shape))
+    m = 0
+    for a, b in session_store.iter_ranges(len(miss_pos)):
+        d = miss_pos[a:b] - origin_arr
+        n = np.linalg.norm(d, axis=1)
+        drawable = n > 1e-9  # drop misses at the origin (no beam direction yet)
+        d = d[drawable]
+        relocated[m:m + len(d)] = origin_arr + (d / n[drawable][:, None]) * radius
+        m += len(d)
+    return relocated[:m], float(radius)
 
 
 def _miss_positions_to_las(positions: np.ndarray, out_las: _Path) -> int:
@@ -41090,17 +41070,21 @@ _MOVING_BACKFILL_ERROR = (
     "import a version of the scan that already contains its sky/miss points.")
 
 
-def _do_backfill_misses(sess, request, xyz, dirs, labels, vals, flags, progress=None,
+def _do_backfill_misses(sess, request, source, progress=None,
                         n_restored: int = 0, edit_mark: "Optional[_SessionEditMark]" = None,
                         unrestorable0: int = 0) -> dict:
-    """Build an ephemeral PyHelios cloud from a session's hits, gap-fill the misses,
-    and persist them in `sess.backfilled_misses`. Returns the result dict.
+    """Gap-fill the misses of a session's hits with an ephemeral PyHelios cloud and
+    persist them in `sess.backfilled_misses`. Returns the result dict.
+
+    `source` is the scan as a `_LadScanReader`. Helios reads its returns through
+    `lad_stream.gapfill` without storing them. The exception is a scan placed by
+    direction on its declared raster, which Helios fills only from stored returns.
 
     The heavy worker behind the backfill endpoint, factored out so it can run
     off-thread under `_bin_frame_streaming_response` and report per-stage progress
     via `progress(fraction, message)` (mirroring `_do_lad_computation`'s `_report`).
-    The caller has already resolved the session, assembled the hit arrays, and
-    checked eligibility — this only does the expensive build/gapfill/extract.
+    The caller has already resolved the session and checked eligibility — this
+    only does the expensive gapfill/extract.
 
     On a Helios reconstruction failure (sparse/degenerate grid) it returns an
     `{error: ...}` dict in place of raising, so the streaming JSON tail carries a
@@ -41114,38 +41098,22 @@ def _do_backfill_misses(sess, request, xyz, dirs, labels, vals, flags, progress=
             progress(fraction, message)
 
     origin = request.origin
+    rows, flags = source.rows, source.flags
 
     # A static scan's origin is checked against where its multi-return pulses point back to
     # (see _fit_pulse_origin): a wrong origin misplaces every miss, and it also trips Helios's
     # timestamp check, whose error would blame rounded GPS times.
     origin_warning = _origin_mismatch_warning(
-        _fit_pulse_origin(xyz, labels, vals, origin), origin, "This scan")
+        source.fit_origin(origin), origin, "This scan")
 
     # Choose the reconstruction path by what we feed the cloud. The C++ dispatcher
-    # auto-selects row/column whenever BOTH 'row'/'column' and 'timestamp' exist,
-    # but the row/column path is brittle — it errors when the grid is too sparse
-    # ("too few populated scan rows"). The timestamp path reconstructs the grid
-    # from per-hit times and is far more robust, so PREFER it:
-    #   - has_timestamp        -> feed timestamp only; DROP the grid columns so the
-    #                             dispatcher takes the timestamp path.
-    #   - grid only (no time)  -> relabel row_index/column_index -> the bare
-    #                             'row'/'column' keys the dispatcher probes, so the
-    #                             row/column path triggers (its only option here).
-    # addHitPointsWithData passes labels through verbatim as the C++ data-map keys.
-    prefer_timestamp = flags["has_timestamp"]
-    cloud_labels: List[str] = []
-    keep_cols: List[int] = []
-    for i, l in enumerate(labels):
-        if l in ('row_index', 'column_index'):
-            if prefer_timestamp:
-                continue  # drop the grid column; timestamp path will be used
-            cloud_labels.append('row' if l == 'row_index' else 'column')
-            keep_cols.append(i)
-        else:
-            cloud_labels.append(l)
-            keep_cols.append(i)
-    cloud_vals = (vals[:, keep_cols] if vals is not None and len(keep_cols) < vals.shape[1]
-                  else vals)
+    # takes the row/column path whenever it is given 'row'/'column', but that path
+    # is brittle — it errors when the grid is too sparse ("too few populated scan
+    # rows"). The timestamp path reconstructs the grid from per-hit times and is far
+    # more robust, so a scan with usable timestamps sends only those.
+    # (target_index is read only to word an error about bad timestamps.)
+    by_time = {name: name for name in ("timestamp", "target_index") if name in source.labels}
+    by_grid = {"row": "row_index", "column": "column_index"}
 
     # Resolve the scan's angular raster: prefer the supplied values, else estimate
     # from the point count over a default full-hemisphere sweep (mirrors
@@ -41155,7 +41123,7 @@ def _do_backfill_misses(sess, request, xyz, dirs, labels, vals, flags, progress=
     theta_max = request.theta_max if request.theta_max is not None else 180.0
     phi_min = request.phi_min if request.phi_min is not None else 0.0
     phi_max = request.phi_max if request.phi_max is not None else 360.0
-    n_pts = xyz.shape[0]
+    n_pts = rows.count
     if request.n_theta and request.n_phi:
         n_theta, n_phi = int(request.n_theta), int(request.n_phi)
     else:
@@ -41178,12 +41146,6 @@ def _do_backfill_misses(sess, request, xyz, dirs, labels, vals, flags, progress=
     raster_declared = bool(request.n_theta and request.n_phi)
     by_direction = not flags["has_timestamp"] and not flags["has_grid"]
 
-    too_big = _single_scan_memory_error(n_pts, len(cloud_labels), "Backfilling misses for")
-    if too_big:
-        return {"backfilled": 0, "miss_count": 0, "has_misses": False,
-                "scan_origin": list(origin), "already_had_misses": False,
-                "error": too_big}
-
     _report(0.05, "Reading scan")
     cloud = LiDARCloud()
     cloud.disableMessages()
@@ -41199,10 +41161,26 @@ def _do_backfill_misses(sess, request, xyz, dirs, labels, vals, flags, progress=
         scan_tilt_pitch=math.radians(request.tilt_pitch_deg or 0.0),
         scan_azimuth_offset=math.radians(request.azimuth_offset_deg or 0.0),
     )
-    if n_pts > 0:
-        _report(0.15, f"Building cloud ({n_pts:,} points)")
-        _reserve_hits(cloud, n_pts, len(cloud_labels))
-        _add_hits_bulk(cloud, sid, xyz, dirs, cloud_labels, cloud_vals)
+
+    def _stream(labels) -> int:
+        scratch = _session_spill_root() / f"backfill-{uuid.uuid4().hex[:8]}"
+        try:
+            return lad_stream.gapfill(cloud, sid, rows, labels, scratch,
+                                      lambda: _cancel_checkpoint(progress))
+        finally:
+            _delete_session_store_dir(scratch)
+
+    def _by_direction() -> int:
+        too_big = _single_scan_memory_error(n_pts, 0, "Backfilling misses for")
+        if too_big:
+            raise MemoryError(too_big)
+        _reserve_hits(cloud, n_pts, 0)
+        for chunk in rows.chunks():
+            _cancel_checkpoint(progress)
+            xyz = chunk.xyz()
+            _add_hits_bulk(cloud, sid, xyz, _directions_from_origin(xyz, origin), [], None)
+        cloud.gapfillMisses()
+        return int(cloud.getVirtualMissCount(sid))
 
     def _gapfill_error(exc) -> dict:
         # Helios raises (HeliosRuntimeError) when it can't reconstruct the scan
@@ -41242,64 +41220,58 @@ def _do_backfill_misses(sess, request, xyz, dirs, labels, vals, flags, progress=
     # (None fraction → pulsing bar, like LAD's ray-trace step) so the UI shows
     # activity while it runs.
     _report(None, "Reconstructing misses")
-    placed_by_direction = False
+    placed_by_direction = by_direction
+    stripped_by_helios = False
+    from_times = flags["has_timestamp"]
     try:
-        synth_xyz, count, synth_grid, synth_ts = _run_gapfill_extract(cloud)
+        count = (_by_direction() if by_direction else
+                 _stream(by_time if flags["has_timestamp"] else by_grid))
+    except ScanCanceled:
+        raise
     except Exception as exc:
         # Timestamps Helios finds do not identify pulses (returns sharing one
         # point different ways) -- rounding `_audit_pulse_columns` could not see,
         # or the endpoint would already have stripped them. A static scan has a
-        # route that does not need them: drop them and place the returns on the
-        # declared raster (or through their row/column indices, when the scan
-        # has those). Helios checks the returns against the raster before
-        # trusting it, so a wrong raster still fails loudly below.
-        if (not _is_pulse_timestamp_error(exc)
-                or not (flags["has_grid"] or raster_declared)):
+        # route that does not need them: place the returns through their
+        # row/column indices, when the scan has those, or on the declared raster.
+        # Helios checks the returns against the raster before trusting it, so a
+        # wrong raster still fails loudly below.
+        if not _is_pulse_timestamp_error(exc) or not (flags["has_grid"] or raster_declared):
             return _gapfill_error(exc)
-        _drop_pulse_columns(cloud)
         placed_by_direction = not flags["has_grid"]
-        stripped_by_helios = True
+        stripped_by_helios, from_times = True, False
         try:
-            synth_xyz, count, synth_grid, synth_ts = _run_gapfill_extract(cloud)
+            count = _stream(by_grid) if flags["has_grid"] else _by_direction()
+        except ScanCanceled:
+            raise
         except Exception as exc2:
             return _gapfill_error(exc2)
-    else:
-        stripped_by_helios = False
-    placed_by_direction = placed_by_direction or by_direction
 
     _report(0.9, "Storing misses")
-    # Directions for the synthesized misses, so LAD's beam path can re-emit them.
-    synth_dirs = _directions_from_origin(synth_xyz, origin)
+    buffer = _read_misses(cloud, sid, count, origin, sess.session_id, from_times,
+                          lambda: _cancel_checkpoint(progress))
+    del cloud
 
-    buffer = {
-        "positions": synth_xyz,
-        "directions": synth_dirs,
-    }
-    if synth_ts is not None and synth_ts.shape[0] == synth_xyz.shape[0]:
-        # Each synthesized miss's own pulse time. The LAD inversion groups
-        # returns into beams by shared timestamp, so these keep every miss its
-        # own transmitted pulse (see _append_backfilled_misses for the fallback).
-        buffer["timestamp"] = synth_ts
-    if synth_grid:
-        # The raster address of each synthesized miss, when the row/column path
-        # produced one (the timestamp path forms no raster and supplies none).
-        # Carried so a structured export can place these misses in their own
-        # cells rather than falling back to angular binning.
-        buffer.update(synth_grid)
     # The gapfill is one uninterruptible native call, so this is where a cancel
     # lands. Without it a canceled run still replaced the buffer and miss octree,
     # and a cancel-and-rerun with corrected parameters was last-writer-wins.
-    _cancel_checkpoint(progress)
+    try:
+        _cancel_checkpoint(progress)
+    except ScanCanceled:
+        buffer.discard(_delete_session_store_dir)
+        raise
 
     with _cloud_session_lock:
         # A transform during the gapfill: these misses are in the old frame, and
         # storing them would also clear the flags that make LAD warn. Refused
         # rather than flagged, because nothing downstream could correct the frame.
         if edit_mark is not None and sess.geometry_gen != edit_mark.geometry_gen:
+            buffer.discard(_delete_session_store_dir)
             return {"backfilled": 0, "miss_count": 0, "has_misses": False,
                     "scan_origin": list(origin),
                     "error": "The cloud was moved while its sky/miss points were being "
                              "recovered; run Backfill again."}
+        replaced = miss_store.as_buffer(sess.backfilled_misses)
         sess.backfilled_misses = buffer if count > 0 else None
         # Freshly computed against the current hits — no longer stale, and the
         # scan origin is now known for the display projection. A crop that landed
@@ -41318,6 +41290,11 @@ def _do_backfill_misses(sess, request, xyz, dirs, labels, vals, flags, progress=
                 sess.unrestorable_hit_count = 0
             sess.miss_octree_origin = list(origin)
         sess.last_accessed = time.time()
+
+    if replaced is not None:
+        replaced.discard(_delete_session_store_dir)
+    if count == 0:
+        buffer.discard(_delete_session_store_dir)
 
     # Rebuild the miss octree so the newly recovered sky points stream in (fresh
     # sha1 → the renderer remounts on the changed cache id). None when count == 0.
@@ -41423,10 +41400,9 @@ def backfill_cloud_misses(session_id: str, request: BackfillMissesRequest,
     # pulse clock built from them is the rounding step, and helios-core
     # refuses them. The returns are then placed through their row/column
     # indices, or by direction on the declared raster.
-    # Gathered from the snapshot with the global lock released.
-    xyz, dirs, labels, vals, flags = _session_to_lad_arrays(
-        lad_src, origin, include_backfilled=False, restore_mask=_restore,
-        strip_rounded_timestamps=True)
+    # Read from the snapshot with the global lock released.
+    source = _LadScanReader(_session_scan_rows(lad_src, _restore), strip_rounded_timestamps=True)
+    flags = source.flags
 
     # Already carries real misses (E57 / structured PLY): nothing to recover. A
     # trivial no-op — return a plain JSON response (no streaming needed).
@@ -41486,7 +41462,7 @@ def backfill_cloud_misses(session_id: str, request: BackfillMissesRequest,
     run_id, cancel_event = _new_cancel_token()
     return _bin_frame_streaming_response(
         lambda progress: json.dumps(
-            _do_backfill_misses(sess, request, xyz, dirs, labels, vals, flags,
+            _do_backfill_misses(sess, request, source,
                                 progress=progress, n_restored=n_restored,
                                 edit_mark=edit_mark, unrestorable0=unrestorable0)).encode("utf-8"),
         request=http_request, cancel_event=cancel_event, run_id=run_id)
@@ -45268,6 +45244,8 @@ def _discard_cloud_session(session_id: str, release_arrays: bool = False) -> boo
         live.extras = {}
     if live is not None and live.store is not None:
         live.store.close()
+    if live is not None and getattr(live.backfilled_misses, "store", None) is not None:
+        live.backfilled_misses.store.close()
     # An explicit delete must also reclaim the spill (and the store directory,
     # which `_drop_session_spill` removes), or a scene the user cleared would
     # leave its clouds on disk until the next launch wiped them.
@@ -45748,11 +45726,19 @@ def _project_restore_session(zf, key: str, compact: bool = False) -> "CloudSessi
     if store is not None:
         def allocate(name, shape, dtype):
             return store.allocate_column(name, dtype, shape[1:])
+    misses: "List[miss_store.MissBuffer]" = []
+
+    def allocate_miss(name, shape, dtype):
+        if not misses:
+            misses.append(miss_store.MissBuffer.create(_session_spill_root(), sid, shape[0]))
+        return misses[0].allocate(name, shape, dtype)
     try:
-        f = pf.read_session(zf, key, allocate)
+        f = pf.read_session(zf, key, allocate, allocate_miss)
     except BaseException:
         if store is not None:
             store.delete()
+        for buffer in misses:
+            buffer.discard(_delete_session_store_dir)
         raise
     deltas = {
         slug: [_LabelDelta(stroke_id=d["stroke_id"], encoding=d["encoding"],
@@ -45776,7 +45762,7 @@ def _project_restore_session(zf, key: str, compact: bool = False) -> "CloudSessi
         deleted=f["deleted"], deleted_history=f["deleted_history"],
         octree_cache_id=f.get("octree_cache_id"), created_at=now, last_accessed=now,
         world_shift=f.get("world_shift"), deleted_base=f.get("deleted_base"),
-        backfilled_misses=f.get("backfilled_misses"),
+        backfilled_misses=misses[0] if misses else None,
         timestamps=f.get("timestamps"), beam_origins=f.get("beam_origins"),
         label_history=deltas, derived_fields=dict(f.get("derived_fields") or {}),
     )
@@ -45908,6 +45894,8 @@ def _project_drop_restored(restored: Dict[str, "CloudSession"]) -> None:
                 s.store.delete()
             except Exception:
                 pass
+        if s.backfilled_misses is not None:
+            miss_store.as_buffer(s.backfilled_misses).discard(_delete_session_store_dir)
 
 
 @app.post("/api/project/open")
@@ -48870,6 +48858,29 @@ def _do_session_transform(session_id: str, request: SessionTransformRequest):
             _pre["beam_origins"] = (_pre_bo, _apply(_pre_bo, _pre_shift))
         if _pre_normals is not None:
             _pre["normals"] = (_pre_normals, _transform_normals(*_pre_normals))
+        # The recovered misses move too. A new buffer, for the same reason, installed
+        # only if the session still holds the one it was made from.
+        _made: list = []
+
+        def _drop_unused_misses():
+            # Every buffer made or replaced here that the session does not hold now.
+            for b in _made:
+                if b is not sess.backfilled_misses:
+                    b.discard(_delete_session_store_dir)
+        _held.callback(_drop_unused_misses)     # after the lock below is released
+
+        def _move_misses(arrays, by_shift):
+            if arrays.get("positions") is None:
+                return None
+            _made.append(miss_store.moved(
+                arrays, _session_spill_root(), session_id,
+                lambda pts: _apply(pts, by_shift), _delete_session_store_dir))
+            return _made[-1]
+
+        with _cloud_session_lock:
+            _pre_misses = sess.backfilled_misses
+            _pre_arrays = dict(_pre_misses or {})
+        _moved_misses = _move_misses(_pre_arrays, _pre_shift)
         if uniform_scale is not None and not is_rigid and _pre_dist is not None:
             _pre["distance"] = (_pre_dist, (np.asarray(_pre_dist, dtype=np.float64)
                                             * uniform_scale).astype(np.float32))
@@ -48939,10 +48950,11 @@ def _do_session_transform(session_id: str, request: SessionTransformRequest):
         # stale so a later LAD warns (same signal a crop sets).
         bf = sess.backfilled_misses
         if bf is not None:
-            if bf.get("positions") is not None and np.asarray(bf["positions"]).shape[0] > 0:
-                bf["positions"] = _apply(np.asarray(bf["positions"], dtype=np.float64), shift)
-            if bf.get("origins") is not None and np.asarray(bf["origins"]).shape[0] > 0:
-                bf["origins"] = _apply(np.asarray(bf["origins"], dtype=np.float64), shift)
+            if bf is not _pre_misses or not np.array_equal(shift, _pre_shift):
+                _moved_misses = _move_misses(dict(bf), shift)
+            if _moved_misses is not None:
+                _made.append(miss_store.as_buffer(bf))
+                sess.backfilled_misses = _moved_misses
             sess.backfilled_misses_stale = True
             sess.backfilled_misses_moved = True
 

@@ -102,3 +102,56 @@ class StreamedBeams:
             self._cloud.addLeafAreaChunk(
                 sid, scan["xyz"][rows], names or None,
                 _block(scan["vals"], rows, columns) if names else None)
+
+
+def _taken(column, rows):
+    return column if rows is None else column[rows]
+
+
+def gapfill(cloud, scan_id: int, rows: "lad_scan_store.ScanRows", labels: dict, scratch,
+            checkpoint: Callable[[], None]) -> int:
+    """Recover a scan's misses without storing its returns; returns how many. `labels` maps
+    Helios's names to `rows`' columns. With a `timestamp` the returns are read in time
+    order, as Helios requires; a scan recorded out of order is first written out sorted,
+    under the new directory `scratch`, because Helios reads it about thirty times."""
+    from pyhelios import ScanReturnSource
+    names = list(labels)
+    columns = [rows.columns[labels[n]] for n in names]
+    xyz, step = rows.positions, lad_scan_store.CHUNK_ROWS
+    order = None if rows.keep is None or rows.keep.all() else np.flatnonzero(rows.keep)
+    if "timestamp" in names:
+        times = columns[names.index("timestamp")]
+        times = np.asarray(_taken(times, order), dtype=np.float64)
+        if not all((times[a + 1:a + step + 1] >= times[a:min(a + step, len(times) - 1)]).all()
+                   for a in range(0, len(times) - 1, step)):
+            # Returns of one pulse in return order, as a scanner writes them: Helios reads
+            # the pulse's direction off the first, so any other order moves the misses.
+            by_time = (np.argsort(times, kind="stable") if "target_index" not in names else
+                       np.lexsort((_taken(columns[names.index("target_index")], order), times)))
+            order = by_time if order is None else order[by_time]
+        del times
+    beams = None
+    if order is not None:
+        beams = lad_scan_store.ScanBeams(scratch)
+        for a in range(0, len(order), step):
+            checkpoint()
+            at = order[a:a + step]
+            beams.append({"xyz": np.asarray(xyz[at], np.float64),
+                          **{n: np.asarray(c[at]) for n, c in zip(names, columns)}})
+        beams.seal()
+        order = None
+        if len(beams):
+            xyz, columns = beams.column("xyz"), [beams.column(n) for n in names]
+
+    def read(first, n):
+        checkpoint()
+        values = np.empty((n, len(names)), np.float64)
+        for j, column in enumerate(columns):
+            values[:, j] = column[first:first + n]
+        return xyz[first:first + n], values
+    try:
+        return cloud.gapfillMissesStreamed(scan_id, ScanReturnSource(rows.count, names, read))
+    finally:
+        if beams is not None:
+            xyz = columns = None
+            beams.delete()

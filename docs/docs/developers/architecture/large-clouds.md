@@ -904,6 +904,26 @@ triangulated (inside the grid, first return of each pulse). Helios refuses a sca
 more than 80% of physical RAM, and `_lad_triangulation_error` rewords that to name the
 scan. A supplied G(theta) skips the triangulation and the limit.
 
+**Recovered misses live on disk, and Backfill Misses does not store the scan in Helios.**
+`CloudSession.backfilled_misses` is a `miss_store.MissBuffer`: from 500,000 misses its
+arrays are memory maps of a `SessionStore` of its own, `<session>.m<nonce>.store` beside
+the cloud's. In memory they took 44 B a miss for as long as the cloud was loaded, about
+14 GB for 16 scans of 20 M, even when the clouds were on disk. Its rules:
+
+- The arrays are never written in place. Backfill, a transform and a project open each
+  make a new buffer; the old directory is deleted once it is replaced, and a run still
+  reading its maps keeps them.
+- Unloading a cloud records where its misses are and writes nothing.
+- When the disk has no room for them they stay in memory, as before.
+
+`lad_stream.gapfill` feeds `gapfillMissesStreamed` in time order. A scan recorded in
+another order is first written out sorted, and the returns of one pulse in return order,
+because Helios takes a pulse's direction from the first return it reads. The result
+therefore does not depend on the order of the file. On 31 M returns the peak is 0.8 GB
+instead of 5.3 GB. A scan placed by direction on its declared raster still has to be stored
+in Helios, which fills such a scan only from stored returns. `tests/test_miss_store.py`
+compares the streamed misses with the stored ones and follows a buffer through its life.
+
 **Large grids invert a block at a time.** `calculateLeafAreaBlock` sizes the
 per-voxel accumulators, and their per-thread copies, to a block of the
 lattice. `_lad_block_cells_limit` tiles when the most they could take

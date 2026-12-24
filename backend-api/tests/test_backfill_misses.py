@@ -10,7 +10,7 @@ buffer (CloudSession.backfilled_misses), and leaves the hit arrays untouched.
 These tests stub pyhelios with a fake cloud that models the gapfill contract:
 ingested hits are tagged gapfillMisses_code 0.0; gapfillMisses() APPENDS synthetic
 miss rows tagged 1.0. The bulk getters (getHitsXYZRGBArrays / getHitDataArray)
-return hits-then-misses so _run_gapfill_extract can slice the misses out. No
+return hits-then-misses so the stub's miss reader can pick the misses out. No
 native lib required.
 """
 
@@ -48,11 +48,7 @@ class _FakeCloud:
     instances = []
     SYNTH = 3  # synthetic misses produced per gapfill
     gapfill_error = None  # set to an exception instance to make gapfillMisses raise
-    # Which C++ gapfill path to model. The ROW/COLUMN path iterates the grid to
-    # find empty cells, so it attaches 'row'/'column' to every miss it emits;
-    # the TIMESTAMP path reconstructs pulse grouping from times without ever
-    # forming a raster and attaches neither. `_run_gapfill_extract` has to tell
-    # them apart from the hit data alone.
+    # Whether to model the C++ row/column path (else the timestamp path) on stored hits.
     grid_path = False
 
     # Whether gapfillMisses() stamps each synthesized miss with a reconstructed
@@ -135,6 +131,24 @@ class _FakeCloud:
             self._row = np.concatenate([self._row, nan])
             self._col = np.concatenate([self._col, nan])
 
+    # The streamed call and the reader of what it found, modeled on the stored ones above.
+    def gapfillMissesStreamed(self, scan_id, source, *args, **kwargs):
+        xyz, values = source.read(0, source.count)
+        self.addHitPointsWithData(scan_id, np.asarray(xyz), None, source.labels, values)
+        self.gapfillMisses()
+        return self.getVirtualMissCount()
+
+    def getVirtualMissCount(self, scan_id=None):
+        return int((self._codes >= 1.0).sum())
+
+    def getVirtualMissRange(self, scan_id, first, count):
+        import types
+        rows = np.flatnonzero(self._codes >= 1.0)[first:first + count]
+        return types.SimpleNamespace(
+            xyz=self._hit_xyz[rows], timestamp=self._ts[rows],
+            row=np.arange(first, first + count), column=np.arange(first, first + count) + 10,
+            origin=np.zeros((count, 3), np.float32))
+
     def getHitDataArray(self, label):
         if label == "gapfillMisses_code":
             return self._codes.copy()
@@ -165,6 +179,8 @@ def stub_pyhelios(monkeypatch):
     _FakeCloud.stamp_timestamps = True
     fake = types.ModuleType("pyhelios")
     fake.LiDARCloud = _FakeCloud
+    fake.ScanReturnSource = lambda count, labels, read: types.SimpleNamespace(
+        count=count, labels=labels, read=read)
     monkeypatch.setitem(sys.modules, "pyhelios", fake)
     return _FakeCloud
 
@@ -737,12 +753,8 @@ def test_static_request_omits_trajectory_keeps_single_origin(stub_pyhelios):
 # ---------------------------------------------------------------------------
 # Raster address of the synthesized misses
 #
-# The C++ row/column path iterates the grid to find empty cells, so it attaches
-# 'row'/'column' to every miss it emits (LiDAR.cpp). `_run_gapfill_extract` used
-# to read back only the coordinates and the miss flag, discarding that address —
-# so a recovered miss had no cell, and a structured export could only fall back
-# to angular binning. The timestamp path forms no raster and attaches none, and
-# must keep reporting none rather than a fabricated cell.
+# Helios knows the row and column of every miss it recovers. Without them a structured
+# export could only place a miss by its angle.
 # ---------------------------------------------------------------------------
 
 def test_rowcolumn_gapfill_keeps_the_raster_address(stub_pyhelios):
@@ -766,54 +778,6 @@ def test_rowcolumn_gapfill_keeps_the_raster_address(stub_pyhelios):
     # The fake's row/column path emits row = i, column = i + 10.
     assert list(buf["row_index"]) == [0.0, 1.0, 2.0]
     assert list(buf["column_index"]) == [10.0, 11.0, 12.0]
-
-
-def test_timestamp_gapfill_reports_no_raster_address(stub_pyhelios):
-    """The timestamp path never forms a raster, so there is no cell to carry. A
-    fabricated one would be worse than none — it would put every recovered miss
-    somewhere real-looking and wrong."""
-    _FakeCloud.grid_path = False
-    sess = _make_session(
-        _TS_POSITIONS,
-        {"timestamp": [1.0, 2.0, 3.0]},
-        [{"slug": "timestamp", "label": "Timestamp"}],
-    )
-    _register(sess)
-
-    resp = _call(sess.session_id, origin=[0, 0, 5])
-
-    assert resp["backfilled"] == _FakeCloud.SYNTH
-    buf = sess.backfilled_misses
-    assert buf.get("row_index") is None
-    assert buf.get("column_index") is None
-
-
-def test_partial_raster_address_is_refused_wholesale(stub_pyhelios):
-    """Some misses with a cell and some without is unusable — a consumer cannot
-    place the ones that lack it. Take the grid only when every miss carries one."""
-    _FakeCloud.grid_path = True
-    sess = _make_session(
-        _TS_POSITIONS,
-        {"row_index": [0, 1, 2], "column_index": [0, 0, 1]},
-        [{"slug": "row_index", "label": "Row Index"},
-         {"slug": "column_index", "label": "Column Index"}],
-    )
-    _register(sess)
-
-    real_gapfill = _FakeCloud.gapfillMisses
-
-    def holey(self):
-        real_gapfill(self)
-        self._row[-1] = np.nan  # one synthesized miss with no cell
-
-    _FakeCloud.gapfillMisses = holey
-    try:
-        resp = _call(sess.session_id, origin=[0, 0, 5])
-    finally:
-        _FakeCloud.gapfillMisses = real_gapfill
-
-    assert resp["backfilled"] == _FakeCloud.SYNTH  # the misses still land
-    assert sess.backfilled_misses.get("row_index") is None
 
 
 def test_recovered_cells_reach_the_lad_arrays(stub_pyhelios):
@@ -926,6 +890,8 @@ def stub_raster_pyhelios(monkeypatch):
     _RasterCloud.stamp_timestamps = True
     fake = types.ModuleType("pyhelios")
     fake.LiDARCloud = _RasterCloud
+    fake.ScanReturnSource = lambda count, labels, read: types.SimpleNamespace(
+        count=count, labels=labels, read=read)
     monkeypatch.setitem(sys.modules, "pyhelios", fake)
     return _RasterCloud
 
@@ -1002,14 +968,14 @@ def test_backfill_with_no_deletions_restores_nothing(stub_pyhelios):
 # ---------------------------------------------------------------------------
 
 def _during_gapfill(monkeypatch, action):
-    real = main._run_gapfill_extract
+    real = main.lad_stream.gapfill
 
-    def wrapped(cloud):
-        out = real(cloud)
+    def wrapped(*args):
+        out = real(*args)
         action()
         return out
 
-    monkeypatch.setattr(main, "_run_gapfill_extract", wrapped)
+    monkeypatch.setattr(main.lad_stream, "gapfill", wrapped)
 
 
 def _ts_session():
@@ -1092,21 +1058,3 @@ def test_an_undisturbed_gapfill_still_clears_the_loss_count(stub_pyhelios):
     _call(sess.session_id, origin=[0, 0, 5])
     assert sess.unrestorable_hit_count == 0
     assert sess.backfilled_misses_stale is False
-
-
-def test_mismatched_getters_recover_nothing_instead_of_crashing():
-    """The defensive early return (the bulk getters disagree on the hit count)
-    returned three values where every caller unpacks four, so 'recover nothing'
-    raised instead. It must be the same shape as the normal return."""
-    class Mismatched:
-        def gapfillMisses(self):
-            pass
-
-        def getHitMissArray(self):
-            return [0, 1, 1]
-
-        def getHitsXYZRGBArrays(self):
-            return np.zeros((2, 3)), np.zeros((2, 3))
-
-    synth_xyz, count, grid, ts = main._run_gapfill_extract(Mismatched())
-    assert synth_xyz.shape == (0, 3) and count == 0 and grid is None and ts is None
