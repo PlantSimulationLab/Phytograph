@@ -163,8 +163,7 @@ def test_killing_the_run_leaves_no_process_behind(tmp_path):
         kids = []
         while time.monotonic() < deadline and proc.poll() is None:
             kids = me.children(recursive=True)
-            if any("PHYTOGRAPH_SEG_WORKER" in (k.environ() or {}) for k in kids
-                   if _readable(k)):
+            if any("PHYTOGRAPH_SEG_WORKER" in _environ(k) for k in kids):
                 break
             time.sleep(0.2)
         assert proc.poll() is None, "the run ended before a seg worker started"
@@ -221,12 +220,14 @@ def _long_lived(p) -> bool:
         return False
 
 
-def _readable(p) -> bool:
+def _environ(p) -> dict:
+    """A process's environment, read once: macOS refuses while it is starting or exiting,
+    which can happen between a check and the read it was for."""
+    import psutil
     try:
-        p.environ()
-        return True
-    except Exception:
-        return False
+        return p.environ() or {}
+    except psutil.Error:
+        return {}
 
 
 # --------------------------------------------------------------------------
