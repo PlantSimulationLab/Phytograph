@@ -929,6 +929,23 @@ instead of 5.3 GB. A scan placed by direction on its declared raster still has t
 in Helios, which fills such a scan only from stored returns. `tests/test_miss_store.py`
 compares the streamed misses with the stored ones and follows a buffer through its life.
 
+**A moving scan's misses come from the head's rotation** (`rotating_gapfill.py`), not from
+Helios, whose gap-fill takes every direction from one fixed point and invented misses for such
+scans. `survey` measures the pulse clock and the head's speed, hides some of the scan's own
+pulses and refuses the scan when they are not recovered in place; `recover` then yields the
+misses. The scan is read in blocks of 400,000 pulses, and running sums give the cone around
+every gap in a block at once, so it does not matter how many there are.
+
+- **Attitude is optional, and tried both ways.** A head at 100 turns/s does not notice the
+  platform's motion; at 10 turns/s it must be taken out first. `survey` keeps whichever way
+  recovers the hidden pulses better.
+- **Emission points are fitted to time and beam direction.** The optics of a RIEGL scanner
+  move the point by 0.2 m within each turn, and a straight line across the sky was up to
+  0.19 m off (1 mm fitted).
+- **The buffer is marked** with a `by_rotation` column. LAD uses a buffer on a moving scan only
+  with it, and on a static scan only without it, so misses an older version invented stay out.
+- `tests/test_rotating_backfill.py` drives a simulated scan whose every pulse is known.
+
 **Large grids invert a block at a time.** `calculateLeafAreaBlock` sizes the
 per-voxel accumulators, and their per-thread copies, to a block of the
 lattice. `_lad_block_cells_limit` tiles when the most they could take

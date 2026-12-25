@@ -121,8 +121,9 @@ export function BackfillMissesPopup({
   );
   const alreadyHasMisses = selectedDataScans.filter(s => s.data?.octree?.hasMisses === true).length;
   const isMoving = (s: Scan) => s.params != null && isMovingScan(s.params);
-  const moving = selectedDataScans.filter(
-    s => s.data?.octree?.hasMisses !== true && isMoving(s)).length;
+  const moving = selectedScans.filter(isMoving).length;
+  const movingNoTimes = selectedDataScans.filter(
+    s => s.data?.octree?.hasMisses !== true && isMoving(s) && !missesReconstructable(s)).length;
   // A scan blocked ONLY by a missing scanner position is a different problem from
   // one missing the recovery columns: the user can fix it (set the scan position)
   // rather than having to re-import in another format. Called out separately so
@@ -265,16 +266,27 @@ export function BackfillMissesPopup({
             </div>
           )}
 
-          {(alreadyHasMisses > 0 || unrecoverable > 0 || noOrigin > 0 || moving > 0) && (
+          {moving > 0 && (
+            <div className="text-[10px] text-amber-300 bg-amber-500/5 border border-amber-500/30 rounded px-2 py-1.5" data-testid="backfill-moving-note">
+              <span className="font-medium">Experimental.</span> {moving} selected scan(s) are
+              from a moving platform. Their misses are recovered by following the scanner's
+              rotation, which works for one rotating beam with precise pulse times; if a scan
+              doesn't fit, it is left as it was and you're told why. The results haven't been
+              checked against measured leaf area. A flight that only looks down at the ground
+              doesn't need this: run Leaf Area Density directly.
+            </div>
+          )}
+
+          {(alreadyHasMisses > 0 || unrecoverable > 0 || noOrigin > 0 || movingNoTimes > 0) && (
             <div className="text-[10px] text-amber-300 bg-amber-500/5 border border-amber-500/30 rounded px-2 py-1.5 space-y-1" data-testid="backfill-skip-note">
               {alreadyHasMisses > 0 && (
                 <div>{alreadyHasMisses} selected scan(s) already have sky/miss points — nothing to recover.</div>
               )}
-              {moving > 0 && (
-                <div data-testid="backfill-moving-note">
-                  {moving} selected scan(s) are from a moving platform. Backfill Misses
-                  works only for a scanner that stood still. A flight that looks down at the
-                  ground doesn't need it: run Leaf Area Density directly.
+              {movingNoTimes > 0 && (
+                <div>
+                  {movingNoTimes} selected scan(s) are from a moving platform and have no
+                  per-pulse timestamp, which is what shows the pulses with no return.
+                  Re-import with full-precision GPS times.
                 </div>
               )}
               {noOrigin > 0 && (

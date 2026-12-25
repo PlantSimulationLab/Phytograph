@@ -45,6 +45,7 @@ import lad_mesh
 import lad_scan_store
 import lad_stream
 import miss_store
+import rotating_gapfill
 import open3d_warmup
 from pytexit import py2tex
 
@@ -13412,10 +13413,11 @@ class _LadScanReader:
     # How each row gets its beam origin: exactly one of these is called.
 
     def use_beam_origins(self, scanner_position, shift):
-        """The origins recorded with the returns. A backfilled miss has none of its own:
-        it takes the recorded path's position at its pulse time. Returns how many misses
-        have no pulse time and so were given `scanner_position` instead."""
+        """The origins recorded with the returns. A backfilled miss brings its own, or takes
+        the recorded path's position at its pulse time. Returns how many misses have
+        neither and so were given `scanner_position` instead."""
         import numpy as np
+        own = None if self._buffer is None else self._buffer.get("origins")
         timed = (self._miss_ts is not None and self._buffer.get("timestamp") is not None)
         path = (_recorded_origin_path(self.rows)
                 if timed or (self.flags["multi"] and 'timestamp' in self.labels) else None)
@@ -13426,17 +13428,19 @@ class _LadScanReader:
         def _origins(chunk, times):
             if chunk is not None:
                 origins = chunk.beam_origins()
+            elif own is not None:
+                origins = np.asarray(own, dtype=np.float64)[self._chunk_picked]
             elif timed and path is not None:
                 origins = np.column_stack(
                     [np.interp(times, path[0], path[1][:, k]) for k in range(3)])
             else:
                 origins = np.tile(np.asarray(scanner_position, dtype=np.float64),
-                                  (self._chunk_misses, 1))
+                                  (len(self._chunk_picked), 1))
             return origins if shift is None else origins - shift
 
         self._shift, self._beam_origin = shift, _origins
         self.labels += _ORIGIN_LABELS
-        return 0 if timed and path is not None else len(self._miss_rows)
+        return 0 if own is not None or (timed and path is not None) else len(self._miss_rows)
 
     def use_trajectory(self, trajectory, shift, warnings):
         import numpy as np
@@ -13516,7 +13520,7 @@ class _LadScanReader:
             yield _finish(xyz, columns, directions, chunk)
         for a, b in session_store.iter_ranges(len(self._miss_rows), lad_scan_store.CHUNK_ROWS):
             picked = self._miss_rows[a:b]
-            self._chunk_misses = len(picked)
+            self._chunk_picked = picked
             times = None if self._miss_ts is None else self._miss_ts[a:b]
             yield _finish(
                 np.asarray(self._buffer["positions"], dtype=np.float64)[picked],
@@ -14699,15 +14703,17 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
                 # as its own pulse; a moving one keeps them for the
                 # trajectory join (see `_lad_labels_vals`).
                 _moves = scan_entry.trajectory is not None or lad_src.beam_origins is not None
-                _misses = None if _moves else lad_src.backfilled_misses
-                if _moves and lad_src.backfilled_misses is not None:
-                    # Made before Backfill refused moving scans, or before a trajectory
-                    # was attached.
+                _misses = lad_src.backfilled_misses
+                if _misses is not None and _moves != ("by_rotation" in _misses):
+                    # Recovered as if the scanner stood still (by an older version, or
+                    # before a trajectory was attached), or the other way round.
+                    _misses = None
+                if _moves and _misses is None and lad_src.backfilled_misses is not None:
                     warnings.append(
                         f"Scan '{getattr(scan_entry, 'label', None) or os.path.basename(scan_entry.file_path or '') or scan_idx + 1}' "
                         "is from a moving platform, so the sky/miss points Backfill Misses "
-                        "recovered for it were left out: most of them are beams that were "
-                        "never fired.")
+                        "recovered for it as a stationary scan were left out: most of them "
+                        "are beams that were never fired. Run Backfill Misses again.")
                 reader = _LadScanReader(
                     _session_scan_rows(lad_src, _del_outside),
                     strip_rounded_timestamps=not _moves,
@@ -14865,8 +14871,9 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
                             "error": f"Scan '{cull_name}' is from a moving platform and has no "
                                      "sky/miss points. It can do without them only if it looks "
                                      "down at the ground, and "
-                                     + ("some of its beams through the voxel grid do not. Import "
-                                        "a version of the scan that contains its sky/miss points."
+                                     + ("some of its beams through the voxel grid do not. Run "
+                                        "Backfill Misses on it first, or import a version of "
+                                        "the scan that contains its sky/miss points."
                                         if len(beams) else "none of its beams cross the voxel "
                                         "grid. Check that the grid is on the scan."),
                             "warnings": warnings}
@@ -40247,8 +40254,8 @@ class BackfillMissesRequest(BaseModel):
     is the scanner position (per-beam directions are reconstructed from it); the
     optional angular raster (n_theta/n_phi/theta_*/phi_*) sets the scan grid the
     gapfiller reconstructs misses over, falling back to a count-based estimate
-    when omitted. `trajectory` marks a moving-platform scan, which is refused
-    (`_MOVING_BACKFILL_ERROR`); callers send it so that it can be.
+    when omitted. A `trajectory`, or beam origins recorded with the points, marks a
+    moving-platform scan, which is filled by `_do_backfill_rotating` and ignores the raster.
 
     `origin_known` states whether `origin` is a REAL scanner position rather than
     a placeholder. It exists because the two cases are indistinguishable in the
@@ -41157,11 +41164,185 @@ def create_multi_cloud_session(request: CloudSessionCreateRequest, http_request:
 # a simulated platform that moved 50 m and turned, 23,922 true misses came back as 838,939,
 # of which 5,000 were real, with no error.
 _MOVING_BACKFILL_ERROR = (
-    "Backfill Misses works only for a scanner that stood still, and this scan is from a moving "
-    "platform (it has a trajectory or recorded beam origins). For a flight that looks down at "
-    "the ground, Leaf Area Density does not need sky/miss points: run it directly, keeping the "
-    "ground points. For a scan that also sees the sky, import a version that already contains "
-    "its sky/miss points.")
+    "This scan is from a moving platform and has no per-pulse timestamp, so its sky/miss points "
+    "can't be recovered: the times are what show which pulses had no return. Import it with "
+    "its full-precision (64-bit) GPS times.")
+
+
+def _install_misses(sess, buffer, count: int, origin, edit_mark, unrestorable0: int):
+    """Give a session its recovered misses and rebuild their octree. Returns (the error
+    result if the cloud was moved meanwhile, the octree's id)."""
+    import numpy as np
+    with _cloud_session_lock:
+        # A transform during the gapfill: these misses are in the old frame, and
+        # storing them would also clear the flags that make LAD warn. Refused
+        # rather than flagged, because nothing downstream could correct the frame.
+        if edit_mark is not None and sess.geometry_gen != edit_mark.geometry_gen:
+            buffer.discard(_delete_session_store_dir)
+            return ({"backfilled": 0, "miss_count": 0, "has_misses": False,
+                    "scan_origin": list(origin),
+                    "error": "The cloud was moved while its sky/miss points were being "
+                             "recovered; run Backfill again."}, None)
+        replaced = miss_store.as_buffer(sess.backfilled_misses)
+        sess.backfilled_misses = buffer if count > 0 else None
+        # Freshly computed against the current hits — no longer stale, and the
+        # scan origin is now known for the display projection. A crop that landed
+        # during the run keeps its stale flag, as a crop after the run would set it.
+        sess.backfilled_misses_stale = (
+            edit_mark is not None and not np.array_equal(sess.deleted, edit_mark.deleted))
+        sess.backfilled_misses_moved = False
+        if count > 0:
+            # Gap-filling against the CURRENT hits re-creates, as misses, the
+            # pulses whose returns were compacted away or left in another cloud
+            # (target_count places the partly removed ones), so they are no
+            # longer lost: measured 2.4723 vs 2.4676 uncropped after a bake,
+            # against 2.8613 without the re-run. A bake during the run lost hits
+            # this gapfill never saw go, so those stay counted.
+            if edit_mark is None or sess.unrestorable_hit_count == unrestorable0:
+                sess.unrestorable_hit_count = 0
+            sess.miss_octree_origin = list(origin)
+        sess.last_accessed = time.time()
+
+    if replaced is not None:
+        replaced.discard(_delete_session_store_dir)
+    if count == 0:
+        buffer.discard(_delete_session_store_dir)
+
+    # Rebuild the miss octree so the newly recovered sky points stream in (fresh
+    # sha1 → the renderer remounts on the changed cache id). None when count == 0.
+    miss_cache_id = _build_miss_octree(sess, list(origin)) if count > 0 else None
+    with _cloud_session_lock:
+        sess.miss_octree_cache_id = miss_cache_id
+
+    return None, miss_cache_id
+
+
+def _rotating_scan(rows, request, progress) -> "rotating_gapfill.Scan":
+    """A moving scan's returns as pulses in time order. Holds about 30 bytes per return; the
+    points themselves are read a block at a time."""
+    import numpy as np
+    times = np.asarray(rows.columns["timestamp"], dtype=np.float64)
+    keep = np.isfinite(times)
+    if rows.keep is not None:
+        keep &= rows.keep
+    index = np.flatnonzero(keep)
+    times = times[index]
+    if np.any(np.diff(times) < 0):
+        order = np.argsort(times, kind="stable")
+        index, times = index[order], times[order]
+    _cancel_checkpoint(progress)
+    new = np.r_[True, np.diff(times) > 0] if len(times) else np.empty(0, bool)
+
+    stream, attitude_at, origins_at = None, None, None
+    if request.trajectory is not None:
+        from trajectory import origins_for_returns, resolve_pose_at
+        stream = _trajectory_stream(["timestamp"], request.trajectory)
+        _validate_join_coverage(times, np.asarray(stream.t, dtype=np.float64))
+        if len(stream.t) > 1:
+            def attitude_at(t):
+                return resolve_pose_at(stream, t)[1]
+        if rows.beam_origins is None:
+            def origins_at(t):
+                return origins_for_returns(stream, t)
+
+    def _rays(at, t):
+        o = (np.asarray(rows.beam_origins[at], dtype=np.float64) if origins_at is None
+             else origins_at(t))
+        d = np.asarray(rows.positions[at], dtype=np.float64) - o
+        r = np.linalg.norm(d, axis=1)
+        return d / np.maximum(r, 1e-9)[:, None], r, o
+
+    # Returns that share a time must be one pulse's, along one beam.
+    shared = np.flatnonzero(~new)
+    shared = shared[:: max(1, len(shared) // 200_000)]
+    if len(shared):
+        a, b = (_rays(index[k], times[k])[0] for k in (shared - 1, shared))
+        apart = np.linalg.norm(a - b, axis=1) > np.radians(0.5)
+        if apart.mean() > 0.02:
+            raise rotating_gapfill.NotRecoverable(
+                "returns that share a time point in different directions. Either the scanner "
+                "fires several beams at once, which Backfill Misses does not support, or the "
+                "times were rounded on export (re-export them as 64-bit values)")
+    index, times = index[new], times[new]
+    return rotating_gapfill.Scan(times, lambda a, b: _rays(index[a:b], times[a:b]),
+                                 origins_at, attitude_at)
+
+
+def _do_backfill_rotating(sess, request, source, progress=None, n_restored: int = 0,
+                          edit_mark: "Optional[_SessionEditMark]" = None,
+                          unrestorable0: int = 0) -> dict:
+    """`_do_backfill_misses` for a scan from a moving platform (see `rotating_gapfill`).
+    The misses carry `by_rotation`, without which LAD would not use them on such a scan."""
+    import numpy as np
+
+    def _report(start, share, message):
+        def report(fraction):
+            _cancel_checkpoint(progress)
+            if progress is not None:
+                progress(start + share * fraction, message)
+        return report
+
+    origin = [float(v) for v in request.origin]
+    _report(0.0, 0.0, "Reading scan")(0.0)
+    try:
+        scan = _rotating_scan(source.rows, request, progress)
+        found = rotating_gapfill.survey(scan, _report(0.05, 0.6, "Finding empty pulses"))
+    except ValueError as exc:       # NotRecoverable, or a trajectory on another clock
+        return {"backfilled": 0, "miss_count": 0, "has_misses": False,
+                "scan_origin": origin, "already_had_misses": False,
+                "error": f"Could not recover sky/miss points for this moving scan: {exc}."
+                         .replace("..", ".")}
+
+    count, at = found.recovered, 0
+    buffer = miss_store.MissBuffer.create(_session_spill_root(), sess.session_id, count)
+    try:
+        for name, shape, dtype in (
+                ("positions", (count, 3), np.float64), ("directions", (count, 3), np.float32),
+                ("origins", (count, 3), np.float64), ("timestamp", (count,), np.float64),
+                ("by_rotation", (count,), np.uint8)):
+            buffer.allocate(name, shape, dtype)
+        for t, d, o in rotating_gapfill.recover(found, _report(0.65, 0.25, "Storing misses")):
+            part, at = slice(at, at + len(t)), at + len(t)
+            xyz = o + d * _MISS_RAYTRACE_DISTANCE
+            buffer["positions"][part], buffer["origins"][part] = xyz, o
+            buffer["directions"][part] = _directions_from_origin(xyz, o)
+            buffer["timestamp"][part], buffer["by_rotation"][part] = t, 1
+        if at != count:
+            raise RuntimeError(f"{at:,} misses were recovered where {count:,} were counted")
+        if buffer.store is not None:
+            buffer.store.flush()
+        _cancel_checkpoint(progress)
+    except BaseException:
+        buffer.discard(_delete_session_store_dir)
+        raise
+    refused, miss_cache_id = _install_misses(sess, buffer, count, origin, edit_mark, unrestorable0)
+    if refused:
+        return refused
+    _report(1.0, 0.0, "Done")(0.0)
+    warnings = [
+        f"Experimental: sky/miss points were recovered for a moving scan by following the "
+        f"scanner's rotation ({count:,} of {found.missing:,} pulses with no return). Left out: "
+        f"{found.at_ground:,} aimed at the ground close by, which the scanner must have lost, and "
+        f"{found.in_shadow:,} at head angles that almost never return, where the platform is in "
+        "the way or only sky is seen. Leaf area from them has not been checked against "
+        "measured leaves."]
+    if found.unplaced > 0.05 * max(1, found.missing):
+        warnings.append(
+            f"{found.unplaced:,} more pulses with no return could not be placed, because too much "
+            "of the turn around them is empty. Leaf area may read high.")
+    if unrestorable0 > 0:
+        warnings.append(
+            "Points were removed from this cloud for good (a bake, split or extract), and their "
+            "pulses are now taken for sky. Run Backfill Misses on the complete scan instead.")
+    return {
+        "backfilled": count, "miss_count": count, "has_misses": count > 0,
+        "scan_origin": origin, "already_had_misses": False,
+        "miss_octree_cache_id": miss_cache_id, "restored_deleted_hits": int(n_restored),
+        "warnings": warnings,
+        "moving": {"missing": found.missing, "at_ground": found.at_ground,
+                   "in_shadow": found.in_shadow, "unplaced": found.unplaced,
+                   "error_deg": float(np.degrees(found.error_p95))},
+    }
 
 
 def _do_backfill_misses(sess, request, source, progress=None,
@@ -41355,46 +41536,9 @@ def _do_backfill_misses(sess, request, source, progress=None,
         buffer.discard(_delete_session_store_dir)
         raise
 
-    with _cloud_session_lock:
-        # A transform during the gapfill: these misses are in the old frame, and
-        # storing them would also clear the flags that make LAD warn. Refused
-        # rather than flagged, because nothing downstream could correct the frame.
-        if edit_mark is not None and sess.geometry_gen != edit_mark.geometry_gen:
-            buffer.discard(_delete_session_store_dir)
-            return {"backfilled": 0, "miss_count": 0, "has_misses": False,
-                    "scan_origin": list(origin),
-                    "error": "The cloud was moved while its sky/miss points were being "
-                             "recovered; run Backfill again."}
-        replaced = miss_store.as_buffer(sess.backfilled_misses)
-        sess.backfilled_misses = buffer if count > 0 else None
-        # Freshly computed against the current hits — no longer stale, and the
-        # scan origin is now known for the display projection. A crop that landed
-        # during the run keeps its stale flag, as a crop after the run would set it.
-        sess.backfilled_misses_stale = (
-            edit_mark is not None and not np.array_equal(sess.deleted, edit_mark.deleted))
-        sess.backfilled_misses_moved = False
-        if count > 0:
-            # Gap-filling against the CURRENT hits re-creates, as misses, the
-            # pulses whose returns were compacted away or left in another cloud
-            # (target_count places the partly removed ones), so they are no
-            # longer lost: measured 2.4723 vs 2.4676 uncropped after a bake,
-            # against 2.8613 without the re-run. A bake during the run lost hits
-            # this gapfill never saw go, so those stay counted.
-            if edit_mark is None or sess.unrestorable_hit_count == unrestorable0:
-                sess.unrestorable_hit_count = 0
-            sess.miss_octree_origin = list(origin)
-        sess.last_accessed = time.time()
-
-    if replaced is not None:
-        replaced.discard(_delete_session_store_dir)
-    if count == 0:
-        buffer.discard(_delete_session_store_dir)
-
-    # Rebuild the miss octree so the newly recovered sky points stream in (fresh
-    # sha1 → the renderer remounts on the changed cache id). None when count == 0.
-    miss_cache_id = _build_miss_octree(sess, list(origin)) if count > 0 else None
-    with _cloud_session_lock:
-        sess.miss_octree_cache_id = miss_cache_id
+    refused, miss_cache_id = _install_misses(sess, buffer, count, origin, edit_mark, unrestorable0)
+    if refused:
+        return refused
 
     _report(1.0, "Done")
     return {
@@ -41495,7 +41639,9 @@ def backfill_cloud_misses(session_id: str, request: BackfillMissesRequest,
     # refuses them. The returns are then placed through their row/column
     # indices, or by direction on the declared raster.
     # Read from the snapshot with the global lock released.
-    source = _LadScanReader(_session_scan_rows(lad_src, _restore), strip_rounded_timestamps=True)
+    moving = request.trajectory is not None or lad_src.beam_origins is not None
+    source = _LadScanReader(_session_scan_rows(lad_src, _restore),
+                            strip_rounded_timestamps=not moving)
     flags = source.flags
 
     # Already carries real misses (E57 / structured PLY): nothing to recover. A
@@ -41509,8 +41655,16 @@ def backfill_cloud_misses(session_id: str, request: BackfillMissesRequest,
             "already_had_misses": True,
         })
 
-    if request.trajectory is not None or lad_src.beam_origins is not None:
-        raise HTTPException(status_code=400, detail=_MOVING_BACKFILL_ERROR)
+    if moving:
+        if not flags["has_timestamp"]:
+            raise HTTPException(status_code=400, detail=_MOVING_BACKFILL_ERROR)
+        run_id, cancel_event = _new_cancel_token()
+        return _bin_frame_streaming_response(
+            lambda progress: json.dumps(
+                _do_backfill_rotating(sess, request, source, progress=progress,
+                                      n_restored=n_restored, edit_mark=edit_mark,
+                                      unrestorable0=unrestorable0)).encode("utf-8"),
+            request=http_request, cancel_event=cancel_event, run_id=run_id)
 
     # Eligibility: gapfillMisses() reconstructs miss directions from a per-hit
     # timestamp, the native scan-grid row/column indices, or -- for a STATIC

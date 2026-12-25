@@ -635,10 +635,12 @@ class Cloud:
         Run it on the scan as captured, before cropping.
 
         ``scan`` gives the geometry (:class:`~phytograph.Scan` for THIS cloud);
-        ``None`` uses :meth:`Scan.from_cloud`. A scan from a moving platform
-        is refused: a flight that looks down at the ground needs none for
-        ``lad()``, and others can only get them from the file. Returns
-        ``miss_count`` and what was restored."""
+        ``None`` uses :meth:`Scan.from_cloud`. For a scan from a moving platform
+        the scanner's rotation is followed instead (experimental): it needs
+        full-precision pulse times and one rotating beam, and raises with the
+        reason when the scan does not fit. A flight that looks down at the
+        ground needs no misses for ``lad()``. Returns ``miss_count``, what was
+        restored and ``warnings``."""
         from .results import Scan
         scan = scan if scan is not None else Scan.from_cloud(self)
         if scan.cloud is not self and getattr(scan.cloud, "session_id", None) != self.session_id:

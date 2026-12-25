@@ -290,7 +290,7 @@ The rest of the app's LAD workflow:
 | `be.lad(scans, grid, lmax="auto")` | Triangulates first and inverts on that mesh at the backend's Lmax estimate, as the app does. `res.warnings` says when that Lmax is so long it bridges separate leaves; `res.raw["lmax_used"]` says what was used. |
 | `be.leaf_triangulate(scans, grid)` | The Helios leaf triangulation (**Triangulate → Helios**): every candidate triangle, its cell and scan, and the Lmax `estimate`. `tri.filtered(lmax, max_aspect_ratio)` applies a filter; `be.lad(..., mesh=tri)` inverts on it. |
 | `be.check_spacing(scans, grid, lmax=...)` | Compares an Lmax with the point spacing inside the grid and says whether it is likely to bridge leaves. |
-| `cloud.backfill_misses(scan)` | **Backfill Misses**: rebuilds the sky/miss points of a scan that dropped them, from its timestamps or row/column indices. |
+| `cloud.backfill_misses(scan)` | **Backfill Misses**: rebuilds the sky/miss points of a scan that dropped them, from its timestamps or row/column indices. For a moving platform it follows the scanner's rotation (experimental; one rotating beam, 64-bit pulse times). |
 | `be.read_trajectory("flight.sbet")` | A moving platform's trajectory, for `pg.Scan(..., trajectory=...)`: an SBET file, or a text trajectory (`.csv`, `.txt`, `.tsv`, `.traj`; `t x y z qx qy qz qw` or `t x y z roll pitch yaw`, a header naming the columns in any order). |
 | `pg.Grid.fit(clouds, n=(nx, ny, nz))`, `be.snap_grid(grid, dtm)` | A grid around the clouds, and the same grid with each column following the ground of a `dem()` result. |
 | `res.profile()`, `res.export(folder, format=...)` | The **LAD Profile** window (per-height LAD and the LAI), and the LAD export: `csv`, `tif`, `vox` or the `txt` summary. |

@@ -8302,8 +8302,8 @@ export default function PointCloudViewer({
             setBackfillProgress({ label: `${prefix}${msg}`, value });
           }, 100);
         };
-        // A moving-platform scan is not eligible and never gets here. Its trajectory
-        // is sent all the same, because it is what the backend refuses one by.
+        // What makes the backend follow the scanner's rotation instead of rebuilding
+        // the scan as seen from one fixed point.
         const trajectory = p?.trajectory ? poseStreamToWire(shiftPoseStream(p.trajectory, ws)) : undefined;
         // Bring the octree into the geometry's frame FIRST.
         //

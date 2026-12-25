@@ -1,0 +1,10 @@
+<?xml version="1.0"?>
+<!-- A scanner driven under a canopy with LAD 2.0 and G(theta) 0.5. See generate.py. -->
+<helios>
+<scan>
+  <filename> drive.xyz </filename>
+  <ASCII_format> x y z timestamp </ASCII_format>
+  <origin> 0.000000 0.000000 1.000000 </origin>
+  <size> 250 120 </size>
+</scan>
+</helios>

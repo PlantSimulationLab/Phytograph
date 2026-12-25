@@ -710,12 +710,12 @@ def test_session_to_lad_arrays_gives_timeless_misses_distinct_sentinels(stub_pyh
 
 
 # ---------------------------------------------------------------------------
-# Moving platforms are refused: the reconstruction measures every direction from
-# one fixed point, and invents misses for a scan that has none.
+# Moving platforms never reach Helios's gap-fill, which measures every direction from one
+# fixed point and invented misses for them (see test_rotating_backfill.py for what they get).
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("how", ["trajectory", "beam_origins"])
-def test_a_moving_scan_is_refused_and_left_alone(stub_pyhelios, how):
+def test_a_moving_scan_never_reaches_helios(stub_pyhelios, how):
     sess = _make_session(
         _TS_POSITIONS, {"timestamp": [1.0, 2.0, 3.0]},
         [{"slug": "timestamp", "label": "Timestamp"}])
@@ -727,10 +727,8 @@ def test_a_moving_scan_is_refused_and_left_alone(stub_pyhelios, how):
     else:
         sess.beam_origins = np.array([[0.0, 0, 10], [10, 0, 10], [20, 0, 10]])
     _register(sess)
-    with pytest.raises(main.HTTPException) as exc:
-        _call(sess.session_id, origin=[0, 0, 10], **kwargs)
-    assert exc.value.status_code == 400
-    assert "moving" in exc.value.detail and "already contains its sky/miss points" in exc.value.detail
+    result = _call(sess.session_id, origin=[0, 0, 10], **kwargs)
+    assert "it has too few pulses" in result["error"] and result["miss_count"] == 0
     assert stub_pyhelios.instances == [] and sess.backfilled_misses is None
 
 

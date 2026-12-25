@@ -37,21 +37,8 @@ timestamp, no row/column grid and no scan parameters, misses **can't** be
 recovered. Set the scan's parameters, or re-import the scan in a format that
 keeps misses (E57 / structured PLY).
 
-!!! warning "Moving-platform scans can't be backfilled"
-
-    Backfill Misses works only for a scanner that stood still. It rebuilds the scan
-    pattern as seen from one fixed point, which a drone, vehicle or backpack scan
-    doesn't have, and the misses it would produce are mostly invented. A scan with a
-    [trajectory](../concepts/scans.md#moving-platform-scans) or recorded beam origins is
-    refused, and Leaf Area Density won't use misses an earlier version backfilled on
-    one.
-
-    **A flight that looks down at the ground doesn't need this tool.** What passes through
-    the canopy comes back from the ground, so [Leaf Area
-    Density](estimate-leaf-area-density.md#moving-platform-scans) runs on it as it is. The
-    pulses missing from such a scan are ones the scanner lost, not beams that passed
-    through. A moving scan that also sees the sky has to contain its sky/miss points when
-    you import it.
+A scan from a moving platform is handled differently: see
+[Moving-platform scans](#moving-platform-scans).
 
 Timestamps only help if they tell pulses apart. If the GPS time was rounded on
 export (for example stored as a 32-bit float), several pulses share one time,
@@ -118,6 +105,49 @@ You can also trigger backfill from the **Leaf Area Density** dialog: when a
 selected scan has no misses, Compute is disabled and a banner offers a
 one-click **Backfill Misses** button. See
 [Estimate leaf area density](estimate-leaf-area-density.md).
+
+## Moving-platform scans
+
+!!! warning "Experimental"
+
+    The recovered beams have been checked on two real scans, but the leaf area they lead to
+    has not been checked against measured leaves.
+
+A **flight that only looks down at the ground doesn't need this tool.** What passes through
+the canopy comes back from the ground, so [Leaf Area
+Density](estimate-leaf-area-density.md#moving-platform-scans) runs on it as it is, and
+Backfill Misses says so and stops.
+
+A scan that also sees the sky, from a vehicle, backpack or low drone, does need its misses.
+Phytograph finds them by **following the scanner's rotation**: it reads the steady pulse
+clock from the timestamps, finds the pulses with no return, and works out where each was
+aimed from the returns before and after it. The scan needs:
+
+- a **[trajectory](../concepts/scans.md#moving-platform-scans)** or recorded beam origins;
+- a **per-pulse timestamp** at full precision (64-bit);
+- a scanner with **one rotating beam**. Scanners that fire several beams at once (Ouster,
+  Velodyne, Hesai) aren't supported. If your system has two scanners, export each to its own
+  file;
+- the platform's **orientation** in the trajectory, if the scanner turns slowly. At 100
+  turns a second it makes no difference; at 10, the platform tilts within a single turn;
+- the **complete scan**. Points cropped, thinned or filtered out before import look like
+  pulses that passed through.
+
+Before it recovers anything, Phytograph hides some of the scan's own pulses and works them
+out again. If they don't come back in the right place, or the scan doesn't fit in some other
+way, it stops, tells you why, and leaves the scan as it was.
+
+**Not every pulse without a return passed through to the sky**, and counting the others as if
+they had would make leaf area read low. Two kinds are left out, and the summary says how many:
+
+- Pulses **aimed at ground within 25 m**. They should have come back, so the scanner lost them.
+- Pulses at **head angles that return less than once in 500 pulses**, or that mostly hit the
+  platform itself, because the platform is in the way. Angles that see only open sky for the
+  whole scan are left out too, which changes little: they cross next to no leaves.
+
+On a real scan from a drone flying low under pines, whose scanner records its empty pulses,
+leaf area from the recovered misses was within 4% of that from the recorded ones. Leaving all
+of them out read about 20% high.
 
 ## Notes
 

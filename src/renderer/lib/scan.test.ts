@@ -236,6 +236,7 @@ describe('the declared-raster route (static scan, no timestamp / grid)', () => {
   it('does not exist for a moving platform or a non-raster pattern', () => {
     const moving = withParams({ trajectory: { t: [0, 1] } as never });
     expect(hasDeclaredRaster(moving)).toBe(false);
+    expect(missReconSources(moving).preferred).toBe(null);
     expect(isBackfillEligible(moving)).toBe(false);
     expect(hasDeclaredRaster(withParams({ pattern: 'spinning_multibeam' }))).toBe(false);
     expect(hasDeclaredRaster(withParams({ pattern: 'risley_prism' }))).toBe(false);
@@ -258,12 +259,17 @@ describe('isBackfillEligible', () => {
       makeScanWithColumns(['row_index', 'column_index'], { withOrigin: true }))).toBe(true);
   });
 
-  it('is false for a moving platform, however good the columns are', () => {
-    // Reconstructed from one fixed point, a moving scan's misses are mostly invented.
-    const still = makeScanWithColumns(['timestamp', 'row_index', 'column_index'], { withOrigin: true });
-    const moving = { ...still, params: { ...DEFAULT_SCAN_PARAMETERS, trajectory: { t: [0, 1] } as never } };
-    expect(isBackfillEligible({ ...moving, params: { ...moving.params, trajectory: undefined } })).toBe(true);
-    expect(isBackfillEligible(moving)).toBe(false);
+  it('takes a moving platform only by its pulse times', () => {
+    // A row/column grid describes a scan from one fixed point.
+    const withColumns = (columns: string[], trajectory?: unknown) => ({
+      ...makeScanWithColumns(columns, { withOrigin: true }),
+      params: { ...DEFAULT_SCAN_PARAMETERS, trajectory: trajectory as never },
+    });
+    const path = { t: [0, 1] };
+    expect(isBackfillEligible(withColumns(['row_index', 'column_index']))).toBe(true);
+    expect(isBackfillEligible(withColumns(['row_index', 'column_index'], path))).toBe(false);
+    expect(isBackfillEligible(withColumns(['timestamp', 'row_index', 'column_index'], path))).toBe(true);
+    expect(missReconSources(withColumns(['timestamp'], path)).preferred).toBe('timestamp');
   });
 
   it('is false without a scanner origin, however good the columns are', () => {

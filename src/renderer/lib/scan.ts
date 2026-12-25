@@ -279,7 +279,10 @@ export function missReconSources(
   const hasTimestamp = slugs.has(MISS_RECON_TIMESTAMP);
   const hasGrid = MISS_RECON_GRID.every((s) => slugs.has(s));
   const hasRaster = hasDeclaredRaster(scan);
-  const preferred = hasTimestamp ? 'timestamp' : hasGrid ? 'grid' : hasRaster ? 'raster' : null;
+  const moving = scan.params != null && isMovingScan(scan.params);
+  const preferred = hasTimestamp ? 'timestamp'
+    : moving ? null
+    : hasGrid ? 'grid' : hasRaster ? 'raster' : null;
   return { hasTimestamp, hasGrid, hasRaster, preferred };
 }
 
@@ -344,16 +347,16 @@ export function missingMultiReturnColumns(scan: WithData): string[] {
 // garbage. There is no partial credit here — without the true origin the answer
 // is wrong, so this is a hard gate rather than a warning.
 //
-// A MOVING PLATFORM IS NEVER ELIGIBLE. The backend reconstructs the scan pattern as
-// seen from one fixed point, which a moving scan does not have, and it invented
-// hundreds of thousands of misses for one. The backend refuses it too.
+// A MOVING PLATFORM NEEDS PULSE TIMES. Its misses are recovered by following the
+// head's rotation from pulse to pulse (backend-api/rotating_gapfill.py); a row/column
+// grid describes a scan from one fixed point, which it does not have. Whether the scan
+// really rotates steadily, only the run can tell, and it stops with the reason if not.
 export function isBackfillEligible(
   scan: { data?: PointCloudData; params?: ScanParameters },
 ): boolean {
   return (
     scan.data != null &&
     scan.data.octree?.hasMisses !== true &&
-    !(scan.params != null && isMovingScan(scan.params)) &&
     missesReconstructable(scan) &&
     scanHasKnownOrigin(scan)
   );

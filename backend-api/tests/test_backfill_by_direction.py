@@ -174,7 +174,7 @@ def test_moving_scan_without_columns_is_still_refused(level_scan):
     with pytest.raises(main.HTTPException) as exc:
         _backfill("bf-moving", trajectory=traj, **RASTER)
     assert exc.value.status_code == 400
-    assert "moving platform" in str(exc.value.detail)
+    assert "moving platform and has no per-pulse timestamp" in str(exc.value.detail)
 
 
 def test_heading_reaches_the_placement():

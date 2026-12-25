@@ -121,7 +121,7 @@ def test_a_moving_scan_that_looks_up_still_needs_misses(monkeypatch):
     result = _run(monkeypatch, _flight(down=False), multi=False)
     assert not result["success"] and result["cells"] == []
     assert result["error"].startswith("Scan 'Flight 1' is from a moving platform and has no sky/miss")
-    assert "Backfill" not in result["error"]
+    assert "Run Backfill Misses on it first" in result["error"]
 
 
 @pytest.mark.parametrize("how", ["trajectory", "origins"])

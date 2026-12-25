@@ -587,8 +587,10 @@ export function LADPopup({
   // those we can recover (run Backfill Misses) and those we can't (no timestamp /
   // grid — re-import a miss-retaining format).
   const needsBackfill = selectedScans.filter(s => s.data?.octree?.hasMisses !== true);
-  const recoverable = needsBackfill.filter(s => isBackfillEligible(s));
   const movingWithoutMisses = needsBackfill.filter(s => s.params != null && isMovingScan(s.params));
+  const movingRecoverable = movingWithoutMisses.filter(s => isBackfillEligible(s));
+  const recoverable = needsBackfill.filter(
+    s => isBackfillEligible(s) && !movingWithoutMisses.includes(s));
   const unrecoverable = needsBackfill.filter(
     s => !isBackfillEligible(s) && !movingWithoutMisses.includes(s));
 
@@ -1396,12 +1398,23 @@ export function LADPopup({
                 </div>
               )}
               {movingWithoutMisses.length > 0 && (
-                <div data-testid="lad-moving-no-misses">
+                <div className="flex items-center justify-between gap-2">
+                  <span data-testid="lad-moving-no-misses">
                   {movingWithoutMisses.length === 1 ? 'A selected scan is' : `${movingWithoutMisses.length} selected scans are`}{' '}
                   from a moving platform and {movingWithoutMisses.length === 1 ? 'has' : 'have'} no sky/miss
                   points. A flight that looks down at the ground doesn't need them: its ground
                   returns are the beams that passed through, so keep the ground in the scan. A
-                  scan that also sees the sky can't be run without them.
+                  scan that also sees the sky needs them: recover them first (experimental).
+                  </span>
+                  {onBackfill && movingRecoverable.length > 0 && (
+                    <button
+                      data-testid="lad-backfill-moving-button"
+                      onClick={() => { onBackfill(movingRecoverable.map(s => s.id), new Set(selectedScanIds)); onClose(); }}
+                      className="shrink-0 px-2 py-1 text-[10px] rounded font-medium bg-amber-600 hover:bg-amber-500 text-white"
+                    >
+                      Backfill Misses
+                    </button>
+                  )}
                 </div>
               )}
               {unrecoverable.length > 0 && (

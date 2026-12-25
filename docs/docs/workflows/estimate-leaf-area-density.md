@@ -570,9 +570,10 @@ voxel grid point more than 10° below the horizon, and tells you it did.
   real flight, leaving out 10% of the pulses changed leaf area index by 0.1%, while
   counting them as beams that passed through cut it by more than half.
 
-A moving scan that also sees the sky, such as one from a vehicle or backpack, has to
-contain its sky/miss points when you import it, because
-[Backfill Misses](backfill-misses.md) works only for a scanner that stood still.
+A moving scan that also sees the sky, such as one from a vehicle or backpack, needs its
+sky/miss points. If the file doesn't contain them, [Backfill
+Misses](backfill-misses.md#moving-platform-scans) can recover them for a scanner with one
+rotating beam (experimental).
 
 **Clock alignment matters.** The return timestamps and the trajectory must use the
 **same clock**. If they don't overlap in time (a common cause: a LAS recorded in *GPS
