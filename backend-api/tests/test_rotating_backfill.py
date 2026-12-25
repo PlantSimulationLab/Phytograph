@@ -19,15 +19,16 @@ LAD, G = 0.8, 0.5                       # canopy from z = 3 to 5 over ground at 
 SHADOW = (np.radians(60), np.radians(80))       # head angles the platform blocks, looking up
 
 
-def _drive(turns=50.0, rate=50_000, seconds=8.0, sway=0.0, seed=0, lost=0.01):
-    """The scan: `sway` is the platform's roll in degrees, once a second."""
+def _drive(turns=50.0, rate=50_000, seconds=8.0, sway=0.0, seed=0, lost=0.01, roll=0.0):
+    """The scan. The platform pitches by `sway` degrees once a second, which tilts the head's
+    axis, and rolls by `roll` about it every two seconds, which does not."""
     rng = np.random.default_rng(seed)
     n = int(rate * seconds)
     t = 5000.0 + np.arange(n) / rate
     s = t - t[0]
     o = np.column_stack([1.0 * s - 4, 0.2 * np.sin(s), 1.5 + 0.02 * np.sin(5 * s)])
     q = Rotation.from_euler("xyz", np.column_stack(
-        [0 * s, sway * np.sin(2 * np.pi * s), 5 + 2 * np.sin(0.5 * s)]), degrees=True)
+        [roll * np.sin(np.pi * s), sway * np.sin(2 * np.pi * s), 5 + 2 * np.sin(0.5 * s)]), degrees=True)
     angle = 2 * np.pi * turns * s
     lean = np.radians(3)                # beams lie on a cone, not quite a plane
     body = np.column_stack([np.full(n, np.sin(lean)), np.cos(lean) * np.cos(angle),
@@ -48,11 +49,11 @@ def _drive(turns=50.0, rate=50_000, seconds=8.0, sway=0.0, seed=0, lost=0.01):
     return dict(t=t, o=o, q=q.as_quat(), d=d, r=r, hit=np.isfinite(r), blocked=blocked, lost=lost)
 
 
-def _trajectory(f, step=100):
+def _trajectory(f, step=100, until=np.inf):
     return main.PoseStream(poses=[
         main.PoseSample(t=float(f["t"][i]), **dict(zip(("x", "y", "z"), map(float, f["o"][i]))),
                         **dict(zip(("qx", "qy", "qz", "qw"), map(float, f["q"][i]))))
-        for i in range(0, len(f["t"]), step)])
+        for i in range(0, len(f["t"]), step) if f["t"][i] <= until])
 
 
 @pytest.fixture(autouse=True)
@@ -80,10 +81,11 @@ def _session(f, how, keep=None, **over):
     return sess
 
 
-def _backfill(f, how):
+def _backfill(f, how, **trajectory):
     import asyncio
     response = main.backfill_cloud_misses("drive", main.BackfillMissesRequest(
-        origin=[0, 0, 1.5], trajectory=_trajectory(f) if how == "trajectory" else None), None)
+        origin=[0, 0, 1.5],
+        trajectory=_trajectory(f, **trajectory) if how == "trajectory" else None), None)
 
     async def _read():
         return b"".join([c if isinstance(c, bytes) else c.encode()
@@ -182,6 +184,116 @@ def test_level_beams_under_the_canopy_are_not_taken_for_lost_ones():
     o, a = np.tile([0.0, 5.0, 1.5], (3, 1)), np.radians([1.0, -2.0, -20.0])
     d = np.column_stack([np.cos(a), 0 * a, np.sin(a)])
     assert ground.is_met(o, d).tolist() == [False, False, True]
+
+
+def _elsewhere(f, r, lost=0.0, seed=1):
+    """The drive's beams with other ranges, `lost` of the returns dropped and no shadow."""
+    gone = np.isfinite(r) & (np.random.default_rng(seed).random(len(r)) < lost)
+    r = np.where(gone, np.inf, r)
+    return {**f, "r": r, "hit": np.isfinite(r), "lost": gone,
+            "blocked": np.zeros(len(r), bool)}
+
+
+def test_pulses_lost_far_above_the_ground_are_not_taken_for_sky():
+    """From 40 m up no beam meets the ground within reach. Every pulse lost on the way down came
+    back as one that passed through, and leaf area fell by 7%."""
+    pytest.importorskip("pyhelios")
+    f = _drive()
+    f["o"] = f["o"] + [0, 0, 38.5]
+    z, dz = f["o"][:, 2], f["d"][:, 2]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ground = np.where(dz < -1e-3, -z / dz, np.inf)
+        leaf = (5 - z) / dz + np.random.default_rng(2).exponential(1 / (LAD * G), len(z))
+        r = np.where(dz < -1e-3, np.where(leaf < (3 - z) / dz, leaf, ground), np.inf)
+        hill = 100 / np.abs(f["d"][:, 1])           # on either side, up to 70 m
+    r = np.where((hill < r) & (np.abs(z + hill * dz - 35) < 35), hill, r)
+    f = _elsewhere(f, r, lost=0.04)
+    grid = dict(center=[0, 0, 4], size=[6, 20, 2], nx=1, ny=2, nz=1)
+    sess = _session(f, "origins")
+    direct = [c["lad"] for c in _lad(f, "origins", grid)["cells"]]
+    assert "error" not in _backfill(f, "origins")
+    m = sess.backfilled_misses
+    d = (m["positions"] - m["origins"]) / 1001
+    assert d[:, 2].min() > np.sin(np.radians(-10.01))
+    np.testing.assert_allclose([c["lad"] for c in _lad(f, "origins", grid)["cells"]], direct,
+                               rtol=0.01)
+
+
+def test_open_sky_beside_a_hedge_is_not_taken_for_the_platform():
+    """Most head angles see only sky. Left out as the platform's, they made the hedge's top read
+    26% too dense."""
+    pytest.importorskip("pyhelios")
+    f = _drive()
+    near, far = np.zeros(len(f["t"])), np.full(len(f["t"]), np.inf)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        for axis, (a, b) in ((1, (2.0, 4.0)), (2, (0.0, 3.0))):
+            u, v = ((k - f["o"][:, axis]) / f["d"][:, axis] for k in (a, b))
+            near, far = np.maximum(near, np.minimum(u, v)), np.minimum(far, np.maximum(u, v))
+        ground = np.where(f["d"][:, 2] < -1e-3, -f["o"][:, 2] / f["d"][:, 2], np.inf)
+    leaf = near + np.random.default_rng(2).exponential(1 / (LAD * G), len(near))
+    r = np.where((far > near) & (leaf < far), leaf, ground)
+    f = _elsewhere(f, np.where(r > 60, np.inf, r))
+    grid = dict(center=[0, 3, 2], size=[6, 2, 4], nx=1, ny=1, nz=2)
+    truth = _session(f, "origins", np.ones(len(near), bool), extras={"is_miss": ~f["hit"]})
+    truth.positions = np.where(f["hit"][:, None], truth.positions, f["o"] + 1001 * f["d"])
+    expected = [c["lad"] for c in _lad(f, "origins", grid)["cells"]]
+    _session(f, "origins")
+    result = _backfill(f, "origins")
+    assert result["moving"]["in_shadow"] == 0
+    assert [w for w in result["warnings"] if "taken for open sky" in w]
+    np.testing.assert_allclose([c["lad"] for c in _lad(f, "origins", grid)["cells"]], expected,
+                               rtol=0.03)
+
+
+@pytest.mark.parametrize("scan", [dict(turns=50, seconds=1.9), dict(turns=10, seconds=9),
+                                  dict(roll=5)], ids=["short", "slow", "rolling"])
+def test_the_platforms_shadow_is_found(scan):
+    f = _drive(**scan)
+    sess = _session(f, "trajectory")
+    result = _backfill(f, "trajectory")
+    at = np.rint((sess.backfilled_misses["timestamp"] - f["t"][0]) * 50_000).astype(int)
+    assert f["blocked"][at].mean() < 0.001
+    assert not [w for w in result["warnings"] if "without the platform's orientation" in w]
+
+
+def test_without_orientation_the_user_is_told_what_cannot_be_seen():
+    f = _drive(roll=5)
+    _session(f, "origins")
+    assert [w for w in _backfill(f, "origins")["warnings"]
+            if "without the platform's orientation" in w and "read low" in w]
+
+
+@pytest.mark.parametrize("removed", [0.0, 0.05, 0.1])
+def test_a_scan_with_returns_removed(removed):
+    f = _drive(seconds=4)
+    keep = f["hit"] & (np.random.default_rng(3).random(len(f["t"])) >= removed)
+    sess = _session(f, "origins", keep)
+    result = _backfill(f, "origins")
+    told = [w for w in result.get("warnings", []) if "import the complete scan" in w]
+    if removed == 0.1:
+        assert "Points were probably removed" in result["error"] and sess.backfilled_misses is None
+    else:
+        assert "error" not in result and bool(told) == (removed > 0)
+
+
+def test_legs_in_view_are_not_mistaken_for_removed_points():
+    """They take part of the returns at some angles; removing points takes some at all."""
+    f = _drive(seconds=4)
+    angle = np.degrees(2 * np.pi * 50 * (f["t"] - f["t"][0])) % 360
+    legs = (np.abs(angle - 250) < 15) & (np.random.default_rng(4).random(len(angle)) < 0.6)
+    _session(f, "origins", f["hit"] & ~legs)
+    result = _backfill(f, "origins")
+    assert "error" not in result and result["moving"]["ground_empty"] < 0.05
+
+
+def test_nothing_is_recovered_beyond_the_trajectory():
+    """There every pulse would take the last pose: up to 4.6 degrees off."""
+    f = _drive()
+    end = f["t"][0] + 7.75
+    sess = _session(f, "trajectory")
+    result = _backfill(f, "trajectory", until=end)
+    assert result["miss_count"] > 0 and sess.backfilled_misses["timestamp"].max() <= end
+    assert [w for w in result["warnings"] if "of the returns were recorded before the trajectory" in w]
 
 
 def test_a_slow_head_needs_the_platforms_attitude():

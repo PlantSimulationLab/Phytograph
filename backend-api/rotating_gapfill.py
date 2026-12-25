@@ -9,7 +9,7 @@ pulses hidden in arcs of up to 160 degrees came back within 0.16 degrees), but a
 drone's at 10. Where a trajectory gives one, `survey` tries both ways and keeps the better.
 
 Not every pulse without a return passed through to the sky:
-  * one aimed at ground close by should have come back, so the scanner lost it;
+  * one aimed down, or at ground close by, should have come back: the scanner lost it;
   * at some head angles the platform itself is in the way, turn after turn.
 Both are left out. Counting them as transmitted would push leaf area density down.
 
@@ -32,15 +32,21 @@ MAX_ERROR = np.radians(0.5)     # and never more than this
 MIN_SPREAD = 0.005              # a cone fit needs an arc of about 80 degrees
 GROUND_REACH_M = 25.0           # a pulse that meets the ground within this should return
 GROUND_CELL_M = 1.0
-MAX_GROUND_EMPTY = 0.25         # more than this of them empty: returns were removed
-# Head angles the platform blocks. Only those with next to no returns from beyond it: leaving
-# out the empty pulses of an angle whose leaf hits stay in the cloud makes the leaves it sees
-# look too dense (27% in one voxel, with a margin of 2 degrees around a simulated shadow).
+LOOKS_DOWN = np.sin(np.radians(-10))    # as should any pulse aimed lower than this
+STEEP = np.sin(np.radians(-30))         # and these at any range a scanner is flown at
+WARN_GROUND_EMPTY = 0.05        # share of such pulses without a return: complete scans have
+MAX_GROUND_EMPTY = 0.10         # 1-4%, and more means that returns were removed
+# Head angles are counted in slots. Those that never return are blocked by the platform or see
+# only open sky, and both mistakes are costly: a mast taken for sky made leaves behind it read
+# 74% too thin, and sky taken for a mast made the top of a hedge read 26% too dense. A run of
+# them is the platform's when it holds returns off the platform, or is aimed at the ground, or
+# has a sharp edge on both sides, where a canopy thins out. Only such slots are left out, with
+# no margin: dropping the empty pulses of an angle whose leaf hits stay in the cloud makes
+# those leaves read too dense (27%).
 SLOTS = 1440
-BLOCKED_SHARE = 0.002           # of its pulses returned from beyond the platform
-MIN_BLOCK_TURNS = 100           # turns needed to say so
+BLOCKED_SHARE = 0.002           # "never": of its pulses returned from beyond the platform
+MIN_SLOT_PULSES = 20            # needed to say so
 PLATFORM_M = 0.6                # a return nearer than this is the platform itself
-LOOKS_DOWN = np.sin(np.radians(-10))
 _NEEDS_ATTITUDE = (". A scanner that turns slowly needs the platform's orientation: attach a "
                    "trajectory that has it")
 
@@ -84,7 +90,10 @@ class Survey:
     at_ground: int = 0
     in_shadow: int = 0
     recovered: int = 0
+    never: int = 0              # of the recovered, those at angles that never return
+    never_up: Optional[tuple] = None        # and between which elevations, in degrees
     ground_empty: float = 0.0
+    slots_judged: bool = True   # enough pulses at each head angle to look for the platform
 
 
 # --- the clock and the head --------------------------------------------------------------
@@ -95,6 +104,10 @@ def pulse_clock(times: np.ndarray):
     if len(step) < 1000:
         return None, 0.0
     period = float(np.median(step[step < 1.5 * np.percentile(step, 10)]))
+    # The median of steps that float64 rounds (1 MHz in GPS seconds) is off by up to 1%.
+    n = np.round(step / period)
+    near = n < 20
+    period = float(step[near].sum() / n[near].sum())
     n = step / period
     near = n < 200
     return period, float(np.mean(np.abs(n[near] - np.round(n[near])) < 0.15))
@@ -346,6 +359,48 @@ class Ground:
         return met
 
 
+def _should_return(ground: Ground, origins, directions):
+    met = directions[:, 2] < LOOKS_DOWN
+    rest = np.flatnonzero(~met & (directions[:, 2] < 0))
+    met[rest] = ground.is_met(origins[rest], directions[rest])
+    return met
+
+
+def _platform(returned, on_platform, empty, met):
+    """(slots the platform blocks, other slots that never return), from each slot's returns
+    beyond and off the platform, its empty pulses, and those that should have returned."""
+    fired = returned + on_platform + empty
+    used = np.flatnonzero(fired >= MIN_SLOT_PULSES)     # in order round the head
+    blocked, sky = np.zeros(SLOTS, bool), np.zeros(SLOTS, bool)
+    share = returned[used] / fired[used]
+    own = on_platform[used] > returned[used]
+    never = own | (share < BLOCKED_SHARE)
+    if not never.any() or never.all():
+        blocked[used[own]] = True
+        sky[used[never & ~own]] = True
+        return blocked, sky
+    n = len(used)
+    start = int(np.argmin(never))                       # a slot that returns, to unroll from
+    order = (start + np.arange(n)) % n
+    edge = np.diff(np.r_[0, never[order].astype(int), 0])
+
+    def sharp(rows):
+        """Whether returns are back to normal at once, going out along `rows`: the first
+        slot may be blocked in part, so it is not asked."""
+        near, far = share[rows[1:4]], share[rows[4:13]]
+        return len(far) and far.mean() > 10 * BLOCKED_SHARE and near.mean() > 0.5 * far.mean()
+
+    for a, b in zip(np.flatnonzero(edge == 1), np.flatnonzero(edge == -1)):
+        run = order[a:b]
+        rows = used[run]
+        out = [order[(a - 1 - np.arange(13)) % n], order[(b + np.arange(13)) % n]]
+        if own[run].any() or met[rows].sum() > 0.5 * empty[rows].sum() or all(map(sharp, out)):
+            blocked[rows] = True
+        else:
+            sky[rows] = True
+    return blocked, sky
+
+
 def _slots(reference, axis, directions, travel):
     """Each pulse's head angle as a slot number: the angle about `axis` from the direction
     `reference`, which is fixed to the platform (None: the direction of travel)."""
@@ -370,7 +425,7 @@ def _turns(block: _Block, a: int, b: int, rate: float):
 
 def _empty_pulses(found: Survey, progress) -> Iterator[tuple]:
     """Every empty pulse that can be placed, a part at a time: (times, directions, emission
-    points, slots, whether it meets the ground)."""
+    points, slots, whether it should have returned)."""
     scan = found.scan
     at, count, _long = gaps(scan.times, found.period, found.rate)
     n = len(scan.times)
@@ -391,7 +446,7 @@ def _empty_pulses(found: Survey, progress) -> Iterator[tuple]:
              else block.origins(lo, a, a + 1, hi, rel, gap, d))
         keep = usable[gap]
         t, d, o, slot = t[keep], d[keep], o[keep], slot[keep]
-        yield t, d, o, slot, found.ground.is_met(o, d)
+        yield t, d, o, slot, _should_return(found.ground, o, d)
 
 
 def survey(scan: Scan, progress: Callable = lambda fraction: None) -> Survey:
@@ -437,8 +492,7 @@ def survey(scan: Scan, progress: Callable = lambda fraction: None) -> Survey:
     ground = Ground(low, high)
     found = Survey(period, rate, 0, ground, (0.0, 0.0, 1.0), p95, scan)
     returned, on_platform = np.zeros(SLOTS, np.int64), np.zeros(SLOTS, np.int64)
-    level, first = 0, True
-    turns = 0
+    steep_back, level, first = np.zeros(SLOTS, np.int64), 0, True
     for block, a, b in _blocks(scan, rate, period):
         progress(0.3 * a / n)
         rows, turn, axis, travel, usable = _turns(block, a, b, rate)
@@ -455,7 +509,7 @@ def survey(scan: Scan, progress: Callable = lambda fraction: None) -> Survey:
         near = r[ok] < PLATFORM_M
         returned += np.bincount(slot[~near], minlength=SLOTS)
         on_platform += np.bincount(slot[near], minlength=SLOTS)
-        turns += int(usable.sum())
+        steep_back += np.bincount(slot[~near & (d[ok][:, 2] < STEEP)], minlength=SLOTS)
     ground.finish()
     if level < 0.01 * n:
         raise NotRecoverable(
@@ -465,30 +519,48 @@ def survey(scan: Scan, progress: Callable = lambda fraction: None) -> Survey:
     _at, count, too_long = gaps(times, period, rate)
     found.missing = int(count.sum())
     empty, met = np.zeros(SLOTS, np.int64), np.zeros(SLOTS, np.int64)
-    for _t, _d, _o, slot, hits in _empty_pulses(found, lambda f: progress(0.3 + 0.7 * f)):
+    low, high = np.full(SLOTS, 1.0), np.full(SLOTS, -1.0)       # of the pulses kept, if it is
+    steep, nearby = np.zeros(SLOTS, np.int64), np.zeros(SLOTS, np.int64)
+    for _t, d, o, slot, should in _empty_pulses(found, lambda f: progress(0.3 + 0.7 * f)):
         empty += np.bincount(slot, minlength=SLOTS)
-        met += np.bincount(slot[hits], minlength=SLOTS)
+        met += np.bincount(slot[should], minlength=SLOTS)
+        np.minimum.at(low, slot[~should], d[~should, 2])
+        np.maximum.at(high, slot[~should], d[~should, 2])
+        steep += np.bincount(slot[d[:, 2] < STEEP], minlength=SLOTS)
+        surely = should & ~(d[:, 2] < STEEP)
+        surely[surely] = ground.is_met(o[surely], d[surely])
+        nearby += np.bincount(slot[surely], minlength=SLOTS)
     found.unplaced = found.missing - int(empty.sum()) + too_long
-    if turns >= MIN_BLOCK_TURNS:
-        fired = returned + on_platform + empty
-        found.blocked = (fired > 0) & ((returned < BLOCKED_SHARE * fired)
-                                       | (on_platform > returned))
+    found.blocked, never = _platform(returned, on_platform, empty, met)
+    never &= empty > met
+    found.slots_judged = bool(np.median((returned + on_platform + empty)[empty > 0])
+                              >= MIN_SLOT_PULSES) if empty.any() else True
     found.in_shadow = int(empty[found.blocked].sum())
     found.at_ground = int(met[~found.blocked].sum())
     found.recovered = int(empty.sum()) - found.in_shadow - found.at_ground
+    found.never = int((empty - met)[never].sum())
+    if found.never:
+        found.never_up = tuple(np.degrees(np.arcsin([low[never].min(), high[never].max()])))
 
-    # Pulses aimed at ground close by nearly all return. If many did not, the returns were
-    # taken out of the file, and the rest of the gaps are not empty pulses either.
-    came_back = 0
-    for a in np.linspace(0, max(0, n - 20_000), 20).astype(int):
-        d, _r, o = scan.rays(a, min(n, a + 20_000))
-        came_back += int(ground.is_met(o, d).sum())
-    came_back *= n / min(n * 20, 400_000)
-    found.ground_empty = found.at_ground / max(1.0, found.at_ground + came_back)
+    # Pulses aimed at the ground nearly all return. If many did not, returns were taken out of
+    # the file, and the rest of the gaps are not empty pulses either. Removing points thins
+    # every head angle and the platform's legs only some, so the median angle is what counts.
+    aimed = steep + steep_back
+    judged = (aimed >= MIN_SLOT_PULSES) & ~found.blocked
+    if judged.sum() >= 20:
+        found.ground_empty = float(np.median(steep[judged] / aimed[judged]))
+    else:                       # the head does not look steeply down: all of them together
+        came_back = sampled = 0
+        for a in np.unique(np.linspace(0, max(0, n - 20_000), 20).astype(int)):
+            d, _r, o = scan.rays(a, min(n, a + 20_000))
+            came_back += int(((d[:, 2] < STEEP) | ground.is_met(o, d)).sum())
+            sampled += len(d)
+        gone = int((steep + nearby)[~found.blocked].sum())
+        found.ground_empty = gone / max(1.0, gone + came_back * n / max(1, sampled))
     if found.ground_empty > MAX_GROUND_EMPTY:
         raise NotRecoverable(
             f"{found.ground_empty:.0%} of the pulses aimed at the ground close by have no "
-            "return, where a complete scan has 1-2%. Points were probably removed (cropped, "
+            "return, where a complete scan has 1-4%. Points were probably removed (cropped, "
             "thinned or filtered) before import, and those pulses would be taken for sky. "
             "Import the complete scan")
     return found

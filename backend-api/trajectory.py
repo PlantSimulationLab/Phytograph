@@ -155,11 +155,20 @@ def resolve_pose_at(stream: PoseStream, t_query: np.ndarray):
     # Clamp queries to the sampled span; Slerp rejects out-of-range times.
     tq = np.clip(t_query, stream.t[0], stream.t[-1])
 
+    # Only the poses around the queries: reading all of a long trajectory took a quarter of a
+    # second a call (30 min at 200 Hz), and Backfill Misses calls over a thousand times.
+    a, b = 0, m
+    if n:
+        a = max(0, int(np.searchsorted(stream.t, tq.min(), side="right")) - 1)
+        b = min(m, int(np.searchsorted(stream.t, tq.max(), side="left")) + 1)
+        a, b = min(a, m - 2), max(b, a + 2)
+    t, near = stream.t[a:b], stream.pos[a:b]
+
     # Linear position interpolation, component-wise.
-    pos = np.column_stack([np.interp(tq, stream.t, stream.pos[:, c]) for c in range(3)])
+    pos = np.column_stack([np.interp(tq, t, near[:, c]) for c in range(3)])
 
     # SLERP attitude. scipy's Slerp picks the shorter arc and handles the bracket.
-    slerp = Slerp(stream.t, Rotation.from_quat(stream.quat))
+    slerp = Slerp(t, Rotation.from_quat(stream.quat[a:b]))
     quat = slerp(tq).as_quat()
 
     return pos, quat

@@ -942,6 +942,9 @@ every gap in a block at once, so it does not matter how many there are.
 - **Emission points are fitted to time and beam direction.** The optics of a RIEGL scanner
   move the point by 0.2 m within each turn, and a straight line across the sky was up to
   0.19 m off (1 mm fitted).
+- **Blocked or open sky is judged by the edges** of each run of head angles that never return
+  (`_platform`). Calling a mast sky, or sky a mast, was wrong by 74% and 26% in the voxels
+  behind it. It needs the attitude: without one a rolling platform smears the edges.
 - **The buffer is marked** with a `by_rotation` column. LAD uses a buffer on a moving scan only
   with it, and on a static scan only without it, so misses an older version invented stay out.
 - `tests/test_rotating_backfill.py` drives a simulated scan whose every pulse is known.

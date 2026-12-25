@@ -14724,7 +14724,9 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
                 # them; a transform moved its positions but not its beam directions.
                 if reader.uses_buffer:
                     scan_flags["misses_stale"] = lad_src.backfilled_misses_stale
-                    scan_flags["misses_moved"] = lad_src.backfilled_misses_moved
+                    # A moving scan's directions are worked out again from the moved points.
+                    scan_flags["misses_moved"] = (lad_src.backfilled_misses_moved
+                                                  and not _moves)
                 n_deleted_in_grid = int(_del_inside.sum())
                 if _mrc is not None and "probe" in _mrc:
                     _mrc_floor_src = lad_src
@@ -41169,9 +41171,11 @@ _MOVING_BACKFILL_ERROR = (
     "its full-precision (64-bit) GPS times.")
 
 
-def _install_misses(sess, buffer, count: int, origin, edit_mark, unrestorable0: int):
+def _install_misses(sess, buffer, count: int, origin, edit_mark, unrestorable0: int,
+                    replaces_lost: bool = True):
     """Give a session its recovered misses and rebuild their octree. Returns (the error
-    result if the cloud was moved meanwhile, the octree's id)."""
+    result if the cloud was moved meanwhile, the octree's id). `replaces_lost`: pulses whose
+    points are gone from the cloud for good came back as misses."""
     import numpy as np
     with _cloud_session_lock:
         # A transform during the gapfill: these misses are in the old frame, and
@@ -41198,7 +41202,8 @@ def _install_misses(sess, buffer, count: int, origin, edit_mark, unrestorable0: 
             # longer lost: measured 2.4723 vs 2.4676 uncropped after a bake,
             # against 2.8613 without the re-run. A bake during the run lost hits
             # this gapfill never saw go, so those stay counted.
-            if edit_mark is None or sess.unrestorable_hit_count == unrestorable0:
+            if replaces_lost and (
+                    edit_mark is None or sess.unrestorable_hit_count == unrestorable0):
                 sess.unrestorable_hit_count = 0
             sess.miss_octree_origin = list(origin)
         sess.last_accessed = time.time()
@@ -41217,7 +41222,7 @@ def _install_misses(sess, buffer, count: int, origin, edit_mark, unrestorable0: 
     return None, miss_cache_id
 
 
-def _rotating_scan(rows, request, progress) -> "rotating_gapfill.Scan":
+def _rotating_scan(rows, request, progress, warnings: list) -> "rotating_gapfill.Scan":
     """A moving scan's returns as pulses in time order. Holds about 30 bytes per return; the
     points themselves are read a block at a time."""
     import numpy as np
@@ -41237,8 +41242,20 @@ def _rotating_scan(rows, request, progress) -> "rotating_gapfill.Scan":
     if request.trajectory is not None:
         from trajectory import origins_for_returns, resolve_pose_at
         stream = _trajectory_stream(["timestamp"], request.trajectory)
-        _validate_join_coverage(times, np.asarray(stream.t, dtype=np.float64))
-        if len(stream.t) > 1:
+        span = np.asarray(stream.t, dtype=np.float64)
+        try:
+            _validate_join_coverage(times, span)
+        except ValueError as exc:
+            raise rotating_gapfill.NotRecoverable(str(exc)) from exc
+        if len(span) > 1:
+            # Beyond its ends every pulse would be given the last pose.
+            inside = (times >= span[0]) & (times <= span[-1])
+            if not inside.all():
+                warnings.append(
+                    f"{1 - inside.mean():.1%} of the returns were recorded before the trajectory "
+                    "starts or after it ends. No sky/miss points were recovered there.")
+                index, times = index[inside], times[inside]
+                new = np.r_[True, np.diff(times) > 0] if len(times) else np.empty(0, bool)
             def attitude_at(t):
                 return resolve_pose_at(stream, t)[1]
         if rows.beam_origins is None:
@@ -41284,10 +41301,11 @@ def _do_backfill_rotating(sess, request, source, progress=None, n_restored: int 
 
     origin = [float(v) for v in request.origin]
     _report(0.0, 0.0, "Reading scan")(0.0)
+    warnings: List[str] = []
     try:
-        scan = _rotating_scan(source.rows, request, progress)
+        scan = _rotating_scan(source.rows, request, progress, warnings)
         found = rotating_gapfill.survey(scan, _report(0.05, 0.6, "Finding empty pulses"))
-    except ValueError as exc:       # NotRecoverable, or a trajectory on another clock
+    except rotating_gapfill.NotRecoverable as exc:
         return {"backfilled": 0, "miss_count": 0, "has_misses": False,
                 "scan_origin": origin, "already_had_misses": False,
                 "error": f"Could not recover sky/miss points for this moving scan: {exc}."
@@ -41315,17 +41333,37 @@ def _do_backfill_rotating(sess, request, source, progress=None, n_restored: int 
     except BaseException:
         buffer.discard(_delete_session_store_dir)
         raise
-    refused, miss_cache_id = _install_misses(sess, buffer, count, origin, edit_mark, unrestorable0)
+    refused, miss_cache_id = _install_misses(sess, buffer, count, origin, edit_mark, unrestorable0,
+                                             replaces_lost=False)
     if refused:
         return refused
     _report(1.0, 0.0, "Done")(0.0)
-    warnings = [
+    warnings.insert(0, (
         f"Experimental: sky/miss points were recovered for a moving scan by following the "
         f"scanner's rotation ({count:,} of {found.missing:,} pulses with no return). Left out: "
-        f"{found.at_ground:,} aimed at the ground close by, which the scanner must have lost, and "
-        f"{found.in_shadow:,} at head angles that almost never return, where the platform is in "
-        "the way or only sky is seen. Leaf area from them has not been checked against "
-        "measured leaves."]
+        f"{found.at_ground:,} aimed down or at the ground close by, which the scanner must have "
+        f"lost, and {found.in_shadow:,} at head angles the platform seems to block. Leaf area "
+        "from them has not been checked against measured leaves."))
+    if found.ground_empty > rotating_gapfill.WARN_GROUND_EMPTY:
+        warnings.append(
+            f"{found.ground_empty:.0%} of the pulses aimed at the ground close by have no return, "
+            "where a complete scan has 1-4%. If points were removed before import, their pulses "
+            "are now taken for sky and leaf area will read low: import the complete scan.")
+    if found.never:
+        lo, hi = found.never_up
+        warnings.append(
+            f"{found.never:,} of the recovered points are at head angles that never return "
+            f"({lo:.0f} to {hi:.0f} degrees above the horizon) and were taken for open sky. If "
+            "part of the platform is there, leaf area behind it will read low.")
+    if found.scan.attitude_at is None:
+        warnings.append(
+            "The scan was read without the platform's orientation, so if the platform rolls, "
+            "parts of it that block the scanner's view upward can't be told from open sky, and "
+            "leaf area behind them will read low. A trajectory with orientation avoids this.")
+    if not found.slots_judged:
+        warnings.append(
+            "The scan has too few turns of the scanner to tell which head angles the platform "
+            "blocks. Leaf area behind the platform will read low.")
     if found.unplaced > 0.05 * max(1, found.missing):
         warnings.append(
             f"{found.unplaced:,} more pulses with no return could not be placed, because too much "
@@ -41341,6 +41379,7 @@ def _do_backfill_rotating(sess, request, source, progress=None, n_restored: int 
         "warnings": warnings,
         "moving": {"missing": found.missing, "at_ground": found.at_ground,
                    "in_shadow": found.in_shadow, "unplaced": found.unplaced,
+                   "never_return": found.never, "ground_empty": round(found.ground_empty, 4),
                    "error_deg": float(np.degrees(found.error_p95))},
     }
 

@@ -128,10 +128,14 @@ aimed from the returns before and after it. The scan needs:
 - a scanner with **one rotating beam**. Scanners that fire several beams at once (Ouster,
   Velodyne, Hesai) aren't supported. If your system has two scanners, export each to its own
   file;
-- the platform's **orientation** in the trajectory, if the scanner turns slowly. At 100
-  turns a second it makes no difference; at 10, the platform tilts within a single turn;
+- the platform's **orientation** in the trajectory, if you have it. A scanner that turns
+  slowly can't be recovered without it, because at 10 turns a second the platform tilts within
+  a single turn. A fast one (100 turns a second) can, but parts of the platform that block
+  its view upward may then be mistaken for open sky;
 - the **complete scan**. Points cropped, thinned or filtered out before import look like
-  pulses that passed through.
+  pulses that passed through. Phytograph judges this by the pulses aimed steeply down at the
+  ground, nearly all of which come back in a complete scan: it warns when more than 5% are missing and
+  refuses the scan above 10%.
 
 Before it recovers anything, Phytograph hides some of the scan's own pulses and works them
 out again. If they don't come back in the right place, or the scan doesn't fit in some other
@@ -140,10 +144,15 @@ way, it stops, tells you why, and leaves the scan as it was.
 **Not every pulse without a return passed through to the sky**, and counting the others as if
 they had would make leaf area read low. Two kinds are left out, and the summary says how many:
 
-- Pulses **aimed at ground within 25 m**. They should have come back, so the scanner lost them.
-- Pulses at **head angles that return less than once in 500 pulses**, or that mostly hit the
-  platform itself, because the platform is in the way. Angles that see only open sky for the
-  whole scan are left out too, which changes little: they cross next to no leaves.
+- Pulses **aimed more than 10° down, or at ground within 25 m**. They should have come back, so
+  the scanner lost them.
+- Pulses at **head angles the platform blocks**. An angle counts as blocked if it returns less
+  than once in 500 pulses and there is a sign of the platform there: returns from within
+  0.6 m, no returns even toward the ground, or a sharp edge on both sides. (Leaves thin out
+  toward the edge of a canopy; a mast doesn't.)
+
+Other angles that never return are taken for open sky, and a warning gives their elevations. If
+you know the platform is there, leaf area behind it will read low.
 
 On a real scan from a drone flying low under pines, whose scanner records its empty pulses,
 leaf area from the recovered misses was within 4% of that from the recorded ones. Leaving all
