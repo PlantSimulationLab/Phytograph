@@ -273,11 +273,13 @@ class TestSyntheticScanTimestampFloat64:
     def test_export_emits_float64_timestamp_column(self):
         sid, sess = self._make_session(_synthetic_scan_r())
         try:
-            entry = main.HeliosScanEntry(origin=[0.0, 0.0, 5.0], session_id=sid)
-            xyz, labels, vals = main._resolve_scan_export_arrays(entry, include_misses=True)
-            assert "timestamp" in labels, "export must carry the timestamp column"
-            ts_col = vals[:, labels.index("timestamp")]
-            assert ts_col.dtype == np.float64
+            entry = main.ScanExportEntry(origin=[0.0, 0.0, 5.0], session_id=sid)
+            columns = main._helios_ascii_columns(
+                entry, main._resolve_scan_for_format(entry, include_misses=True))
+            printed = {token: [fmt % v for v in values] for token, values, fmt in columns}
+            assert "timestamp" in printed, "export must carry the timestamp column"
+            # What a reader gets back from the text, not just what was in memory.
+            ts_col = np.array(printed["timestamp"], dtype=np.float64)
             # Full precision survived to the exported column.
             assert len(np.unique(ts_col)) == _N
             np.testing.assert_allclose(np.sort(ts_col), _GPS_TIMES, rtol=0, atol=0)

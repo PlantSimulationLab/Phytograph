@@ -151,12 +151,13 @@ class TestExportedFilesCarryIntensity:
             rgb, np.rint(_COLORS.astype(np.float64) / 65535.0 * 255.0), atol=1)
 
 
-class TestResolveScanExportArrays:
-    """The XML-bundle path has its own resolver and had the same intensity gap."""
+class TestHeliosBundleColumns:
+    """The XML bundle picks its own columns and had the same intensity gap."""
 
     def test_intensity_is_among_the_exported_columns(self, session):
-        xyz, labels, vals = main._resolve_scan_export_arrays(
-            _entry(session.session_id), True)
-        assert "intensity" in labels, labels
-        np.testing.assert_allclose(
-            vals[:, labels.index("intensity")], _INTEN.astype(np.float64))
+        entry = _entry(session.session_id)
+        columns = main._helios_ascii_columns(
+            entry, main._resolve_scan_for_format(entry, True))
+        values = {token: v for token, v, _fmt in columns}
+        assert "intensity" in values, list(values)
+        np.testing.assert_allclose(values["intensity"], _INTEN.astype(np.float64))

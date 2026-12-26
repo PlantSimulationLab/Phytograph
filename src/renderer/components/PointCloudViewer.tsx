@@ -1805,12 +1805,16 @@ export default function PointCloudViewer({
     importWarnings: string[] = [],
   ): Promise<void> => {
     if (heliosScans.length === 0 && grids.length === 0) return;
-    // Create voxel-grid meshes from any <grid> blocks first — they're
-    // independent of scans (top-level siblings) and need no wizard, so a
-    // grid-only XML still produces objects. Each grid maps onto a voxel
-    // box: center → position, size → scale, Nx/Ny/Nz → gridSubdivisions,
-    // rotation (deg about z) → mesh z-rotation.
-    grids.forEach((g, i) => {
+    // Create voxel-grid meshes from any <grid> blocks. They're independent of
+    // scans (top-level siblings), so a grid-only XML still produces objects.
+    // Each grid maps onto a voxel box: center → position, size → scale,
+    // Nx/Ny/Nz → gridSubdivisions, rotation (deg about z) → mesh z-rotation.
+    //
+    // `shift` is the global shift the scans' points are imported with: a grid is
+    // placed in that stored frame, and the XML's centers are world coordinates
+    // like its points, so a georeferenced grid has to move with them.
+    const addGrids = (shift: readonly [number, number, number]) => grids.forEach((g, i) => {
+      const center = { x: g.center.x - shift[0], y: g.center.y - shift[1], z: g.center.z - shift[2] };
       // A terrain-following ("snapped") grid round-trips its per-column offsets via
       // <columnOffsets>. Reattach them as gridGroundSnap so the imported grid renders
       // terrain-following exactly as exported. The snap has no DEM in this scene, so
@@ -1824,7 +1828,7 @@ export default function PointCloudViewer({
             keptMask: g.keptMask ?? new Uint8Array(g.subdivisions.x * g.subdivisions.y).fill(1),
             demMeshId: 'imported',
             safetyFraction: 0,
-            signature: gridSnapSignature(g.center, g.size, g.subdivisions, g.rotationDeg),
+            signature: gridSnapSignature(center, g.size, g.subdivisions, g.rotationDeg),
           }
         : undefined;
       importMesh(
@@ -1839,13 +1843,14 @@ export default function PointCloudViewer({
           ...(gridGroundSnap ? { gridGroundSnap } : {}),
         },
         {
-          position: { ...g.center },
+          position: center,
           scale: { ...g.size },
           rotation: { x: 0, y: 0, z: g.rotationDeg },
         },
       );
     });
     if (heliosScans.length === 0) {
+      addGrids([0, 0, 0]);
       showToast({ title: `Imported ${grids.length} grid(s)`, type: 'success' });
       return;
     }
@@ -1935,6 +1940,7 @@ export default function PointCloudViewer({
             inputs.map(input => ({ input, asciiFormat: input.asciiFormatHint ?? null, columnPlan: null, categoricalSlugs: [], continuousSlugs: [], droppedSlugs: [], keptSlugs: [], worldShift: null, units: 'm' as const, trajectory: null }));
         if (!results) return; // user canceled the wizard
       }
+      addGrids(results!.find(r => r.worldShift)?.worldShift ?? [0, 0, 0]);
 
       // Phase 3: build the Scans. Wizard results carry data; params-only
       // scans are added as-is.

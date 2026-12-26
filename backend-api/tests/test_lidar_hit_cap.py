@@ -74,10 +74,12 @@ def test_every_native_cloud_fed_hits_has_its_cap_raised():
     src = open(main.__file__, encoding="utf-8").read()
     assert len(re.findall(r"\.reserveHitPoints\(", src)) == 1, "reserve through _reserve_hits"
     # The synthetic scan is the exception: it streams, and never holds more than a chunk.
-    # LAD streams too, and reserves in _StoredBeams when that is switched off.
+    # LAD streams too, and reserves in _StoredBeams when that is switched off. The XML
+    # bundle's cloud holds scan geometry only: its points are written without Helios.
     for m in re.finditer(r"^( *)cloud = LiDARCloud\(\)$", src, re.M):
         body = re.split(r"\n(?:async )?def ", src[m.end():], maxsplit=1)[0]
-        assert re.search(r"_raise_hit_cap\(|_reserve_hits\(|_load_triangulation_scan\(|_StoredBeams\(", body), \
+        assert re.search(r"_raise_hit_cap\(|_reserve_hits\(|_load_triangulation_scan\(|_StoredBeams\("
+                         r"|_write_helios_bundle\(", body), \
             f"main.py:{src[:m.start()].count(chr(10)) + 1} builds a cloud under Helios's default cap"
 
 

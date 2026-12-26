@@ -773,7 +773,9 @@ mode is still checked when you switch back to **Data only**.
   [sky/miss points](../reference/file-formats.md#skymiss-points), so the
   imported clouds can drive parameter-dependent analyses (leaf area density,
   Helios triangulation) again. It is the round-trip-faithful path for synthetic
-  and edited scans.
+  and edited scans. Points, scanner origins and grids are written in true world
+  coordinates (a [global shift](../reference/file-formats.md#large-projected-coordinates)
+  is added back), and GPS times keep every digit.
 - **Data only** — writes just the per-scan data files, no XML, and reveals a
   **Format** chooser: `LAS`, `LAZ`, `PLY`, `XYZ`, `CSV`, `TXT`, `E57`, or
   `PTX`. Use this to round-trip a scan into any supported format for another

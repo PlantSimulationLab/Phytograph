@@ -17053,120 +17053,6 @@ _SCAN_EXPORT_SCALAR_COLUMNS = ['is_miss', 'timestamp', 'target_index',
                                'target_count', 'intensity']
 
 
-def _resolve_scan_export_arrays(scan_entry, include_misses: bool):
-    """Resolve a scan entry to (xyz float64 (N,3), labels list[str],
-    vals float64 (N,k)|None) for native export — translation applied, edits
-    honored, all standard scalar columns preserved.
-
-    Mirrors the LAD resolver's source precedence (live session → inline points →
-    source file), but surfaces the full _SCAN_EXPORT_SCALAR_COLUMNS set rather
-    than only the LAD subset, and optionally drops miss rows.
-    """
-    import numpy as np
-
-    origin = scan_entry.origin
-    if len(origin) != 3:
-        raise ValueError(f"Origin must have 3 elements, got {len(origin)}")
-
-    # Build a slug -> (N,) getter for whichever source backs this scan, matching
-    # the LAD path: session (honors deletions) → inline columns → source file.
-    sess = _resolve_scan_session(scan_entry, "The export")
-
-    if sess is not None:
-        with _cloud_session_lock:
-            keep = ~sess.deleted
-            xyz = np.ascontiguousarray(sess.positions[keep], dtype=np.float64)
-            extras = {k: v[keep] for k, v in sess.extras.items()}
-            # Prefer the dedicated float64 timestamps field over the float32 extra
-            # so GPS-magnitude times export at full precision. Subset by the same
-            # `keep`; guard on length so a stale/misaligned field falls back.
-            ts64 = (np.asarray(sess.timestamps, dtype=np.float64)[keep]
-                    if sess.timestamps is not None
-                    and sess.timestamps.shape[0] == sess.positions.shape[0]
-                    else None)
-            # Same story as `timestamp`: intensity has its own session field and is
-            # kept OUT of `extras` by `_LAS_STD_DIMS_SKIP`, so without this the
-            # `intensity` entry of `_SCAN_EXPORT_SCALAR_COLUMNS` never resolved for
-            # a session-backed cloud and the XML bundle exported without it.
-            inten64 = (np.asarray(sess.intensity, dtype=np.float64)[keep]
-                       if getattr(sess, 'intensity', None) is not None
-                       and sess.intensity.shape[0] == sess.positions.shape[0]
-                       else None)
-        def _get(slug):
-            if slug == 'timestamp' and ts64 is not None:
-                return ts64
-            if slug == 'intensity' and inten64 is not None:
-                return inten64
-            return np.asarray(extras[slug]) if slug in extras else None
-    elif scan_entry.points:
-        xyz = np.ascontiguousarray(
-            np.asarray(scan_entry.points, dtype=np.float64)[:, :3])
-        _inline_cols = scan_entry.scalar_columns or {}
-        _inline_n = xyz.shape[0]
-        def _get(slug):
-            return (np.asarray(_inline_cols[slug])
-                    if slug in _inline_cols and len(_inline_cols[slug]) == _inline_n
-                    else None)
-    elif scan_entry.file_path:
-        if not os.path.isfile(scan_entry.file_path):
-            raise ValueError(f"Scan file not found: {scan_entry.file_path}")
-        xyz, _, _ = _load_pointcloud_arrays(
-            scan_entry.file_path, scan_entry.ascii_format)
-        xyz = np.ascontiguousarray(np.asarray(xyz, dtype=np.float64)[:, :3])
-        col_map = _read_scan_columns_from_file(
-            scan_entry.file_path, scan_entry.ascii_format)
-        def _get(slug):
-            return col_map.get(slug)
-    else:
-        raise ValueError("Scan entry has no points, file_path, or session_id")
-
-    # Apply translation so the exported coordinates match what the user sees.
-    t = getattr(scan_entry, 'translation', None)
-    if t is not None:
-        tt = np.asarray(t, dtype=np.float64)
-        if tt.shape != (3,):
-            raise ValueError(f"translation must be [tx, ty, tz]; got {t!r}")
-        xyz = xyz + tt
-
-    # Decide which scalar columns to emit, and in what order. When the caller
-    # supplied an explicit `columns` list (from the export modal), honor it (minus
-    # x/y/z, which are written as geometry); otherwise fall back to every standard
-    # scalar column the scan carries, in canonical order.
-    chosen = getattr(scan_entry, 'columns', None)
-    if chosen:
-        wanted = [s for s in chosen if s not in ('x', 'y', 'z')]
-    else:
-        wanted = list(_SCAN_EXPORT_SCALAR_COLUMNS)
-    # When misses are being written, the `is_miss` sentinel MUST travel with them
-    # regardless of the modal's column picker: a file with miss rows but no flag
-    # column loses every signal the importer keys off (no is_miss, and a bare
-    # ASCII_format like "x y z timestamp" carries no target_index either), so the
-    # far-field points re-import as real returns. Force it in (front, before the
-    # other scalars) so the round-trip survives.
-    if include_misses and _MISS_SLUG not in wanted:
-        wanted = [_MISS_SLUG] + wanted
-    labels: List[str] = []
-    cols: list = []
-    for slug in wanted:
-        col = _get(slug)
-        if col is not None and len(col) == xyz.shape[0]:
-            labels.append(slug)
-            cols.append(np.asarray(col, dtype=np.float64))
-
-    # Optionally drop miss rows (and then the now-uniform is_miss column).
-    if not include_misses and 'is_miss' in labels:
-        mi = labels.index('is_miss')
-        keep_rows = np.asarray(cols[mi]) == 0
-        xyz = xyz[keep_rows]
-        cols = [c[keep_rows] for c in cols]
-        # Drop the is_miss column entirely — every surviving row is a return.
-        labels.pop(mi)
-        cols.pop(mi)
-
-    vals = np.column_stack(cols).astype(np.float64) if cols else None
-    return xyz, labels, vals
-
-
 # The geometry / color slugs handled specially by the multi-format writer; all
 # other requested slugs are treated as named scalar columns.
 _DATA_GEOMETRY_SLUGS = ('x', 'y', 'z')
@@ -17233,7 +17119,8 @@ def _resolve_scan_for_format(scan_entry, include_misses: bool, force_slugs: tupl
             if (getattr(sess, 'intensity', None) is not None
                     and sess.intensity.shape[0] == sess.positions.shape[0]):
                 intensity = np.asarray(sess.intensity, dtype=np.float64)[keep]
-            # Prefer the float64 timestamps field (see _resolve_scan_export_arrays).
+            # Prefer the dedicated float64 timestamps field over a float32 extra, so
+            # GPS-magnitude times export at full precision.
             ts64 = (np.asarray(sess.timestamps, dtype=np.float64)[keep]
                     if sess.timestamps is not None
                     and sess.timestamps.shape[0] == sess.positions.shape[0]
@@ -17290,8 +17177,7 @@ def _resolve_scan_for_format(scan_entry, include_misses: bool, force_slugs: tupl
               if chosen else list(_SCAN_EXPORT_SCALAR_COLUMNS))
     # Force the `is_miss` sentinel into the export when misses are written, even
     # if the modal's column picker dropped it — otherwise the miss rows ship with
-    # no flag column and re-import as far-field returns (see the matching note in
-    # _resolve_scan_export_arrays).
+    # no flag column and re-import as far-field returns.
     if include_misses and _MISS_SLUG not in wanted:
         wanted = [_MISS_SLUG] + wanted
     # Structured formats need their columns regardless of the picker, exactly as
@@ -17324,6 +17210,85 @@ def _resolve_scan_for_format(scan_entry, include_misses: bool, force_slugs: tupl
     return {"positions": xyz, "colors": colors, "intensity": intensity,
             "scalars": scalars, "ordered": ordered, "world_shift": world_shift,
             "gps_time_encoding": gps_time_encoding}
+
+
+def _helios_ascii_columns(scan_entry, resolved: dict) -> "list[tuple[str, np.ndarray, str]]":
+    """(token, values, printf format) for every column after x y z of a Helios
+    bundle's data file, in the order the modal asked for.
+
+    The formats round-trip the values. Helios's own writer prints 6 significant
+    digits, which put every GPS time within a second or more on one value, so
+    LAD saw a scan as a single pulse.
+    """
+    n = resolved["positions"].shape[0]
+    chosen = getattr(scan_entry, "columns", None)
+    colors = resolved["colors"]
+    available: dict = {}
+    if resolved["intensity"] is not None:
+        available["intensity"] = resolved["intensity"]
+    available.update(resolved["scalars"])
+    if chosen:
+        wanted = [c for c in chosen if c not in _DATA_GEOMETRY_SLUGS]
+    else:
+        wanted = list(_SCAN_EXPORT_SCALAR_COLUMNS)
+        # A session always has a color array; all black means the source had none.
+        if colors is not None and np.any(colors > 0):
+            wanted = list(_DATA_COLOR_SLUGS) + wanted
+    # Columns the resolver adds regardless of the picker (the miss flag).
+    wanted = [c for c in resolved["ordered"] if c not in wanted] + wanted
+
+    out = []
+    for slug in wanted:
+        if slug in _DATA_COLOR_SLUGS:
+            if colors is not None:
+                channel = colors[:, _DATA_COLOR_SLUGS.index(slug)]
+                out.append((f"{slug}255", np.clip(np.rint(channel * 255.0), 0, 255), "%d"))
+            continue
+        col = available.get(slug)
+        if col is None or len(col) != n:
+            continue
+        values, fmt = _export_value_format(np.asarray(col))
+        if fmt == "%.17g" and np.array_equal(
+                values, values.astype(np.float32).astype(np.float64), equal_nan=True):
+            fmt = "%.9g"        # a float32 column: 9 digits already round-trip it
+        out.append((slug, values, fmt))
+    return out
+
+
+# Rows formatted per `%` call of the Helios data-file writer. The call holds the
+# GIL, so it is kept short enough that other requests are not held up by it.
+_HELIOS_ASCII_CHUNK_ROWS = 20_000
+
+
+def _write_helios_ascii(path: str, xyz: np.ndarray, columns, progress=None) -> None:
+    """Write one scan's data file of a Helios bundle: a `# x y z ...` header, then
+    space-separated rows. `progress(fraction, message)` doubles as the cancel poll."""
+    n = xyz.shape[0]
+    row = " ".join(["%.6f"] * 3 + [fmt for _t, _v, fmt in columns]) + "\n"
+    with open(path, "w", encoding="ascii", newline="\n") as fh:
+        fh.write("# " + " ".join(["x", "y", "z"] + [t for t, _v, _f in columns]) + "\n")
+        for start in range(0, n, _HELIOS_ASCII_CHUNK_ROWS):
+            stop = min(start + _HELIOS_ASCII_CHUNK_ROWS, n)
+            block = np.column_stack(
+                [xyz[start:stop]] + [np.asarray(v[start:stop], dtype=np.float64)
+                                     for _t, v, _f in columns])
+            fh.write(row * (stop - start) % tuple(block.ravel().tolist()))
+            if progress is not None:
+                progress(stop / n, f"writing {stop:,} / {n:,} points")
+
+
+def _set_scan_origins_in_helios_xml(xml_path: str, origins: list) -> None:
+    """Replace each <scan> block's <origin>, by position, with full-precision
+    numbers. exportScans() prints 6 significant digits, which moves a UTM scanner
+    by meters. A block without one (per-pulse origin columns) is left alone."""
+    with open(xml_path, "r") as fh:
+        text = fh.read()
+    blocks = text.split("</scan>")
+    for i, origin in enumerate(origins[:len(blocks) - 1]):
+        value = " ".join(repr(float(v)) for v in origin)
+        blocks[i] = re.sub(r"<origin>[^<]*</origin>", f"<origin>{value}</origin>", blocks[i])
+    with open(xml_path, "w") as fh:
+        fh.write("</scan>".join(blocks))
 
 
 def _write_scan_to_bytes(resolved: dict, fmt: str, base: str, progress=None) -> tuple:
@@ -18449,7 +18414,6 @@ def _do_scan_export_xml(request: "ScanExportRequest", base: str,
     instead of being base64'd back to the renderer.
     """
     import tempfile
-    import math as _math
 
     try:
         from pyhelios import LiDARCloud
@@ -18458,19 +18422,38 @@ def _do_scan_export_xml(request: "ScanExportRequest", base: str,
 
     cloud = LiDARCloud()
     cloud.disableMessages()
-    _raise_hit_cap(cloud, 0)   # every scan goes into this one cloud
-    total_points = 0
-    n = len(request.scans)
     weights = _scan_export_weights(request.scans)
-    # The bar's shape here is dictated by PyHelios: this loop only LOADS scans
-    # into the cloud (resolve + a copy into C++), and the actual write is one
-    # opaque exportScans() call. So the loop gets a weighted 0..0.70 head and the
-    # write parks at 0.72 with a label that says what it's doing, rather than a
-    # synthetic creep that would claim progress nobody is making.
+    # The per-scan stems honor an empty base (label-only names); the XML file
+    # itself, and PyHelios's interim `<name>_<i>.xyz` sidecars, need a real one.
+    stems = _scan_export_stems(request.scans, base, request.base_position)
+    base = base or "scans"
+    with tempfile.TemporaryDirectory(dir=dest) as tmpdir:
+        return _write_helios_bundle(
+            request, cloud, base, stems, weights, tmpdir, dest, progress)
+
+
+def _write_helios_bundle(request, cloud, base: str, stems: "list[str]", weights,
+                         tmpdir: str, dest: Optional[Path], progress=None) -> dict:
+    """Build the bundle in `tmpdir` and emit its files (see `_do_scan_export_xml`).
+
+    PyHelios writes the XML, from a cloud holding each scan's GEOMETRY and no
+    points; the data files are ours. Helios stores and prints coordinates in
+    single precision with 6 significant digits, which moved UTM points by meters
+    and merged GPS times, and dropped RGB. Points, scanner origins and grids are
+    all written in WORLD coordinates, like every other export: they live in the
+    session's shifted frame, and the file has nowhere else to record the shift.
+    """
+    import math as _math
+
+    n = len(request.scans)
+    total_points = 0
+    origins: list = []
+    grid_shift = None
+    # Writing the data files is the whole cost, so it gets the bar up to 0.90.
     for i, scan_entry in enumerate(request.scans):
         _cancel_checkpoint(progress)
         if progress is not None:
-            progress(weights[i][0] * 0.70,
+            progress(weights[i][0] * 0.90,
                      f"Loading {_scan_entry_label(scan_entry, i)} ({i + 1}/{n})")
         # A Livox rosette (Risley) has no Ntheta x Nphi grid or angular sweep, so
         # the grid-based Helios XML/ASCII export can't represent it. The renderer
@@ -18481,9 +18464,19 @@ def _do_scan_export_xml(request: "ScanExportRequest", base: str,
                     "error": "Risley (Livox rosette) scans cannot be exported to the "
                              "Helios XML/ASCII bundle: their field of view is emergent "
                              "(no Ntheta x Nphi grid)."}
-        xyz, labels, vals = _resolve_scan_export_arrays(
-            scan_entry, request.include_misses)
+        resolved = _resolve_scan_for_format(scan_entry, request.include_misses)
+        columns = _helios_ascii_columns(scan_entry, resolved)
+        xyz = resolved["positions"]
         origin = scan_entry.origin
+        world_origin = np.asarray(origin, dtype=np.float64)
+        shift = resolved["world_shift"]
+        if shift is not None:
+            shift = np.asarray(shift, dtype=np.float64).reshape(3)
+            xyz = xyz + shift
+            world_origin = world_origin + shift
+            if grid_shift is None and np.any(shift != 0):
+                grid_shift = shift
+        origins.append(world_origin)
         theta_min, theta_max = scan_entry.theta_min, scan_entry.theta_max
         phi_min, phi_max = scan_entry.phi_min, scan_entry.phi_max
         if scan_entry.n_theta and scan_entry.n_phi:
@@ -18492,7 +18485,7 @@ def _do_scan_export_xml(request: "ScanExportRequest", base: str,
             aspect = (theta_max - theta_min) / max(phi_max - phi_min, 1e-10)
             n_phi = max(int(_math.sqrt(xyz.shape[0] / max(aspect, 0.01))), 10)
             n_theta = max(int(xyz.shape[0] / n_phi), 10)
-        column_format = ['x', 'y', 'z'] + labels
+        column_format = ['x', 'y', 'z'] + [token for token, _v, _f in columns]
         # Initial scanner heading (degrees -> radians). For a raster scan PyHelios
         # exportScans() serializes this as a <scanAzimuthOffset> tag (v0.1.23+); for a
         # spinning scan addScanSpinning has no offset kwarg, so the heading is folded
@@ -18557,70 +18550,82 @@ def _do_scan_export_xml(request: "ScanExportRequest", base: str,
                 column_format=column_format,
                 scan_azimuth_offset=azimuth_offset_rad,
             )
-        sid = cloud.getScanCount() - 1
-        if xyz.shape[0] > 0:
-            dirs = _directions_from_origin(xyz, origin)
-            _add_hits_bulk(cloud, sid, xyz, dirs, labels, vals)
         total_points += int(xyz.shape[0])
 
-    # The per-scan stems honor an empty base (label-only names); the XML file
-    # itself, and PyHelios's interim `<name>_<i>.xyz` sidecars, need a real one.
-    stems = _scan_export_stems(request.scans, base, request.base_position)
-    base = base or "scans"
-    with tempfile.TemporaryDirectory() as tmpdir:
-        xml_path = os.path.join(tmpdir, f"{base}.xml")
+        lo, hi = weights[i]
+        label = _scan_entry_label(scan_entry, i)
+
+        def sub(frac, message, _lo=lo, _hi=hi, _label=label):
+            _cancel_checkpoint(progress)
+            if progress is not None:
+                progress((_lo + (_hi - _lo) * frac) * 0.90, f"{_label}: {message}")
+
+        _write_helios_ascii(os.path.join(tmpdir, f".points-{i}"), xyz, columns, progress=sub)
+
+    xml_path = os.path.join(tmpdir, f"{base}.xml")
+    _cancel_checkpoint(progress)
+    if progress is not None:
+        progress(0.90, "Writing Helios scan bundle")
+    # No hits were loaded, so this writes the XML and header-only data files,
+    # which ours replace under the names the XML refers to.
+    cloud.exportScans(xml_path)
+    _set_scan_origins_in_helios_xml(xml_path, origins)
+    for i, scan_entry in enumerate(request.scans):
+        os.replace(os.path.join(tmpdir, f".points-{i}"),
+                   os.path.join(tmpdir, f"{base}_{i}.xyz"))
+        traj = os.path.join(tmpdir, f"{base}_{i}_traj.csv")
+        if os.path.exists(traj):
+            # The spin-in-place trajectory above, at full precision.
+            half = 0.5 * _math.radians(float(scan_entry.scan_azimuth_offset or 0.0))
+            pose = [*origins[i], 0.0, 0.0, _math.sin(half), _math.cos(half)]
+            with open(traj, "w") as fh:
+                fh.write("# t x y z qx qy qz qw\n")
+                for t in (0.0, 1.0):
+                    fh.write(" ".join(repr(float(v)) for v in [t, *pose]) + "\n")
+    # PyHelios exportScans() writes only <scan> blocks. To round-trip the
+    # scene's grids (e.g. sphere.xml's voxel box), inject the requested
+    # <grid> blocks just before the closing </helios>.
+    if request.grids:
+        if progress is not None:
+            progress(0.91, "Writing grid definitions")
+        grids = request.grids
+        if grid_shift is not None:
+            grids = [g.model_copy(update={
+                "center": [float(c) + float(d) for c, d in zip(g.center, grid_shift)]})
+                for g in grids]
+        _inject_grids_into_helios_xml(xml_path, grids)
+    # PyHelios has no scanner-model concept, so inject a <scannerModel> tag into
+    # each <scan> block (in order) for non-generic instruments, so the renderer
+    # re-imports the same instrument identity.
+    if progress is not None:
+        progress(0.93, "Writing scanner metadata")
+    _inject_scanner_models_into_helios_xml(
+        xml_path, [s.scanner_model for s in request.scans])
+    # Inject the precise return mode (single+selection / multi+maxReturns) so
+    # the renderer re-imports the SAME mode rather than guessing from optics.
+    _inject_return_modes_into_helios_xml(
+        xml_path, [{'mode': s.return_mode, 'selection': s.return_selection,
+                    'max_returns': s.max_returns} for s in request.scans])
+    # PyHelios named the sidecars <base>_<i>.xyz; give them the scan labels
+    # instead (and fix the XML's references), so a bundle maps back to the
+    # Scans panel by name rather than by add-order.
+    _rename_scan_bundle_files(tmpdir, base, stems)
+    files = []
+    names = sorted(os.listdir(tmpdir))
+    for j, name in enumerate(names):
         _cancel_checkpoint(progress)
         if progress is not None:
-            # A cancel requested from here on can only land when exportScans()
-            # returns: it is a single C++ call with no poll point inside it, the
-            # same contract every other monolithic Helios call in this file has.
-            progress(0.72, "Writing Helios scan bundle")
-        cloud.exportScans(xml_path)
-        # PyHelios exportScans() writes only <scan> blocks. To round-trip the
-        # scene's grids (e.g. sphere.xml's voxel box), inject the requested
-        # <grid> blocks just before the closing </helios>.
-        if request.grids:
-            if progress is not None:
-                progress(0.90, "Writing grid definitions")
-            _inject_grids_into_helios_xml(xml_path, request.grids)
-        # PyHelios has no scanner-model concept, so inject a <scannerModel> tag into
-        # each <scan> block (in order) for non-generic instruments, so the renderer
-        # re-imports the same instrument identity.
-        if progress is not None:
-            progress(0.93, "Writing scanner metadata")
-        _inject_scanner_models_into_helios_xml(
-            xml_path, [s.scanner_model for s in request.scans])
-        # Inject the precise return mode (single+selection / multi+maxReturns) so
-        # the renderer re-imports the SAME mode rather than guessing from optics.
-        _inject_return_modes_into_helios_xml(
-            xml_path, [{'mode': s.return_mode, 'selection': s.return_selection,
-                        'max_returns': s.max_returns} for s in request.scans])
-        # PyHelios named the sidecars <base>_<i>.xyz; give them the scan labels
-        # instead (and fix the XML's references), so a bundle maps back to the
-        # Scans panel by name rather than by add-order.
-        _rename_scan_bundle_files(tmpdir, base, stems)
-        files = []
-        names = sorted(os.listdir(tmpdir))
-        written: "list[Path]" = []
-        try:
-            for j, name in enumerate(names):
-                _cancel_checkpoint(progress)
-                if progress is not None:
-                    progress(0.95 + 0.05 * (j / max(len(names), 1)), f"Saving {name}")
-                with open(os.path.join(tmpdir, name), "rb") as fh:
-                    files.append(_emit_scan_export_file(
-                        name, fh.read(), name.lower().endswith(".xml"), dest))
-                if dest is not None:
-                    written.append(dest / name)
-        except ScanCanceled:
-            # Same rule as the data path: a canceled bundle must not leave a
-            # partial set of files that looks like a complete one.
-            for path in written:
-                try:
-                    path.unlink()
-                except OSError:
-                    pass
-            raise
+            progress(0.95 + 0.05 * (j / max(len(names), 1)), f"Saving {name}")
+        built = os.path.join(tmpdir, name)
+        is_xml = name.lower().endswith(".xml")
+        if dest is not None:
+            size = os.path.getsize(built)
+            os.replace(built, dest / name)     # tmpdir is inside `dest`
+            files.append({"name": name, "data": None, "is_xml": is_xml,
+                          "bytes": size, "written": True})
+        else:
+            with open(built, "rb") as fh:
+                files.append(_emit_scan_export_file(name, fh.read(), is_xml, None))
 
     if progress is not None:
         progress(1.0, f"Wrote {len(files)} file(s)")
