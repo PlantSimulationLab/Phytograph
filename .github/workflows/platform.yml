@@ -425,6 +425,9 @@ jobs:
         run: |
           pip install pytest pytest-cov pytest-asyncio httpx
           python -m pytest tests/test_riegl_fake_rivlib.py tests/test_riegl_native_runtime.py -v --no-cov
+          # The column store replaces files whose memory maps are held, which only
+          # Windows refuses; elsewhere the rule is emulated (windows_file_locks.py).
+          python -m pytest tests/test_session_store.py -v --no-cov
 
       - name: Upload Playwright report on failure
         if: failure()

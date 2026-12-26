@@ -13,8 +13,11 @@ under one directory, opened with `numpy.memmap`, so
     are evictable, and nothing has to be pickled to free them;
   * chunked code (`iter_ranges`) gets zero-copy slices, which is what the
     tiled / streaming tools of the large-cloud plan consume;
-  * a column can be replaced atomically (write `.tmp`, `os.replace`), so a
-    crash mid-write leaves the previous column, never a torn one.
+  * a column is replaced by writing a NEW file and pointing the metadata at it,
+    so a crash mid-write leaves the previous column, never a torn one, and the
+    old file is never touched while a memory map of it is alive. Windows
+    refuses to replace or delete a mapped file, and a session always holds the
+    map of the column it is replacing.
 
 This is deliberately NOT a data-interchange format (that is LAS/LAZ on export).
 It is a private cache format for THIS build, keyed by `STORE_VERSION`; a
@@ -24,7 +27,8 @@ deferred on purpose: uncompressed pages are what makes the memmap zero-copy.
 Layout of a store directory:
 
     meta.json                 {"version", "n", "columns": {name: {...}}, "attrs": {...}}
-    columns/<name>.npy        one array per column, first axis == n
+    columns/<name>.npy        one array per column, first axis == n; later versions
+                              are <name>.<k>.npy, named by the column's "file"
 
 Column names are restricted to `[A-Za-z0-9_.-]` so a slug from a file can
 never escape the directory. Attributes (`attrs`) are small JSON-serializable
@@ -102,6 +106,10 @@ class SessionStore:
         self._writable = writable
         self._maps: Dict[str, np.memmap] = {}
         self._lock = threading.Lock()
+        # Replaced or dropped column files that could not be deleted yet (still
+        # mapped, on Windows). Retried on the next write; the directory's own
+        # removal takes whatever is left.
+        self._superseded: "set[Path]" = set()
 
     # ---- lifecycle -----------------------------------------------------------
 
@@ -129,10 +137,16 @@ class SessionStore:
             raise StoreError(f"unreadable store at {root}: {e}") from e
         if meta.get("version") != STORE_VERSION:
             raise StoreError(f"store version {meta.get('version')!r} != {STORE_VERSION}")
-        for name, spec in meta.get("columns", {}).items():
-            if not (root / COLUMN_DIR / f"{name}.npy").is_file():
+        store = cls(root, meta, writable=writable)
+        for name in meta.get("columns", {}):
+            if not store._column_path(name).is_file():
                 raise StoreError(f"store at {root} is missing column {name!r}")
-        return cls(root, meta, writable=writable)
+        if writable:
+            # Versions the store's previous owner could not delete.
+            current = {store._column_path(name) for name in meta["columns"]}
+            store._superseded.update(p for p in (root / COLUMN_DIR).glob("*.npy") if p not in current)
+            store._delete_superseded()
+        return store
 
     def close(self) -> None:
         with self._lock:
@@ -192,7 +206,28 @@ class SessionStore:
         _replace_with_retry(tmp, path)
 
     def _column_path(self, name: str) -> Path:
-        return self.root / COLUMN_DIR / f"{_check_name(name)}.npy"
+        """The file holding `name`'s current version."""
+        spec = self._meta["columns"].get(_check_name(name), {})
+        return self.root / COLUMN_DIR / spec.get("file", f"{name}.npy")
+
+    def _new_column_path(self, name: str) -> Path:
+        """A file name no version of any column has used."""
+        folder = self.root / COLUMN_DIR
+        taken = {self._column_path(other) for other in self._meta["columns"]}
+        path, k = folder / f"{_check_name(name)}.npy", 1
+        while path in taken or path.exists():
+            path, k = folder / f"{name}.{k}.npy", k + 1
+        return path
+
+    def _delete_superseded(self) -> None:
+        for path in list(self._superseded):
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                continue            # still mapped: next time
+            self._superseded.discard(path)
 
     # ---- columns --------------------------------------------------------------
 
@@ -217,13 +252,13 @@ class SessionStore:
         if name in self._meta["columns"]:
             raise StoreError(f"column {name!r} already exists")
         shape = (self.n,) + tuple(int(s) for s in (shape1 or ()))
-        path = self._column_path(name)
+        path = self._new_column_path(name)
         tmp = path.with_suffix(".npy.tmp")
         m = np.lib.format.open_memmap(str(tmp), mode="w+", dtype=np.dtype(dtype), shape=shape)
         m.flush()
         del m
         _replace_with_retry(tmp, path)
-        self._register(name, np.dtype(dtype), shape)
+        self._register(name, np.dtype(dtype), shape, path)
         return self.column(name)
 
     def add_column(self, name: str, array: np.ndarray) -> np.memmap:
@@ -236,39 +271,52 @@ class SessionStore:
 
     def replace_column(self, name: str, array: np.ndarray) -> np.memmap:
         """Atomically replace a column's contents (and dtype/shape if they
-        changed). The previous file stays intact until the new one is complete."""
+        changed). The previous version stays current until the new one is
+        complete, so a failed write changes nothing, and maps of it stay valid."""
         self._require_writable()
-        with self._lock:
-            self._maps.pop(name, None)
         self._write_array(name, array)
         return self.column(name)
 
     def drop_column(self, name: str) -> None:
         self._require_writable()
         with self._lock:
+            path = self._column_path(name)
             self._maps.pop(name, None)
-        self._meta["columns"].pop(name, None)
+            self._meta["columns"].pop(name, None)
         self._write_meta()
-        try:
-            self._column_path(name).unlink()
-        except FileNotFoundError:
-            pass
+        self._superseded.add(path)
+        self._delete_superseded()
 
     def _write_array(self, name: str, array: np.ndarray) -> None:
         array = np.asarray(array)
         if array.ndim < 1 or array.shape[0] != self.n:
             raise StoreError(
                 f"column {name!r} has first axis {array.shape[:1]} but the store holds {self.n} points")
-        path = self._column_path(name)
+        path = self._new_column_path(name)
         tmp = path.with_suffix(".npy.tmp")
-        with open(tmp, "wb") as fh:
-            np.lib.format.write_array(fh, np.ascontiguousarray(array), allow_pickle=False)
-        _replace_with_retry(tmp, path)
-        self._register(name, array.dtype, array.shape)
+        try:
+            with open(tmp, "wb") as fh:
+                np.lib.format.write_array(fh, np.ascontiguousarray(array), allow_pickle=False)
+            _replace_with_retry(tmp, path)
+        except BaseException:
+            try:
+                tmp.unlink()        # a partial column, likely on a full disk
+            except OSError:
+                pass
+            raise
+        self._register(name, array.dtype, array.shape, path)
 
-    def _register(self, name: str, dtype: np.dtype, shape: Tuple[int, ...]) -> None:
-        self._meta["columns"][name] = {"dtype": np.dtype(dtype).str, "shape": [int(s) for s in shape]}
+    def _register(self, name: str, dtype: np.dtype, shape: Tuple[int, ...], path: Path) -> None:
+        """Make `path` the current version of `name`."""
+        with self._lock:
+            old = self._column_path(name) if name in self._meta["columns"] else None
+            self._maps.pop(name, None)
+            self._meta["columns"][name] = {"dtype": np.dtype(dtype).str,
+                                           "shape": [int(s) for s in shape], "file": path.name}
         self._write_meta()
+        if old is not None and old != path:
+            self._superseded.add(old)
+        self._delete_superseded()
 
     def _require_writable(self) -> None:
         if not self._writable:

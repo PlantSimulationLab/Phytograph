@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 
 import session_store as ss
+from tests import windows_file_locks
 
 
 def _make(tmp_path, n=1000):
@@ -100,6 +101,66 @@ def test_replace_is_atomic_and_a_torn_write_keeps_the_previous_column(tmp_path, 
     re = ss.SessionStore.open(tmp_path / "s")
     assert re.columns()["intensity"]["dtype"] == "<f4"
     assert not list((tmp_path / "s" / ss.COLUMN_DIR).glob("*.tmp"))
+
+
+def test_a_column_is_replaced_and_dropped_while_its_old_map_is_held(tmp_path, monkeypatch):
+    """A session always holds the map of the column it replaces. Writing over that
+    file failed on Windows, for every re-run of a tool on a large cloud."""
+    windows_file_locks.enforce(monkeypatch)
+    st = _make(tmp_path)
+    folder = tmp_path / "s" / "columns"
+    held = st.column("intensity")
+    before = np.array(held)
+    new = st.replace_column("intensity", np.arange(1000, dtype=np.int32))
+    np.testing.assert_array_equal(held, before)            # the reader's map is intact
+    np.testing.assert_array_equal(new, np.arange(1000))
+    assert new.dtype == np.int32
+    st.drop_column("deleted")                              # no map: gone at once
+    assert not (folder / "deleted.npy").exists()
+    st.drop_column("intensity")                            # `new` still maps this one
+    assert not st.has_column("intensity")
+    np.testing.assert_array_equal(st.add_column("intensity", before), before)
+
+    # Nothing piles up: old versions go with the next write after their maps do.
+    del held, new
+    st.replace_column("positions", np.zeros((1000, 3)))
+    st.replace_column("positions", np.ones((1000, 3)))
+    st.flush()
+    st._delete_superseded()
+    assert len(list(folder.glob("*.npy"))) == len(st.columns())
+    st.close()
+    back = ss.SessionStore.open(tmp_path / "s")
+    np.testing.assert_array_equal(back.column("positions"), np.ones((1000, 3)))
+    np.testing.assert_array_equal(back.column("intensity"), before)
+
+
+def test_a_reopened_store_removes_versions_its_owner_could_not(tmp_path, monkeypatch):
+    windows_file_locks.enforce(monkeypatch)
+    st = _make(tmp_path)
+    held = st.column("intensity")
+    st.replace_column("intensity", np.zeros(1000, np.uint8))
+    st.close()
+    folder = tmp_path / "s" / "columns"
+    assert len(list(folder.glob("*.npy"))) == 4
+    del held
+    again = ss.SessionStore.open(tmp_path / "s")
+    assert len(list(folder.glob("*.npy"))) == 3
+    assert again.column("intensity").dtype == np.uint8
+
+
+def test_a_failed_write_leaves_no_partial_file(tmp_path, monkeypatch):
+    st = _make(tmp_path)
+    before = np.array(st.column("intensity"))
+
+    def disk_full(fh, array, **kw):
+        fh.write(b"x" * 100)
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(ss.np.lib.format, "write_array", disk_full)
+    with pytest.raises(OSError):
+        st.replace_column("intensity", np.zeros(1000))
+    np.testing.assert_array_equal(st.column("intensity"), before)
+    assert not list((tmp_path / "s" / "columns").glob("*.tmp"))
 
 
 def test_drop_column_removes_file_and_metadata(tmp_path):

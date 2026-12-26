@@ -16,6 +16,7 @@ import numpy as np
 import pytest
 
 import main
+from tests import windows_file_locks
 from tests.binframe import decode_streamed_json
 
 @pytest.fixture(autouse=True)
@@ -373,3 +374,39 @@ def test_a_widening_paint_stays_in_the_store_and_undoes(stored, client, monkeypa
     main._sweep_cloud_sessions()
     monkeypatch.setattr(main, "_MAX_CLOUD_SESSIONS", 8)
     assert np.all(np.asarray(main._get_cloud_session(sid).extras["tree_instance"]) == 3)
+
+
+def test_tools_rerun_on_a_stored_cloud_under_windows_file_locks(client, stored, monkeypatch):
+    """Every re-run of a tool, and every rotation of a cloud with normals, replaces
+    a column whose map the session holds. On Windows that failed; a rotation had
+    already moved the points by then, and the next eviction lost the cloud."""
+    sid, _las, _tmp = stored
+    sess = main._cloud_sessions[sid]
+    assert sess.store is not None
+    windows_file_locks.enforce(monkeypatch)
+    n = len(sess.positions)
+    normal = np.tile(np.array([1.0, 0.0, 0.0], np.float32), (n, 1))
+    with main._cloud_session_lock:
+        for value in (1, 2):
+            main._session_add_extra_column(sess, "ground_class", "Ground", np.full(n, value))
+        columns = np.column_stack([normal, np.zeros((n, 2), np.float32)])     # + curvature, verticality
+        for (slug, _label), col in zip(main.normals_mod.COLUMNS, columns.T):
+            main._session_add_extra_column(sess, slug, slug, col)
+    assert int(sess.extras["ground_class"][0]) == 2
+
+    before = np.array(sess.positions)
+    quarter = [0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+    r = client.post(f"/api/cloud/session/{sid}/transform",
+                    json={"matrix": quarter, "octree_mode": "pose"})
+    assert r.status_code == 200, r.text
+    np.testing.assert_allclose(sess.positions[:, 0], -before[:, 1], atol=1e-9)
+    np.testing.assert_allclose(sess.extras[main.normals_mod.NORMAL_Y_SLUG][:], 1.0, atol=1e-6)
+
+    monkeypatch.setattr(main, "_MAX_CLOUD_SESSIONS", 0)
+    moved = np.array(sess.positions)
+    main._sweep_cloud_sessions()
+    assert sid in main._spilled_sessions
+    del sess
+    back = main._get_cloud_session(sid)
+    np.testing.assert_array_equal(back.positions, moved)
+    assert int(back.extras["ground_class"][0]) == 2

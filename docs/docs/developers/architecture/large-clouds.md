@@ -173,8 +173,11 @@ changes and what does not:
   slug's existing column, or a fresh `x<k>`, and the session keeps the map.
   These used to stay RAM arrays until the next eviction; on the 45.7 M-point
   scan the five normals columns alone held ~0.9 GB. A replacement writes a
-  new file and renames it over the old one, so a streaming reader holding
-  the old map keeps a valid one. Anything else that is not already the
+  new file under a new name and points the metadata at it, so a streaming
+  reader holding the old map keeps a valid one. It must never write over the
+  old file: the session itself holds that file's map, and Windows refuses to
+  replace or delete a mapped file. The old version is deleted once nothing maps
+  it. Anything else that is not already the
   store's own map (a merge's columns, a bake on a RAM session) is still
   written by `_session_write_back_to_store` at the next eviction (checked by
   identity, not equality), which also updates the extras mapping.
