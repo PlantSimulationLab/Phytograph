@@ -44008,7 +44008,8 @@ def _append_split_leftover_locked(sess: "CloudSession", leftover: "CloudSession"
     root = (_session_spill_root()
             / f"{sess.session_id}.g{generation}-{uuid.uuid4().hex[:8]}.store")
     restored_hits = _hit_row_count_locked(leftover, np.flatnonzero(~np.asarray(leftover.deleted)))
-    merged = _merge_sessions_locked([sess, leftover], store_root=root, register=False)
+    merged = _merge_sessions_locked([sess, leftover], store_root=root, register=False,
+                                    same_cloud=True)
     if merged.store is not None:
         while merged.store.generation < generation:
             merged.store.bump_generation()
@@ -45264,6 +45265,70 @@ def _merge_sessions_locked(sessions: List["CloudSession"], **kwargs) -> "CloudSe
     return _merge_sessions_impl(sessions, hold=None, **kwargs)
 
 
+def _is_object_id_slug(slug: str) -> bool:
+    """Columns that NUMBER objects (trees, leaflets), each cloud from 1."""
+    return _is_instance_label_slug(slug) or slug == LEAFLET_ID_SLUG
+
+
+# Two parts of one object, cut apart by a split or a crop, touch at the cut. Boxes
+# closer than this (m, in plan) are taken to touch.
+_SAME_OBJECT_GAP_M = 0.5
+
+
+def _object_boxes(ids: np.ndarray, xy_src: np.ndarray, take: "Optional[np.ndarray]",
+                  count: int, delta: np.ndarray, checkpoint) -> "Dict[int, np.ndarray]":
+    """Plan-view box [xmin, ymin, xmax, ymax] of every object id > 0, chunked."""
+    boxes: Dict[int, np.ndarray] = {}
+    for a, b in session_store.iter_ranges(count):
+        checkpoint()
+        rows = slice(a, b) if take is None else take[a:b]
+        v = np.asarray(ids[rows])
+        on = v > 0
+        if not on.any():
+            continue
+        v = np.rint(v[on]).astype(np.int64)
+        xy = np.asarray(xy_src[rows], dtype=np.float64)[on, :2] + delta[:2]
+        order = np.argsort(v, kind="stable")
+        v, xy = v[order], xy[order]
+        starts = np.flatnonzero(np.r_[True, v[1:] != v[:-1]])
+        lo = np.minimum.reduceat(xy, starts, axis=0)
+        hi = np.maximum.reduceat(xy, starts, axis=0)
+        for k, l, h in zip(v[starts].tolist(), lo, hi):
+            _grow_box(boxes, k, np.concatenate([l, h]))
+    return boxes
+
+
+def _grow_box(boxes: "Dict[int, np.ndarray]", key: int, box: np.ndarray) -> None:
+    seen = boxes.get(key)
+    boxes[key] = box if seen is None else np.concatenate(
+        [np.minimum(seen[:2], box[:2]), np.maximum(seen[2:], box[2:])])
+
+
+def _object_id_offsets(boxes: "List[Dict[int, np.ndarray]]") -> "List[int]":
+    """What to add to each input's object ids so that a stitch does not turn
+    different objects into one.
+
+    Every segmentation numbers its trees from 1, so tree 1 of two plots became one
+    tree with a crown as wide as the gap between them, and Tree Inventory listed
+    it without a word. But parts of ONE segmented cloud (split into tiles, or into
+    leaf and wood) must keep their numbers. The two are told apart by where the
+    shared numbers are: in parts of one cloud, both halves of a number touch.
+    """
+    offsets: List[int] = []
+    known: Dict[int, np.ndarray] = {}
+    for own in boxes:
+        shared = [k for k in own if k in known]
+        touching = sum(
+            1 for k in shared
+            if np.all(np.maximum(known[k][:2] - own[k][2:], own[k][:2] - known[k][2:])
+                      <= _SAME_OBJECT_GAP_M))
+        offset = max(known) if shared and touching < 0.5 * len(shared) else 0
+        offsets.append(offset)
+        for k, box in own.items():
+            _grow_box(known, k + offset, box)
+    return offsets
+
+
 def _merge_sessions_impl(
     sessions: List["CloudSession"],
     *,
@@ -45273,6 +45338,8 @@ def _merge_sessions_impl(
     hold: "Optional[_LockHold]" = None,
     store_root: "Optional[_Path]" = None,
     register: bool = True,
+    same_cloud: bool = False,
+    notes: "Optional[List[str]]" = None,
 ) -> "CloudSession":
     """Concatenate several sessions' SURVIVING points into one new registered
     session. Entered with `_cloud_session_lock` HELD (see the two wrappers);
@@ -45305,7 +45372,13 @@ def _merge_sessions_impl(
       - extras / extra_dims_meta: take the UNION of scalar extra-dim slugs across
         inputs; a source missing a slug contributes zeros for its rows, so the
         concatenated column stays point-aligned (a source with no `is_miss`, say,
-        merges as all-hits). Slug order/labels follow first appearance.
+        merges as all-hits). Slug order/labels follow first appearance. Two
+        exceptions, because zero is a wrong VALUE there: normals and
+        `height_above_ground` are dropped unless every input has them.
+      - object ids (`tree_instance`, `leaflet_id`): inputs numbered separately are
+        renumbered so their objects stay apart (`_object_id_offsets`).
+        `same_cloud=True` (undoing a split) skips this and keeps the heights.
+        What was changed is said in `notes`, for the user.
       - colors / intensity / timestamps / beam_origins: all-or-nothing per input.
         If ANY input carries the attribute, the merged cloud carries it and the
         inputs lacking it contribute a neutral fill (white / 0), so the column
@@ -45438,6 +45511,15 @@ def _merge_sessions_impl(
     if any(s in seen_slugs for s in _normal_slugs) and not all(
             all(sl in sess_i.extras for sl in _normal_slugs) for sess_i in sessions):
         merged_meta = [e for e in merged_meta if e["slug"] not in _normal_slugs]
+    # Height above ground, for the same reason: 0 means "this point IS the
+    # ground". Tree Inventory prefers this column to ground labels, so it took
+    # the stems of every cloud without it as terrain and halved those heights.
+    if (not same_cloud and HEIGHT_ABOVE_GROUND_SLUG in seen_slugs
+            and not all(HEIGHT_ABOVE_GROUND_SLUG in s.extras for s in sessions)):
+        merged_meta = [e for e in merged_meta if e["slug"] != HEIGHT_ABOVE_GROUND_SLUG]
+        if notes is not None:
+            notes.append("Height above ground was left out, because not every cloud had it. "
+                         "Generate a DEM on the stitched cloud to add it back.")
     # With misses excluded every surviving row is a hit, so `is_miss` would be
     # an all-zero column claiming the cloud was checked for misses and had none.
     if not include_misses:
@@ -45519,7 +45601,34 @@ def _merge_sessions_impl(
     n_inputs = len(sessions)
     if hold is not None:
         hold.release()
+
+    def _checkpoint() -> None:
+        if cancel_event is not None and cancel_event.is_set():
+            raise ScanCanceled()
+
     try:
+        # Read before the columns are allocated: a renumbered one may need a
+        # wider type.
+        id_offsets: Dict[str, List[int]] = {}
+        id_max: Dict[str, int] = {}
+        for name, slug in extra_cols.items():
+            if same_cloud or not _is_object_id_slug(slug):
+                continue
+            boxes: List[Dict[int, np.ndarray]] = [
+                {} if srcs[name][i] is None else _object_boxes(
+                    srcs[name][i], srcs["positions"][i], _rows(i), counts[i],
+                    shift_deltas[i], _checkpoint)
+                for i in range(n_inputs)]
+            offs = _object_id_offsets(boxes)
+            if any(offs):
+                id_offsets[name] = offs
+                id_max[name] = max(k + o for own, o in zip(boxes, offs) for k in own)
+                if notes is not None:
+                    what = "Trees" if slug == TREE_INSTANCE_SLUG else (
+                        "Leaflets" if slug == LEAFLET_ID_SLUG else f"The numbers in {slug}")
+                    notes.append(f"{what} were renumbered: the clouds were segmented "
+                                 "separately, so the same numbers meant different ones.")
+
         # Every output column first, then ONE INPUT AT A TIME across all of
         # them, so a single input's row index is alive at once.
         for name, _get, fill_dtype, _fill, shape1, _reshift_col in plan:
@@ -45527,6 +45636,8 @@ def _merge_sessions_impl(
                 dtype = np.dtype(np.float64)
             else:
                 dtype = _common_dtype(srcs[name], fill_dtype)
+                if name in id_max and dtype.kind in "iu" and id_max[name] > np.iinfo(dtype).max:
+                    dtype = np.dtype(_narrow_int_dtype(0, id_max[name]))
             out_cols[name] = _alloc(name, dtype, shape1)
         for i in range(n_inputs):
             off, c = offsets[i], counts[i]
@@ -45540,10 +45651,13 @@ def _merge_sessions_impl(
                     work_done += c
                     continue
                 src = np.asarray(src)
+                id_offset = id_offsets[name][i] if name in id_offsets else 0
                 for a, b in session_store.iter_ranges(c):
-                    if cancel_event is not None and cancel_event.is_set():
-                        raise ScanCanceled()
+                    _checkpoint()
                     chunk = src[a:b] if take is None else src[take[a:b]]
+                    if id_offset:
+                        chunk = np.asarray(chunk).astype(out.dtype)
+                        chunk[chunk > 0] += out.dtype.type(id_offset)
                     if reshift:
                         chunk = _reshift(chunk, shift_deltas[i])
                     out[off + a:off + b] = chunk
@@ -46529,6 +46643,7 @@ def _do_session_merge(
     n_est = sum(int((~s.deleted).sum()) for s in sessions)
 
     _report(0.05, "Combining points")
+    notes: List[str] = []
     # Admitted OUTSIDE `_cloud_session_lock` — `_acquire` sleeps on its
     # Condition while it waits, and holding the session lock across that would
     # stall every other session operation behind this one (and deadlock
@@ -46539,7 +46654,7 @@ def _do_session_merge(
         merged = _merge_sessions(
             sessions, include_misses=include_misses,
             progress=_WindowedProgress(progress, 0.05, 0.35) if progress is not None else None,
-            cancel_event=cancel_event)
+            cancel_event=cancel_event, notes=notes)
     try:
         # (`_merge_sessions_locked` pinned the new session before registering
         # it, so this sweep cannot spill it out from under its octree build.)
@@ -46598,6 +46713,8 @@ def _do_session_merge(
             "miss_octree_cache_id": miss_octree_cache_id,
             **meta,
         },
+        # What was changed so the clouds could be combined, for the user.
+        "warnings": notes,
     }
 
 

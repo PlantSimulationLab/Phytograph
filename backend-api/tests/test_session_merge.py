@@ -221,3 +221,82 @@ def test_merge_unknown_session_is_404(server, tmp_path):
     r = requests.post(f"{server}/api/cloud/session/merge",
                       json={"session_ids": [sa, "does-not-exist"]}, timeout=30)
     assert r.status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# Object ids and heights (in process: no octree needed)
+# ---------------------------------------------------------------------------
+
+def _tree_session(sid, x0, ids, *, heights=True, shift=None, dtype=np.uint8, n=50):
+    """Trees 3 m apart along x from x0, `n` points each, plus ground labeled 0."""
+    rng = np.random.default_rng(len(sid))
+    xyz, tree = [], []
+    for k, tid in enumerate(ids):
+        xyz.append(rng.uniform(-0.8, 0.8, (n, 3)) + [x0 + 3.0 * k, 0.0, 2.0])
+        tree.append(np.full(n, tid))
+    xyz.append(np.column_stack([rng.uniform(x0, x0 + 9, n), rng.uniform(-2, 2, n), np.zeros(n)]))
+    tree.append(np.zeros(n))
+    xyz = np.vstack(xyz)
+    extras = {main.TREE_INSTANCE_SLUG: np.concatenate(tree).astype(dtype)}
+    if heights:
+        extras[main.HEIGHT_ABOVE_GROUND_SLUG] = xyz[:, 2].astype(np.float32)
+    return main.CloudSession(
+        session_id=sid, source_path="<test>", ascii_format=None, column_plan=None,
+        positions=xyz - (0 if shift is None else shift), colors=None, intensity=None,
+        extras=extras, extra_dims_meta=[{"slug": k, "label": k} for k in extras],
+        deleted=np.zeros(len(xyz), bool), deleted_history=[], octree_cache_id=None,
+        created_at=time.time(), world_shift=shift)
+
+
+def _merge(sessions, **kw):
+    notes = []
+    with main._cloud_session_lock:
+        out = main._merge_sessions_locked(sessions, register=False, notes=notes, **kw)
+    return out, notes
+
+
+def test_separately_segmented_plots_keep_their_trees_apart():
+    """Tree 1 of plot A and tree 1 of plot B became one tree with a 44 m crown."""
+    a, b = _tree_session("a", 0, [1, 2, 3]), _tree_session("bb", 40, [1, 2])
+    c = _tree_session("ccc", 80, [1, 2], shift=np.array([70.0, 0.0, 0.0]))
+    out, notes = _merge([a, b, c])
+    ids = out.extras[main.TREE_INSTANCE_SLUG]
+    assert sorted(np.unique(ids)) == [0, 1, 2, 3, 4, 5, 6, 7]
+    for tid in range(1, 8):
+        assert np.count_nonzero(ids == tid) == 50
+        assert np.ptp(out.positions[ids == tid, 0]) < 1.7          # one crown each
+    assert len(notes) == 1 and "renumbered" in notes[0]
+
+
+def test_renumbering_widens_the_column_when_it_must():
+    a = _tree_session("a", 0, [1, 250], n=5)
+    b = _tree_session("bb", 40, [1, 250], n=5)
+    ids = _merge([a, b])[0].extras[main.TREE_INSTANCE_SLUG]
+    assert sorted(np.unique(ids)) == [0, 1, 250, 251, 500]
+
+
+@pytest.mark.parametrize("cut", ["through trees", "leaf and wood"])
+def test_parts_of_one_segmented_cloud_keep_their_numbers(cut):
+    whole = _tree_session("a", 0, [1, 2, 3], n=400)
+    side = (whole.positions[:, 1] > 0.1 if cut == "through trees"
+            else np.random.default_rng(0).random(len(whole.positions)) > 0.3)
+    parts = [main._session_subset_locked(whole, keep) for keep in (side, ~side)]
+    out, notes = _merge(parts)
+    assert notes == []
+    np.testing.assert_array_equal(np.bincount(out.extras[main.TREE_INSTANCE_SLUG].astype(int)),
+                                  np.bincount(whole.extras[main.TREE_INSTANCE_SLUG].astype(int)))
+
+
+def test_a_height_column_some_inputs_lack_is_left_out_not_zeroed():
+    """0 there means "on the ground", so the stems of the other cloud were taken
+    as terrain and its trees came out half as tall."""
+    a, b = _tree_session("a", 0, [1, 2]), _tree_session("bb", 40, [3, 4], heights=False)
+    out, notes = _merge([a, b])
+    assert main.HEIGHT_ABOVE_GROUND_SLUG not in out.extras
+    assert main.HEIGHT_ABOVE_GROUND_SLUG not in {e["slug"] for e in out.extra_dims_meta}
+    assert len(notes) == 1 and "Height above ground" in notes[0]
+    # Undoing a split appends to the SAME cloud, whose column must survive.
+    kept, notes = _merge([a, b], same_cloud=True)
+    assert main.HEIGHT_ABOVE_GROUND_SLUG in kept.extras and notes == []
+    both, notes = _merge([a, _tree_session("bb", 40, [3, 4])])
+    assert main.HEIGHT_ABOVE_GROUND_SLUG in both.extras and notes == []

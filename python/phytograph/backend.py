@@ -1122,8 +1122,11 @@ class Backend:
         """Stitch: one NEW cloud of the surviving points of every cloud given
         (two or more), as the app's Stitch does. The inputs are unchanged.
         Clouds stored under different shifts are reconciled; scalar columns are
-        unioned (a column some inputs lack is 0 there). Register the clouds
-        first: they are concatenated in world coordinates as they stand.
+        unioned (a column some inputs lack is 0 there; normals and
+        ``height_above_ground`` are left out instead). Trees and leaflets of
+        clouds that were segmented separately are renumbered so they stay apart.
+        Both raise a warning. Register the clouds first: they are concatenated in
+        world coordinates as they stand.
 
         include_misses : bool
             Keep the sky/miss points, which LAD needs. Stitched clouds are

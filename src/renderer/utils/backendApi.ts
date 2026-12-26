@@ -5946,7 +5946,7 @@ export async function sessionMerge(
     onProgress?: BinaryFrameProgress;
     onRunId?: (runId: string) => void;
   },
-): Promise<{ merged: OctreeMetadata & { session_id: string; point_count: number; cache_id: string; world_shift?: [number, number, number] | null; source_units?: string | null; source_unit_scale?: number | null; has_misses?: boolean; miss_octree_cache_id?: string | null } }> {
+): Promise<{ merged: OctreeMetadata & { session_id: string; point_count: number; cache_id: string; world_shift?: [number, number, number] | null; source_units?: string | null; source_unit_scale?: number | null; has_misses?: boolean; miss_octree_cache_id?: string | null }; warnings?: string[] }> {
   try {
     return await fetchJsonWithProgress(
       '/api/cloud/session/merge',

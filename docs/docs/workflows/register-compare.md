@@ -35,6 +35,18 @@ in world coordinates, and you want a single combined cloud.
    new cloud replaces the originals in the scene. **Cancel** stops the stitch
    at any point and leaves the clouds as they were.
 
+The stitched cloud has every scalar column any input had, with 0 where an input
+had none. Two things are handled differently, and a message says so:
+
+- **Trees and leaflets are renumbered** when the clouds were segmented
+  separately. Each segmentation counts from 1, so tree 1 of two plots would
+  otherwise become one tree. Parts of one segmented cloud, split and stitched
+  back together, keep their numbers. Two overlapping scans that were each
+  segmented keep a copy of every tree: stitch first, then segment.
+- **Height above ground is left out** unless every cloud has it, because 0 would
+  mean "on the ground". Generate a DEM on the stitched cloud to add it back.
+  Normals are left out for the same reason.
+
 ### Large stitches
 
 Stitching many large scans can take minutes. When the estimate is over about

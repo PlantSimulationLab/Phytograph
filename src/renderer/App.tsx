@@ -2000,7 +2000,7 @@ function App({ onResetScene }: { onResetScene: () => void }) {
       const sessionIds = await resolveStitchSessions(inputs, recreated, abort.signal, reuse);
       stitchRunIdRef.current = null;
 
-      const { merged } = await sessionMerge(sessionIds, {
+      const { merged, warnings: stitchNotes } = await sessionMerge(sessionIds, {
         includeMisses,
         acknowledgeCost: opts?.acknowledgeCost ?? false,
         signal: abort.signal,
@@ -2048,6 +2048,12 @@ function App({ onResetScene }: { onResetScene: () => void }) {
         newData.octree.divergedFromSource = true;
       }
       commitStitch(newData);
+      if (stitchNotes?.length) {
+        showToast({
+          type: 'info', title: 'Columns changed by the stitch',
+          message: stitchNotes.join(' '), duration: 12000,
+        });
+      }
     } catch (err) {
       if (err instanceof CostWarningError) {
         // Not a failure: the backend wants a yes before a big merge. The
