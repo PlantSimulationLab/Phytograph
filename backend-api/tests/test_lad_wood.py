@@ -298,6 +298,38 @@ class TestWoodSplitRealPath:
         split = c["lad"] * c["gtheta"] + c["wad"] * wood["wood_gtheta"]
         assert split == pytest.approx(measured, rel=1e-6)
 
+    @pytest.mark.parametrize("path", ["supplied", "own_beam", "liad"])
+    def test_intervals_describe_the_leaf_values_beside_them(self, tmp_path, path):
+        """The std, the per-voxel intervals and the group mean came straight from
+        Helios, which inverted leaf AND wood, while `lad`/`leaf_area` were the leaf
+        part: every voxel's leaf area sat outside its own interval, and the panel's
+        "recommended" Mean LAD was that of the whole plant."""
+        pytest.importorskip("pyhelios")
+        kw = {"override": True} if path == "supplied" else {"estimator": path}
+        kw |= dict(nx=2, ny=2, nz=2)
+        base = _run(_FIXTURE_XYZ, "x y z is_miss", **kw)
+        r = _run(_wood_labeled_fixture(tmp_path), "x y z is_miss wood_class", **kw)
+        used = [(b, c) for b, c in zip(base["cells"], r["cells"]) if c["ci_valid"]]
+        assert len(used) == 8
+        for b, c in used:
+            assert c["leaf_area_ci_lower"] < c["leaf_area"] < c["leaf_area_ci_upper"]
+            assert c["lad_std"] == pytest.approx(c["lad_variance"] ** 0.5, rel=1e-6)
+        assert r["group_ci_valid"] is True
+        mean = sum(c["lad"] for _b, c in used) / len(used)
+        assert r["group_lad_mean"] == pytest.approx(mean, rel=1e-6)
+        assert r["group_lad_ci_lower"] < mean < r["group_lad_ci_upper"]
+        # Half the returns are wood, so the leaf mean is well below the plant's.
+        assert r["group_lad_mean"] < 0.75 * base["group_lad_mean"]
+
+    def test_our_group_interval_is_helios_s(self, tmp_path):
+        """Unsplit, the Python aggregate must reproduce Helios's Eq. 39."""
+        pytest.importorskip("pyhelios")
+        r = _run(_FIXTURE_XYZ, "x y z is_miss", nx=2, ny=2, nz=2)
+        valid, mean, lo, hi = main._group_lad_interval(r["cells"], r["confidence_level"])
+        assert valid is True
+        assert (mean, lo, hi) == pytest.approx(
+            (r["group_lad_mean"], r["group_lad_ci_lower"], r["group_lad_ci_upper"]), rel=1e-5)
+
     def test_wood_fraction_matches_the_classified_returns(self, tmp_path):
         """The split is made on each voxel's classified interception counts, and
         the reported fraction must be exactly those counts."""

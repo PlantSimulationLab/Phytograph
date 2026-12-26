@@ -15783,6 +15783,7 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
         total_wood_area = 0.0
         filled_leaf_area = 0.0
         solved_indices = []  # voxels with a real LAD solution + defined variance
+        solved_cells: "list[dict]" = []
         # For terrain following, cells in dropped columns (outside the DEM footprint)
         # are excluded from the reported results. Helios still holds them (so the ray
         # tracing/lattice is intact); we just don't surface them. Column of cell i is
@@ -15893,6 +15894,19 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
                 # wood-blended one the inversion used), so lad * leaf_gtheta +
                 # wad * wood_gtheta reproduces the measured interception.
                 cell["leaf_gtheta"] = g_leaf
+                # The uncertainty Helios returned is that of the PLANT density it
+                # inverted. The leaf density is that times a fixed factor (written
+                # without dividing by `lad`, which may be 0), so its spread and its
+                # interval scale by the same factor. Left alone, every voxel's leaf
+                # area sat outside its own interval. The wood fraction and both G
+                # values are treated as known, as G already is without a split.
+                leaf_share = (gt * (1.0 - f_w) / g_leaf) if g_leaf > 0 else 0.0
+                if var >= 0:
+                    cell["lad_variance"] = var * leaf_share ** 2
+                    cell["lad_std"] = math.sqrt(var) * leaf_share
+                for bound in ("leaf_area_ci_lower", "leaf_area_ci_upper"):
+                    if cell[bound] is not None:
+                        cell[bound] *= leaf_share
 
             # --- Occlusion screening ------------------------------------------
             # Total probed path length = sum over beams of the chord each cut through
@@ -15933,6 +15947,7 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
                 total_wood_area += float(cell.get("wood_area", 0.0))
                 if lad_solved and var >= 0:
                     solved_indices.append(i)
+                    solved_cells.append(cell)
             cells.append(cell)
 
         if _mrc_channels_on:
@@ -15946,8 +15961,12 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
         group_lad_ci_lower = None
         group_lad_ci_upper = None
         if solved_indices:
-            gvalid, gmean, glo, ghi = cloud.getGroupLADConfidenceInterval(
-                solved_indices, conf_level)
+            if wood_split is not None:
+                # Helios would aggregate its own plant densities, wood included.
+                gvalid, gmean, glo, ghi = _group_lad_interval(solved_cells, conf_level)
+            else:
+                gvalid, gmean, glo, ghi = cloud.getGroupLADConfidenceInterval(
+                    solved_indices, conf_level)
             group_ci_valid = bool(gvalid)
             group_lad_mean = _clean(float(gmean))
             if gvalid:
@@ -16118,6 +16137,24 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
             "error": f"Leaf area density computation failed: {str(e)}",
             "warnings": warnings,
         }
+
+
+def _group_lad_interval(cells: "list[dict]", confidence_level: float):
+    """(valid, mean, lower, upper) of the mean LAD over `cells`, from the values the
+    cells REPORT: Pimont et al. 2018 Eq. 39, as Helios's
+    getGroupLADConfidenceInterval computes it from its own raw densities. Needed
+    where the two differ, i.e. after a leaf/wood split. `ci_valid` is the same
+    Table-3 validity test Helios applies to each voxel of a group."""
+    from statistics import NormalDist
+
+    used = [c for c in cells if c["ci_valid"] and c["lad_variance"] is not None]
+    if not used:
+        return False, 0.0, 0.0, 0.0
+    n = len(used)
+    mean = sum(c["lad"] for c in used) / n
+    z = NormalDist().inv_cdf(1.0 - (1.0 - confidence_level) / 2.0)
+    half = z * math.sqrt(sum(c["lad_variance"] for c in used)) / n
+    return True, mean, max(mean - half, 0.0), mean + half
 
 
 def _bin_points_to_cells(points, grid_center, grid_size, nx: int, ny: int, nz: int):

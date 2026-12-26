@@ -528,7 +528,12 @@ interval** aggregated over all solved voxels (e.g. *Mean LAD 1.23
 report: per-voxel intervals are routinely ±50–100% and only trustworthy in
 narrow regimes, whereas the aggregate is much tighter (typically ±5–10%).
 
-Two caveats worth keeping in mind:
+When the result is split into [leaf and wood](#wood-area), the mean, the
+standard deviations and every interval are those of the **leaf** part, like the
+LAD values beside them. The split itself is taken as known: the intervals do not
+include any error in the wood classification.
+
+Caveats worth keeping in mind:
 
 - The interval is **conditional on the beams that entered the voxels**. It
   quantifies sampling noise, not **occlusion bias** — which is screened
