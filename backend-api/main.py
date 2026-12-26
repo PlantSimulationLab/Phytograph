@@ -38026,6 +38026,10 @@ def _spill_cloud_session(sess: "CloudSession") -> Optional[dict]:
             tmp.unlink()
         except OSError:
             pass
+        if sess.store is None and root.exists():
+            # A store begun for this spill: a partial copy nothing refers to, on
+            # what is probably a full disk.
+            _delete_session_store_dir(_session_store_dir(sess.session_id))
         return None
     return {
         "path": path,
@@ -38223,6 +38227,12 @@ def _max_store_backed_sessions() -> int:
     return max(n, _MAX_CLOUD_SESSIONS)
 
 
+# When a session's last spill failed (sid -> time), so the sweep does not retry it
+# on every request. Guarded by `_cloud_session_lock`.
+_spill_failed_at: Dict[str, float] = {}
+_SPILL_RETRY_S = 120.0
+
+
 def _eviction_victims_locked(now: float, pinned: "set[str]") -> List[str]:
     """TTL and count victims (`_evict_session_ids`), plus MEMORY victims: while
     the RAM-resident sessions together exceed `_SESSION_RAM_FRACTION` of the
@@ -38240,6 +38250,11 @@ def _eviction_victims_locked(now: float, pinned: "set[str]") -> List[str]:
     on_disk = {sid: s for sid, s in _cloud_sessions.items() if sid not in in_ram}
     victims = list(_evict_session_ids(in_ram, _MAX_CLOUD_SESSIONS, now))
     victims += _evict_session_ids(on_disk, _max_store_backed_sessions(), now)
+    # One whose last write failed stays resident for a while: the disk is likely
+    # still full, and every request would otherwise repeat a write of hundreds of
+    # MB that cannot succeed.
+    waiting = {sid for sid, at in _spill_failed_at.items() if now - at < _SPILL_RETRY_S}
+    victims = [sid for sid in victims if sid not in waiting]
     taken = set(victims)
     limit = memory_budget.budget_bytes() * _SESSION_RAM_FRACTION
     resident = {sid: _session_ram_bytes(s) for sid, s in _cloud_sessions.items() if sid not in taken}
@@ -38252,7 +38267,7 @@ def _eviction_victims_locked(now: float, pinned: "set[str]") -> List[str]:
     for sid in ranked:
         if total <= limit:
             break
-        if sid in pinned:
+        if sid in pinned or sid in waiting:
             continue
         victims.append(sid)
         total -= resident[sid]
@@ -38279,6 +38294,8 @@ def _sweep_cloud_sessions() -> None:
         # fetch in between and be handed an object this sweep then spills: its
         # edit lands on an orphan and the next lookup restores the pre-edit file.
         pinned = _pinned_session_ids()
+        for gone in [sid for sid in _spill_failed_at if sid not in _cloud_sessions]:
+            _spill_failed_at.pop(gone)
         evicted = []
         kept = 0
         for sid in _eviction_victims_locked(now, pinned):
@@ -38314,12 +38331,15 @@ def _sweep_cloud_sessions() -> None:
             if not claimed_back:
                 if entry is not None:
                     _spilled_sessions[sid] = entry
+                    _spill_failed_at.pop(sid, None)
                 else:
-                    # The write failed. Any entry from an EARLIER eviction of
-                    # this same session describes the cloud as it was before
-                    # whatever was done to it since, so serving that back would
-                    # silently undo the user's edits. Drop it: a 404 is
-                    # recoverable, wrong data is not.
+                    # The write failed, so this object is the ONLY copy of the
+                    # cloud and of every edit since import: it stays. Being over
+                    # a memory cap is recoverable; the cloud is not. Any entry
+                    # from an EARLIER eviction describes it before those edits,
+                    # so that one goes.
+                    _cloud_sessions[sid] = sess
+                    _spill_failed_at[sid] = time.time()
                     stale = _spilled_sessions.pop(sid, None)
         if claimed_back:
             if entry is not None:
@@ -38333,11 +38353,10 @@ def _sweep_cloud_sessions() -> None:
                 _Path(stale["path"]).unlink()
             except OSError:
                 pass
-        print(
-            f"[Cloud Session] Evicted idle/over-cap session {sid}"
-            + (f" (spilled {entry['bytes'] / 1e6:.0f} MB)" if entry else
-               " (spill failed - this cloud is no longer usable)")
-        )
+        print(f"[Cloud Session] Evicted idle/over-cap session {sid} "
+              f"(spilled {entry['bytes'] / 1e6:.0f} MB)" if entry else
+              f"[Cloud Session] Could not write session {sid} to disk; keeping it in "
+              "memory. Is the disk full?", flush=True)
     if evicted:
         _trim_session_spills()
     _retry_pending_store_deletes()

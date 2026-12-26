@@ -362,8 +362,10 @@ the LRU-by-timestamp policy of the on-disk `_evict_octree_cache`:
       set, which is unavoidable and logged.
     - A spilled session still pins its octree ids in `_live_session_octree_ids`
       — out of RAM is not out of the scene.
-    - A spill that fails to write invalidates any earlier spill for that id: a
-      pre-edit snapshot served back would silently undo the user's work.
+    - A spill that fails to write (a full disk) keeps the session in memory,
+      since that object is then the only copy, and is retried after two minutes.
+      It also invalidates any earlier spill for that id: a pre-edit snapshot
+      served back would silently undo the user's work.
 
     Two costs to know about. A sweep writes its evictions synchronously inside
     whichever request triggered it, and `extract_by_column` inserts every child

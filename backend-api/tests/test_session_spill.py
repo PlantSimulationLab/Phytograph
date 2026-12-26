@@ -376,14 +376,17 @@ def test_concurrent_lookups_read_the_file_once(spill_root, monkeypatch):
     assert len(reads) == 1, f"read the spill {len(reads)} times"
 
 
-def test_a_failed_spill_invalidates_an_older_one(spill_root, monkeypatch):
-    """A stale snapshot is worse than an honest 404.
+def test_a_failed_spill_keeps_the_cloud_and_drops_an_older_one(spill_root, monkeypatch):
+    """The object a failed write leaves behind is the only copy of the cloud.
 
     A session can be spilled, restored, edited, and evicted again. If that second
     write fails, the file still on disk describes the cloud BEFORE the edit —
     serving it back would silently undo the user's work, which is the failure
     mode `handleOctreeMissing` refuses to allow for octrees and that this must
     refuse for arrays.
+
+    The edited cloud itself used to go with it: a full disk during an eviction
+    left a 404 and lost every edit since import. It stays in memory instead.
     """
     monkeypatch.setattr(main, "_MAX_CLOUD_SESSIONS", 1)
     _admit(_session("edited"), 100)
@@ -399,12 +402,52 @@ def test_a_failed_spill_invalidates_an_older_one(spill_root, monkeypatch):
     monkeypatch.setattr(main, "_spill_cloud_session", lambda s: None)
     main._sweep_cloud_sessions()
 
-    assert "edited" not in main._cloud_sessions
     assert "edited" not in main._spilled_sessions
     assert not path.exists(), "the pre-edit snapshot must be deleted, not left to be served"
-    with pytest.raises(main.HTTPException) as exc:
-        main._get_cloud_session("edited")
-    assert exc.value.status_code == 404
+    kept = main._get_cloud_session("edited")
+    assert kept is sess
+    assert np.all(np.asarray(kept.extras["reflectance"]) == 42.0)
+
+
+def test_a_full_disk_is_not_retried_on_every_request_but_is_retried(spill_root, monkeypatch):
+    monkeypatch.setattr(main, "_MAX_CLOUD_SESSIONS", 1)
+    _admit(_session("old"), 100)
+    _admit(_session("new"), 0)
+    real, calls = main._spill_cloud_session, []
+
+    def full(s):
+        calls.append(s.session_id)
+
+    monkeypatch.setattr(main, "_spill_cloud_session", full)
+    for _ in range(3):
+        main._sweep_cloud_sessions()
+    assert calls == ["old"]
+    assert set(main._cloud_sessions) == {"old", "new"}
+
+    # Later, with space on the disk again, it is evicted normally.
+    monkeypatch.setattr(main, "_spill_cloud_session", real)
+    monkeypatch.setitem(main._spill_failed_at, "old", time.time() - main._SPILL_RETRY_S - 1)
+    main._sweep_cloud_sessions()
+    assert "old" in main._spilled_sessions and "old" not in main._cloud_sessions
+    assert "old" not in main._spill_failed_at
+
+
+def test_a_write_error_mid_spill_leaves_no_partial_store(spill_root, monkeypatch):
+    """The real spill, failing where a full disk does."""
+    monkeypatch.setenv("PHYTOGRAPH_SESSION_STORE_MIN_POINTS", "0")
+    monkeypatch.setattr(main, "_MAX_CLOUD_SESSIONS", 1)
+    _admit(_session("big"), 100)
+    _admit(_session("other"), 0)
+    positions = np.array(main._cloud_sessions["big"].positions)
+
+    def full(fh, array, **kw):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as m:
+        m.setattr(main.session_store.np.lib.format, "write_array", full)
+        main._sweep_cloud_sessions()
+    np.testing.assert_array_equal(main._get_cloud_session("big").positions, positions)
+    assert not main._session_store_dir("big").exists()
 
 
 def test_an_edit_after_a_re_admission_is_not_lost(spill_root, monkeypatch):
