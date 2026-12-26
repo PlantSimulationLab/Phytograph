@@ -204,8 +204,12 @@ under the session lock, then each 2 M-row block is gathered under the lock
 and written outside it, so the transient is one block and the lock is never
 held across LAZ compression. The generic path (`_read_points_and_extras`
 plus one `laspy.LasData` for everything, ~10 GB of transient at 100 M
-points) remains for the base64 response and for text formats, which were
-already chunked at the write. Same columns, same classification byte, same
+points) remains for the base64 response and for file or flat sources. Text
+formats and ASCII PCD stream the same way through `_export_session_to_text`,
+byte-identical to the generic path; on 2 M points and 15 columns that took the
+extra memory from 1.2 GB to 160 MB. They format 20,000 rows per call, because one
+`%` call holds the GIL until it returns: 500,000 rows stalled every other
+request for over a second at a time. For LAS: same columns, same classification byte, same
 point-format choice; intensity and RGB are written verbatim rather than
 through the generic path's float32 round trip.
 

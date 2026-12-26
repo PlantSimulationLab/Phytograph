@@ -26533,13 +26533,14 @@ class PointCloudImportResponse(BaseModel):
     error: Optional[str] = None
 
 
-# Rows formatted per np.savetxt call. Formatting dominates a text export (~97%
-# of wall time; the disk write is ~3%), and np.savetxt is one opaque call with no
-# interior progress hook — so it is chunked to make progress reportable. Measured
-# on 8 M points: monolithic 9.2 s vs chunked 9.4 s (+2%) for byte-identical
-# output, with a progress tick every ~0.6 s. Smaller chunks would tick more often
-# but add per-call overhead; larger ones make the bar jumpy.
-_TEXT_EXPORT_CHUNK_ROWS = 500_000
+# Rows formatted per `%` call of a text export. One call is a single C function
+# that never releases the GIL, so nothing else in the backend runs until it
+# returns: at 500,000 rows of 14 columns that was over a second at a time, label
+# strokes, previews and the export's own cancel included. 20,000 rows is ~50 ms
+# and no slower overall. Progress ticks and cancel polls fall between the calls.
+_TEXT_EXPORT_CHUNK_ROWS = 20_000
+# Rows a streamed export gathers from the session at once (the memory it needs).
+_TEXT_EXPORT_GATHER_ROWS = 500_000
 
 # Every format `/api/pointcloud/export` accepts. The UI offers a subset (OBJ is
 # no longer listed for point clouds — see CLOUD_FORMATS in ExportModal.tsx — but
@@ -26600,17 +26601,13 @@ def _format_points_as_text(
         same 8 M-point export. Joining chunks is byte-identical to one pass: each
         row carries its own newline and only the final one is stripped.
         """
-        stacked = np.column_stack(cols)
-        total = len(stacked)
+        total = len(cols[0])
         row_fmt = sep.join(fmts) + "\n"
 
         parts: list = []
         for start in range(0, total, _TEXT_EXPORT_CHUNK_ROWS):
-            chunk = stacked[start:start + _TEXT_EXPORT_CHUNK_ROWS]
-            flat = chunk.ravel()
-            # `.item()`-free: tuple() on a 1-D array yields numpy scalars, which
-            # %-format identically to their Python counterparts.
-            parts.append(row_fmt * len(chunk) % tuple(flat))
+            chunk = np.column_stack([c[start:start + _TEXT_EXPORT_CHUNK_ROWS] for c in cols])
+            parts.append(row_fmt * len(chunk) % tuple(chunk.ravel().tolist()))
             if progress is not None:
                 done = min(start + _TEXT_EXPORT_CHUNK_ROWS, total)
                 progress(done / total, f"Formatting {done:,} / {total:,} points")
@@ -26664,11 +26661,16 @@ def _ply_scalar_type(values: np.ndarray, fmt: str) -> str:
     """The PLY property type for an exported scalar column: `int` for whole
     numbers that fit it, `double` for a float64 column (printed `%.17g`) or
     whole numbers that don't fit an int, else `float`."""
+    v = np.asarray(values)
+    if fmt == "%d" and v.size:
+        return _ply_type_for(fmt, int(v.min()), int(v.max()))
+    return _ply_type_for(fmt)
+
+
+def _ply_type_for(fmt: str, lo: int = 0, hi: int = 0) -> str:
+    """`_ply_scalar_type` from the value range alone."""
     if fmt == "%d":
-        v = np.asarray(values)
-        if v.size == 0 or (int(v.min()) >= -2 ** 31 and int(v.max()) < 2 ** 31):
-            return "int"
-        return "double"
+        return "int" if lo >= -2 ** 31 and hi < 2 ** 31 else "double"
     return "double" if fmt == "%.17g" else "float"
 
 
@@ -26740,23 +26742,7 @@ def _text_export_layout(fmt, points, colors, intensity, extras=None, columns=Non
     has_colors = colors is not None and len(colors) == n
     has_int = intensity is not None and len(intensity) == n
 
-    # Each format's HISTORICAL fixed layout, used when the caller sends no
-    # explicit column selection. These differ per format and must be preserved
-    # exactly — see `_resolve_export_columns`.
-    geom = ["x", "y", "z"]
-    rgb_slugs = ["r", "g", "b"] if has_colors else []
-    if fmt in ("txt", "csv"):
-        default_slugs = geom + rgb_slugs + (["intensity"] if has_int else [])
-    elif fmt == "ply":
-        default_slugs = geom + rgb_slugs      # never carried intensity
-    elif fmt == "pts":
-        # PTS has ONE layout, and it is not negotiable: `x y z intensity r g b`,
-        # intensity BEFORE color. Both trailing groups are optional but their
-        # order is not, so this is a fixed schema rather than a default the user
-        # may re-pick — see the `pts` branch below, which ignores `columns`.
-        default_slugs = geom + (["intensity"] if has_int else []) + rgb_slugs
-    else:
-        default_slugs = geom                  # xyz / asc / obj: geometry only
+    default_slugs = _text_default_slugs(fmt, has_colors, has_int)
 
     # PTS is a FIXED schema: a reader identifies its columns positionally, so a
     # user-chosen subset or order would produce a file that still parses and is
@@ -26769,7 +26755,39 @@ def _text_export_layout(fmt, points, colors, intensity, extras=None, columns=Non
     slugs = [s for s, _, _ in resolved]
     cols = [v for _, v, _ in resolved]
     fmts = [f for _, _, f in resolved]
+    if fmt == "obj":
+        # OBJ vertices are geometry only — a `v` line takes exactly x/y/z, so the
+        # column selection cannot apply here.
+        cols = [points[:, 0], points[:, 1], points[:, 2]]
+    ply_types = [None if s in _PLY_PROPERTY_TYPES else _ply_scalar_type(c, f)
+                 for s, c, f in zip(slugs, cols, fmts)] if fmt == "ply" else []
+    header, fmts, sep = _text_export_header(fmt, n, slugs, fmts, ply_types, text_header)
+    return header, cols, fmts, sep
 
+
+def _text_default_slugs(fmt: str, has_colors: bool, has_int: bool) -> "list[str]":
+    """Each format's HISTORICAL fixed layout, used when the caller sends no explicit
+    column selection. These differ per format and must be preserved exactly — see
+    `_resolve_export_columns`."""
+    geom = ["x", "y", "z"]
+    rgb_slugs = ["r", "g", "b"] if has_colors else []
+    if fmt in ("txt", "csv"):
+        return geom + rgb_slugs + (["intensity"] if has_int else [])
+    if fmt == "ply":
+        return geom + rgb_slugs               # never carried intensity
+    if fmt == "pts":
+        # PTS has ONE layout, and it is not negotiable: `x y z intensity r g b`,
+        # intensity BEFORE color. Both trailing groups are optional but their
+        # order is not, so this is a fixed schema rather than a default the user
+        # may re-pick; `columns` is ignored for it.
+        return geom + (["intensity"] if has_int else []) + rgb_slugs
+    return geom                               # xyz / asc / obj: geometry only
+
+
+def _text_export_header(fmt: str, n: int, slugs: "list[str]", fmts: "list[str]",
+                        ply_types: "list", text_header: bool = True):
+    """(header lines, per-column formats, separator) of one text format, for `n`
+    rows of `slugs`. `ply_types` holds each scalar's PLY type (PLY only)."""
     if fmt in ("xyz", "asc"):
         # A selection beyond x/y/z gets a `#`-commented legend line. Without it
         # the extra columns are positional only, so a re-import named them
@@ -26782,37 +26800,35 @@ def _text_export_layout(fmt, points, colors, intensity, extras=None, columns=Non
         # bytes under the extension GIS tools expect.
         if text_header and any(s not in ("x", "y", "z") for s in slugs):
             head = [_TEXT_EXPORT_SLUG_HEADERS.get(s, s) for s in slugs]
-            return ["# " + " ".join(head)], cols, fmts, " "
-        return [], cols, fmts, " "
+            return ["# " + " ".join(head)], fmts, " "
+        return [], fmts, " "
 
     if fmt == "pts":
         # The leading point COUNT is what distinguishes canonical PTS from a bare
         # column file, and what Cyclone/CloudCompare expect. `_is_pts_count_header`
         # + `_ascii_skiprows` read it back, so this round-trips through our own
         # importer rather than costing a point on re-import.
-        return [str(n)], cols, fmts, " "
+        return [str(n)], fmts, " "
 
     if fmt in ("txt", "csv"):
         sep = "," if fmt == "csv" else " "
         head = [_TEXT_EXPORT_SLUG_HEADERS.get(s, s) for s in slugs]
-        return [sep.join(head)], cols, fmts, sep
+        return [sep.join(head)], fmts, sep
 
     if fmt == "ply":
         header = ["ply", "format ascii 1.0", f"element vertex {n}"]
         header += [
             f"property {_PLY_PROPERTY_TYPES[s]}" if s in _PLY_PROPERTY_TYPES
-            else f"property {_ply_scalar_type(c, f)} {s}"
-            for s, c, f in zip(slugs, cols, fmts)
+            else f"property {t} {s}"
+            for s, t in zip(slugs, ply_types)
         ]
         header.append("end_header")
-        return header, cols, fmts, " "
+        return header, fmts, " "
 
     if fmt == "obj":
-        # OBJ vertices are geometry only — a `v` line takes exactly x/y/z, so the
-        # column selection cannot apply here.
         header = ["# Point cloud exported from Phytograph", f"# {n} points"]
         # The 'v ' prefix is the first format field (a literal column).
-        return header, [points[:, 0], points[:, 1], points[:, 2]], ["v %.6f", "%.6f", "%.6f"], " "
+        return header, ["v %.6f", "%.6f", "%.6f"], " "
 
     raise HTTPException(status_code=400, detail=f"Unsupported text export format: {fmt}")
 
@@ -26844,32 +26860,42 @@ def _write_points_as_text(
     header, cols, fmts, sep = _text_export_layout(
         fmt, points, colors, intensity, extras=extras, columns=columns,
         text_header=text_header)
-    stacked = np.column_stack(cols) if len(points) else None
-    total = len(points)
-    row_fmt = sep.join(fmts) + "\n"
+    _write_text_rows(dest, header, len(points), sep.join(fmts),
+                     lambda a, b: [c[a:b] for c in cols], progress=progress)
 
-    # Write to a sibling temp file and rename only on success. Streaming means
-    # bytes hit the disk before the export is complete, so a cancel (or a crash)
-    # would otherwise leave a TRUNCATED file at the user's chosen path that looks
-    # like a finished export. The rename is atomic within a filesystem, and the
-    # temp file is a sibling so it lands on the same one.
+
+def _write_text_rows(dest: Path, header: "list[str]", n: int, row_fmt: str, columns,
+                     progress=None, final_newline: bool = False) -> None:
+    """Write `header`, then `n` rows formatted by `row_fmt`, to `dest`.
+
+    `columns(a, b)` returns rows a..b as a list of 1-D arrays. It is asked for
+    `_TEXT_EXPORT_GATHER_ROWS` at a time, which is all this holds in memory;
+    formatting goes in the smaller `_TEXT_EXPORT_CHUNK_ROWS`.
+
+    Written to a sibling temp file and renamed only on success. Bytes hit the
+    disk before the export is complete, so a cancel (or a crash) would otherwise
+    leave a TRUNCATED file at the user's chosen path that looks like a finished
+    export. The rename is atomic within a filesystem, and the temp file is a
+    sibling so it lands on the same one.
+    """
     tmp = dest.with_name(dest.name + ".part")
+    line = row_fmt + "\n"
     try:
         with open(tmp, "w", encoding="utf-8", newline="") as fh:
-            if header:
-                fh.write("\n".join(header))
-            if total:
-                if header:
-                    fh.write("\n")
-                for start in range(0, total, _TEXT_EXPORT_CHUNK_ROWS):
-                    chunk = stacked[start:start + _TEXT_EXPORT_CHUNK_ROWS]
-                    piece = row_fmt * len(chunk) % tuple(chunk.ravel())
-                    is_last = start + _TEXT_EXPORT_CHUNK_ROWS >= total
-                    fh.write(piece[:-1] if is_last else piece)
+            fh.write("\n".join(header))
+            if header and (n or final_newline):
+                fh.write("\n")
+            for a in range(0, n, _TEXT_EXPORT_GATHER_ROWS):
+                b = min(a + _TEXT_EXPORT_GATHER_ROWS, n)
+                cols = columns(a, b)
+                for lo in range(0, b - a, _TEXT_EXPORT_CHUNK_ROWS):
+                    chunk = np.column_stack([c[lo:lo + _TEXT_EXPORT_CHUNK_ROWS] for c in cols])
+                    piece = line * len(chunk) % tuple(chunk.ravel().tolist())
+                    done = a + lo + len(chunk)
+                    fh.write(piece if final_newline or done < n else piece[:-1])
                     if progress is not None:
-                        done = min(start + _TEXT_EXPORT_CHUNK_ROWS, total)
-                        progress(done / total, f"Formatting {done:,} / {total:,} points")
-        os.replace(tmp, dest)
+                        progress(done / n, f"Formatting {done:,} / {n:,} points")
+        _replace_with_retry(tmp, dest)
     except BaseException:
         # Cancel, error, or interrupt: leave nothing behind at the real path.
         try:
@@ -26904,7 +26930,26 @@ def _write_points_as_pcd(
     """
     n = len(points)
     has_colors = colors is not None and len(colors) == n
+    header, row_fmt = _pcd_header(n, has_colors)
+    _write_text_rows(
+        dest, header, n, row_fmt,
+        lambda a, b: _pcd_columns(points[a:b], colors[a:b] if has_colors else None),
+        progress=progress, final_newline=True)
 
+
+def _pcd_columns(points: np.ndarray, colors: "Optional[np.ndarray]") -> "list[np.ndarray]":
+    cols = [points[:, 0], points[:, 1], points[:, 2]]
+    if colors is not None:
+        rgb8 = np.clip(np.rint(np.asarray(colors) * 255.0), 0, 255).astype(np.uint32)
+        packed = (rgb8[:, 0] << 16) | (rgb8[:, 1] << 8) | rgb8[:, 2]
+        # PCD stores the packed 24-bit color in a float32's BIT PATTERN, not as
+        # a numeric value — reinterpret rather than cast.
+        cols.append(packed.astype(np.uint32).view(np.float32))
+    return cols
+
+
+def _pcd_header(n: int, has_colors: bool) -> "tuple[list[str], str]":
+    """(header lines, row format) of an ASCII PCD of `n` points."""
     fields = "x y z rgb" if has_colors else "x y z"
     # x/y/z are declared DOUBLE (SIZE 8): any reader takes a field's declared
     # type at its word, so `SIZE 4` coordinates re-imported as float32 - about
@@ -26929,36 +26974,7 @@ def _write_points_as_pcd(
         "DATA ascii",
     ]
 
-    if has_colors:
-        rgb8 = np.clip(np.rint(np.asarray(colors) * 255.0), 0, 255).astype(np.uint32)
-        packed = (rgb8[:, 0] << 16) | (rgb8[:, 1] << 8) | rgb8[:, 2]
-        # PCD stores the packed 24-bit color in a float32's BIT PATTERN, not as
-        # a numeric value — reinterpret rather than cast.
-        rgb_f = packed.astype(np.uint32).view(np.float32)
-        stacked = np.column_stack([points[:, 0], points[:, 1], points[:, 2], rgb_f])
-        row_fmt = "%.6f %.6f %.6f %.9g\n"
-    else:
-        stacked = np.column_stack([points[:, 0], points[:, 1], points[:, 2]])
-        row_fmt = "%.6f %.6f %.6f\n"
-
-    tmp = dest.with_name(dest.name + ".part")
-    try:
-        with open(tmp, "w", encoding="utf-8", newline="") as fh:
-            fh.write("\n".join(header) + "\n")
-            for start in range(0, n, _TEXT_EXPORT_CHUNK_ROWS):
-                chunk = stacked[start:start + _TEXT_EXPORT_CHUNK_ROWS]
-                fh.write(row_fmt * len(chunk) % tuple(chunk.ravel()))
-                if progress is not None:
-                    done = min(start + _TEXT_EXPORT_CHUNK_ROWS, n)
-                    progress(done / n if n else 1.0,
-                             f"Formatting {done:,} / {n:,} points")
-        os.replace(tmp, dest)
-    except BaseException:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
-        raise
+    return header, "%.6f %.6f %.6f" + (" %.9g" if has_colors else "")
 
 
 @app.post("/api/pointcloud/export")
@@ -27349,6 +27365,120 @@ def _export_session_to_las(sess: "CloudSession", dest: Path, *, fmt: str,
                 has_colors=want_color, format=fmt)
 
 
+def _scan_value_format(col: np.ndarray, rows: np.ndarray) -> "tuple[str, int, int]":
+    """`_export_value_format` for `col[rows]` without gathering it: (printf format,
+    min, max), the range only for whole numbers. Read in blocks."""
+    is_float = not np.issubdtype(col.dtype, np.integer)
+    lo, hi = 0, 0
+    for k, start in enumerate(range(0, len(rows), _TEXT_EXPORT_GATHER_ROWS)):
+        v = np.asarray(col[rows[start:start + _TEXT_EXPORT_GATHER_ROWS]])
+        if is_float and not (np.all(np.isfinite(v)) and np.all(v == np.rint(v))):
+            return ("%.17g" if col.dtype == np.float64 else "%.9g"), 0, 0
+        a, b = int(v.min()), int(v.max())
+        lo, hi = (a, b) if k == 0 else (min(lo, a), max(hi, b))
+    return "%d", lo, hi
+
+
+def _export_session_to_text(sess: "CloudSession", dest: Path, *, fmt: str,
+                            columns: "Optional[List[str]]", translation,
+                            text_header: bool = True, progress=None) -> "Optional[dict]":
+    """Stream a session to a text file (or an ASCII PCD) in row blocks, the text twin
+    of `_export_session_to_las`. None when the cloud has no points left, which the
+    general path handles.
+
+    That path copies every surviving point and column and then builds the whole
+    table as float64, about 280 B a point: 2.6 GB beside a 10 M-point cloud. Here
+    one `_TEXT_EXPORT_GATHER_ROWS` block is alive at a time. The bytes are
+    identical (the same header, formats and arithmetic, per block), and the arrays
+    are captured once, so an edit landing mid-export cannot tear the file.
+    """
+    with _cloud_session_lock:
+        rows = np.flatnonzero(~np.asarray(sess.deleted))
+        n_all = len(sess.positions)
+        positions, colors, intensity = sess.positions, sess.colors, sess.intensity
+        shift = sess.world_shift
+        ordered = [m.get("slug") for m in (sess.extra_dims_meta or [])]
+        extras = {slug: sess.extras[slug]
+                  for slug in ordered + [k for k in sess.extras if k not in ordered]
+                  if slug and sess.extras.get(slug) is not None}
+        # Its own float64 field, outside `extras`: see `_read_points_and_extras`.
+        if (sess.timestamps is not None and len(sess.timestamps) == n_all
+                and "timestamp" not in extras):
+            extras["timestamp"] = sess.timestamps
+    n = len(rows)
+    if n == 0:
+        return None
+    move = None
+    if translation is not None:
+        move = np.asarray(translation, dtype=np.float64)
+        if move.shape != (3,):
+            raise HTTPException(
+                status_code=400, detail=f"translation must be [tx, ty, tz]; got {translation!r}")
+
+    def _blocks():
+        for start in range(0, n, _TEXT_EXPORT_GATHER_ROWS):
+            yield rows[start:start + _TEXT_EXPORT_GATHER_ROWS]
+
+    miss = extras.get(_MISS_SLUG)
+    columns = _columns_keeping_miss_flag(
+        columns, miss is not None and any(bool(np.any(miss[r] != 0)) for r in _blocks()))
+
+    def xyz(r):
+        p = np.asarray(positions[r]).astype(np.float64, copy=False)
+        if shift is not None:
+            p = p + shift
+        return p if move is None else p + move
+
+    def rgb(r):
+        return np.asarray(colors[r], dtype=np.float32) / 65535.0
+
+    if fmt == "pcd":
+        header, row_fmt = _pcd_header(n, colors is not None)
+
+        def read(a, b):
+            return _pcd_columns(xyz(rows[a:b]), rgb(rows[a:b]) if colors is not None else None)
+    else:
+        # What the cloud can write; its own color and intensity win over an extra
+        # column of the same name, as in `_resolve_export_columns`.
+        fixed = {"x": "%.6f", "y": "%.6f", "z": "%.6f"}
+        if colors is not None:
+            fixed.update(r="%d", g="%d", b="%d")
+        if intensity is not None:
+            fixed["intensity"] = "%.6f"
+        wanted = (None if fmt in ("pts", "obj") else columns) or _text_default_slugs(
+            fmt, colors is not None, intensity is not None)
+        slugs, fmts, ply_types = [], [], []
+        for slug in wanted:
+            if slug in fixed:
+                slugs.append(slug), fmts.append(fixed[slug])
+                ply_types.append(_ply_type_for(fixed[slug]))    # unused for x y z r g b
+            elif slug in extras and np.shape(extras[slug]) == (n_all,):
+                f, lo, hi = _scan_value_format(extras[slug], rows)
+                slugs.append(slug), fmts.append(f), ply_types.append(_ply_type_for(f, lo, hi))
+        header, fmts, sep = _text_export_header(fmt, n, slugs, fmts, ply_types, text_header)
+        row_fmt = sep.join(fmts)
+
+        def read(a, b):
+            r = rows[a:b]
+            block = {}
+            if {"x", "y", "z"} & set(slugs):
+                p = xyz(r)
+                block.update(x=p[:, 0], y=p[:, 1], z=p[:, 2])
+            if colors is not None and {"r", "g", "b"} & set(slugs):
+                c = np.clip(np.rint(rgb(r) * 255.0), 0, 255).astype(int)
+                block.update(r=c[:, 0], g=c[:, 1], b=c[:, 2])
+            if intensity is not None and "intensity" in slugs:
+                block["intensity"] = (np.asarray(intensity[r], dtype=np.float32)
+                                      / 65535.0).astype(np.float64)
+            return [block[s] if s in block else np.asarray(extras[s][r]).astype(
+                np.int64 if f.endswith("%d") else np.float64) for s, f in zip(slugs, fmts)]
+
+    _write_text_rows(dest, header, n, row_fmt, read, progress=progress,
+                     final_newline=fmt == "pcd")
+    return dict(success=True, data=None, filename=dest.name, point_count=n,
+                has_colors=colors is not None, format=fmt)
+
+
 def _do_point_cloud_export(
     request: PointCloudExportRequest, progress=None, cancel_event=None
 ) -> dict:
@@ -27407,6 +27537,30 @@ def _do_point_cloud_export(
                 columns=request.columns, translation=src.translation, progress=progress,
                 classification_column=request.classification_column,
                 class_palettes=request.class_palettes, las_scale=request.las_scale)
+        # So does a text export; only a flat or file source takes the read below.
+        if ((fmt in _TEXT_EXPORT_FORMATS or fmt == "pcd") and request.dest_path
+                and src.session_id and not getattr(src, "max_points", None)):
+            sess = _get_cloud_session(src.session_id)
+
+            def _text_progress(frac, msg):
+                if progress is not None:
+                    progress(0.05 + 0.90 * frac, msg)
+                    _cancel_checkpoint(progress)
+            try:
+                result = _export_session_to_text(
+                    sess, _resolve_export_dest(request.dest_path), fmt=fmt,
+                    columns=request.columns, translation=src.translation,
+                    text_header=request.text_header, progress=_text_progress)
+            except (HTTPException, ScanCanceled):
+                raise
+            except Exception as e:  # noqa: BLE001 - reported like the path below
+                logger.exception("text export failed")
+                return dict(success=False, data=None, filename="", point_count=0,
+                            has_colors=False, format=request.format, error=f"Export failed: {e}")
+            if result is not None:
+                if progress is not None:
+                    progress(1.0, "Done")
+                return {**result, "format": request.format}
         # The read copies every surviving point plus every column; an export
         # of a large cloud is one of the biggest transients in the process.
         n_src = _source_point_count_estimate(src)
