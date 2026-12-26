@@ -207,6 +207,21 @@ test.describe('stored-pose transform', () => {
 
     const applyBtn = page.getByTestId('crop-apply');
     await expect(applyBtn).toBeEnabled();
+    // Every pose the cloud is DRAWN with from here until its rebuilt octree is
+    // on screen. The crop used to drop the committed pose, so the cloud jumped
+    // back to its un-rotated position until the background rebuild landed, and
+    // an edit made meanwhile hit other points than the ones under the cursor.
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__cropPoses = [];
+      const sample = () => {
+        for (const [id, e] of Object.entries<any>(w.__octreePositions ?? {})) {
+          w.__cropPoses.push([id, e.matrix]);
+        }
+        w.__cropPoseTimer = requestAnimationFrame(sample);
+      };
+      sample();
+    });
     await applyBtn.click();
     await expect(panel).toBeHidden({ timeout: 240_000 });
 
@@ -225,6 +240,24 @@ test.describe('stored-pose transform', () => {
     // once instead of twice. Polled rather than asserted immediately: that is
     // the whole point, the apply no longer waits for it.
     await expect(row()).not.toHaveAttribute('data-octree-cache-id', before!, { timeout: 240_000 });
+    const poses: [string, number[]][] = await page.evaluate(() => {
+      cancelAnimationFrame((window as any).__cropPoseTimer);
+      return (window as any).__cropPoses;
+    });
+    const posed = poses[0][1];
+    // The rotation AND where it puts the cloud: dropping the pose used to leave
+    // the rotation behind and lose only the position.
+    expect(posed[0]).toBeCloseTo(Math.cos(Math.PI / 6), 3);
+    const off = (m: number[]) => Math.max(...m.map((v, i) => Math.abs(v - posed[i])));
+    const onOldOctree = poses.filter(([id]) => id === before);
+    expect(onOldOctree.length).toBeGreaterThan(5);
+    expect(Math.max(...onOldOctree.map(([, m]) => off(m))),
+      'the cropped cloud must stay drawn where it was').toBeLessThan(1e-3);
+    // The rebuilt octree's id arrives while the OLD octree is still on screen,
+    // streaming its replacement in; it must not jump for that stretch either.
+    const handover = poses.find(([id]) => id !== before);
+    expect(handover, 'the handover was never sampled').toBeDefined();
+    expect(off(handover![1])).toBeLessThan(1e-3);
     // And the count is still right once the rebuilt octree has replaced the
     // mask that was standing in for it — a handoff that drops or double-applies
     // the deletion shows up here as a changed number.

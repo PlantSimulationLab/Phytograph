@@ -16,6 +16,7 @@ import { ORIG_INTENSITY_ATTRIBUTE } from '../../../lib/pointPick';
 import { isWideOctreeAttribute } from '../../../lib/octreeWideAttributes';
 import { getPotreeManager, OctreeRequestManager, registerOctreeForFrame } from '../potreeManager';
 import { applyOctreePose } from './octreePose';
+import type { OctreePose } from '../../../lib/octreePoseCompose';
 import { basePointSize, installCoverageFill } from './octreeCoverageFill';
 import {
   applyCropMaskToVisibleNodes,
@@ -220,6 +221,9 @@ export interface OctreePointCloudProps {
   // placing the octree; those stay passed for the readers that only need to
   // know "is this cloud posed at all".
   poseMatrix?: THREE.Matrix4 | null;
+  /** The pose for a given octree id. Asked only while the octree on screen is not
+   *  yet the one `data` names (a replacement is streaming in). */
+  poseForCacheId?: (cacheId: string) => OctreePose;
   // Render-only display offset (Layer 2 precision safety net). The whole scene
   // renders at (world − displayOffset) so large UTM coordinates land near the
   // origin. The octree attaches to the scene root, so — like `translation` — the
@@ -447,6 +451,7 @@ export function OctreePointCloud({
   rotation,
   pivot,
   poseMatrix = null,
+  poseForCacheId,
   displayOffset,
   onFirstTilesReady,
   onOctreeReady,
@@ -591,6 +596,8 @@ export function OctreePointCloud({
   pivotRef.current = pivot;
   const poseMatrixRef = useRef(poseMatrix);
   poseMatrixRef.current = poseMatrix;
+  const poseForCacheIdRef = useRef(poseForCacheId);
+  poseForCacheIdRef.current = poseForCacheId;
   // Value key for the matrix: a fresh Matrix4 arrives every render, so the pose
   // effect keys on its elements rather than its identity.
   const poseMatrixKey = poseMatrix ? poseMatrix.elements.join(',') : '';
@@ -771,7 +778,19 @@ export function OctreePointCloud({
   useEffect(() => {
     if (!octree) return;
     const base = basePositionRef.current;
-    applyOctreePose(octree, base, translation, rotation, pivot, displayOffset, poseMatrixRef.current);
+    // While a replacement streams in, the octree on screen is still the previous
+    // one, which may lag its geometry by a committed transform. The pose props
+    // are for the NEW id, so ask for the one that fits what is drawn; otherwise
+    // the cloud jumps to its old position for the length of the handover.
+    const drawnId = cacheIdOfRef.current.get(octree);
+    const drawnPose = drawnId && drawnId !== data.octree?.cacheId
+      ? poseForCacheIdRef.current?.(drawnId) : undefined;
+    if (drawnPose) {
+      applyOctreePose(octree, base, drawnPose.translation, drawnPose.rotation, drawnPose.pivot,
+        displayOffset, drawnPose.matrix ?? null);
+    } else {
+      applyOctreePose(octree, base, translation, rotation, pivot, displayOffset, poseMatrixRef.current);
+    }
     // E2E hook: expose the live octree's net translation (offset from its base
     // load position) keyed by cacheId. Tests assert on THIS (the three.js object
     // state) rather than React state, because the translate bug was precisely

@@ -45,7 +45,11 @@ export function applyOctreePose(
   const hasRotation = !!rotation && (rotation.x !== 0 || rotation.y !== 0 || rotation.z !== 0);
   if (!hasRotation) {
     // Fast path: pure translation is a position write (matrixAutoUpdate stays on).
+    // The orientation has to be cleared too: `updateMatrix` composes it, so an
+    // octree that WAS rotated (a draft that was canceled, a committed pose that no
+    // longer applies) kept its rotation and turned about its own corner.
     pco.matrixAutoUpdate = true;
+    pco.quaternion.identity();
     pco.position.set(base.x + t.x - o.x, base.y + t.y - o.y, base.z + t.z - o.z);
     pco.updateMatrix();
     return;

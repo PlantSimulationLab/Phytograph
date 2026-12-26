@@ -10,6 +10,7 @@ import { OctreeRefreshQueue, type OctreeRefreshReason, type OctreeRefreshRunner 
 import { classViewFilters } from '../lib/octreeFilterSpec';
 import { octreeMaskStatsKey } from './viewer/renderers/octreeCropMask';
 import { poseFromMatrix, renderPivot } from '../lib/octreePoseDecompose';
+import { committedEditState } from '../lib/editStateReset';
 import { commitStoredPose, composeCloudPose, hasStoredPose, movedGroundZ, poseMatrixOf, poseToMatrix, transformAabbByMatrix, transformBoundsAabb, transformGroundZ, transformPoint } from '../lib/octreePoseCompose';
 import { type AffineDelta, IDENTITY_DELTA, conjugateByShift, isIdentityDelta, isUniformScale, rotationQuat, toRowMajor, transformNormalFields, transformScanParamsToWorld, worldToStoredMatrix } from '../lib/affineDelta';
 import { diffTargets, exclusiveFlatTargets, idsOfKind, parseTargetKey, pruneTargets, seedFromSelection, seedTransformTargets, targetKey, transformPickerItems } from '../lib/transformTargets';
@@ -4619,16 +4620,13 @@ export default function PointCloudViewer({
       const result = await rebuildSessionOctree(octreeInfo.sessionId);
       if (!cloudsRef.current.some(c => c.id === cloudId)) return false;
       // The rebuilt octree carries the transform, so `data.bounds` (already
-      // moved at commit) stays as it is and the pose is dropped.
+      // moved at commit) stays as it is. The stored pose is left in place: it
+      // names the OLD octree's id, so it no longer applies to the cloud, but
+      // the old octree is still drawn through it until the new one is streamed
+      // in (`poseForCacheId`).
       onUpdateCloud(cloudId, buildSessionOctreeData(
         result, octreeInfo, cloud.data.fileName ?? cloudId, undefined, { diverged: true },
       ));
-      setEditStates(prev => {
-        const next = new Map(prev);
-        const st = next.get(cloudId);
-        if (st) next.set(cloudId, { ...st, storedPose: undefined });
-        return next;
-      });
       return true;
     } catch (err) {
       showToast({
@@ -5131,13 +5129,12 @@ export default function PointCloudViewer({
             // deletions are already folded into it — segment (split) even clears
             // the backend's own undo history — so preserving a stack there would
             // leave clauses masking points that no longer exist.
-            const cur = maskedCloudIds.includes(id) ? next.get(id) : undefined;
-            next.set(id, {
-              translation: { x: 0, y: 0, z: 0 },
-              erasedIndices: new Set<number>(),
-              pendingDeletes: cur?.pendingDeletes ?? [],
-              pendingDeletedCount: cur?.pendingDeletedCount ?? 0,
-            });
+            //
+            // The committed pose and a split child's class mask stay either way
+            // (see `committedEditState`).
+            next.set(id, committedEditState(next.get(id), {
+              keepDeletionMasks: maskedCloudIds.includes(id),
+            }));
           }
           return next;
         });
@@ -5788,11 +5785,10 @@ export default function PointCloudViewer({
         // and record the backend-reported count so the scan row drops now.
         setEditStates(prev => {
           const next = new Map(prev);
-          const cur = next.get(cloud.id) ?? { translation: { x: 0, y: 0, z: 0 }, erasedIndices: new Set<number>() };
+          const kept = committedEditState(next.get(cloud.id), { keepDeletionMasks: true });
           next.set(cloud.id, {
-            translation: { x: 0, y: 0, z: 0 },
-            erasedIndices: new Set<number>(),
-            pendingDeletes: [...(cur.pendingDeletes ?? []), deleteRegion],
+            ...kept,
+            pendingDeletes: [...(kept.pendingDeletes ?? []), deleteRegion],
             pendingDeletedCount: deletedCount,
           });
           return next;
@@ -8625,7 +8621,7 @@ export default function PointCloudViewer({
     setEditStates(prev => {
       const next = new Map(prev);
       for (const id of cloudIds) {
-        next.set(id, { translation: { x: 0, y: 0, z: 0 }, erasedIndices: new Set<number>() });
+        next.set(id, committedEditState(next.get(id), { keepDeletionMasks: false }));
       }
       return next;
     });
@@ -24798,6 +24794,8 @@ export default function PointCloudViewer({
                   rotation={cloudPose.rotation}
                   pivot={cloudPose.pivot}
                   poseMatrix={cloudPose.matrix ?? null}
+                  poseForCacheId={(cacheId) => composeCloudPose(
+                    editStates.get(cloud.id), cacheId, cloudPose.pivot)}
                   // Render-only precision safety net: the cloud renders at
                   // world − displayOffset.
                   displayOffset={displayOffset}

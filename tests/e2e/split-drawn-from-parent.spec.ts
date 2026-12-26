@@ -127,6 +127,16 @@ test('split children are drawn from the parent octree, masked to their class', a
     .toBeLessThan(1600);
   const afterErase = Number(await ground.getAttribute('data-point-count'));
   expect(afterErase).toBeGreaterThan(0);
+  // Still only its own class on screen. The erase dropped the class mask, so the
+  // 600 plant points reappeared inside the ground cloud until a rebuild. The
+  // delete itself is a separate GPU clip, so it is not in these numbers.
+  await expect(ground).toHaveAttribute('data-octree-cache-id', parentCacheId);
+  await page.waitForTimeout(500);
+  const drawnAfterErase = await maskStats(
+    page, `${parentCacheId}#${await ground.getAttribute('data-scan-id')}`);
+  expect(drawnAfterErase).not.toBeNull();
+  expect(drawnAfterErase!.drawn).toBeLessThanOrEqual(1600);
+  expect(drawnAfterErase!.drawn).toBeGreaterThan(0);
   // The other child is untouched by an edit to its sibling.
   expect(Number(await plant.getAttribute('data-point-count'))).toBe(600);
 
