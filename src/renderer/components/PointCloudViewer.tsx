@@ -11,6 +11,7 @@ import { classViewFilters } from '../lib/octreeFilterSpec';
 import { octreeMaskStatsKey } from './viewer/renderers/octreeCropMask';
 import { poseFromMatrix, renderPivot } from '../lib/octreePoseDecompose';
 import { committedEditState } from '../lib/editStateReset';
+import { askToReplace, confirmReplaceInFolder } from '../lib/confirmReplace';
 import { commitStoredPose, composeCloudPose, hasStoredPose, movedGroundZ, poseMatrixOf, poseToMatrix, transformAabbByMatrix, transformBoundsAabb, transformGroundZ, transformPoint } from '../lib/octreePoseCompose';
 import { type AffineDelta, IDENTITY_DELTA, conjugateByShift, isIdentityDelta, isUniformScale, rotationQuat, toRowMajor, transformNormalFields, transformScanParamsToWorld, worldToStoredMatrix } from '../lib/affineDelta';
 import { diffTargets, exclusiveFlatTargets, idsOfKind, parseTargetKey, pruneTargets, seedFromSelection, seedTransformTargets, targetKey, transformPickerItems } from '../lib/transformTargets';
@@ -396,7 +397,7 @@ export type {
   SkeletonEntry,
 } from '../lib/pointCloudTypes';
 import { plantResponseToMeshData } from '../lib/plantMeshData';
-import { serializeQsm, sanitizeQsmFilename, qsmExtForFormat, type QSMExportFormat } from '../lib/qsmExport';
+import { serializeQsm, qsmExportFileNames, sanitizeQsmFilename, qsmExtForFormat, type QSMExportFormat } from '../lib/qsmExport';
 import { serializeMeshObj, serializeMeshPly, serializeMeshStl, meshExportFileName } from '../lib/meshExport';
 
 // Appended to the Segment Trees completion toast when the cloud has never been
@@ -13400,20 +13401,7 @@ export default function PointCloudViewer({
         const sources = new Set(scans.flatMap(s =>
           [s.sourcePath, s.data?.octree?.sourceXyzPath].filter((p): p is string => !!p).map(samePath)));
         const originals = error.files.filter(f => sources.has(samePath(`${dir}${sep}${f}`)));
-        const shown = (names: string[]) => names.slice(0, 5).join(', ')
-          + (names.length > 5 ? ` and ${names.length - 5} more` : '');
-        const answer = await window.electronAPI?.dialog.messageBox({
-          type: 'warning', title: 'Export',
-          message: error.files.length === 1
-            ? `"${error.files[0]}" already exists. Replace it?`
-            : `${error.files.length} files already exist. Replace them?`,
-          detail: (error.files.length > 1 ? `${shown(error.files)}.\n\n` : '')
-            + (originals.length > 0
-              ? `${shown(originals)} ${originals.length === 1 ? 'is a file' : 'are files'} an open scan was imported from. Replacing cannot be undone.`
-              : 'Replacing cannot be undone.'),
-          buttons: ['Replace', 'Cancel'], defaultId: 1, cancelId: 1,
-        });
-        if (answer?.response !== 0) {
+        if (!(await askToReplace(error.files, originals))) {
           showToast({ title: 'Export canceled', type: 'info' });
           return;
         }
@@ -13624,7 +13612,9 @@ export default function PointCloudViewer({
       const picked = await window.electronAPI?.dialog.open({ directory: true, title: 'Choose a folder for the raster layers' });
       const dir = Array.isArray(picked) ? picked[0] : picked;
       if (!dir) return;
-      targets = jobs.map(j => ({ grid: j.grid, path: `${dir}/${cloudBase}_${j.suffix}.${ext}` }));
+      const nameOf = (suffix: string) => `${cloudBase}_${suffix}.${ext}`;
+      if (!(await confirmReplaceInFolder(dir, jobs.map(j => nameOf(j.suffix))))) return;
+      targets = jobs.map(j => ({ grid: j.grid, path: `${dir}/${nameOf(j.suffix)}` }));
     }
 
     try {
@@ -13731,6 +13721,7 @@ export default function PointCloudViewer({
         if (!dir) return;
         const resp = await exportLAD(buildLadExportRequest(result, format, variables));
         files = resp.files;
+        if (!(await confirmReplaceInFolder(dir, files.map(f => `${base}_${f.name}`)))) return;
         writtenPaths = [];
         for (const file of files) {
           const path = `${dir}/${base}_${file.name}`;
@@ -19515,22 +19506,29 @@ export default function PointCloudViewer({
       return;
     }
 
+    // De-dup filenames within this batch (two scans can share a fileName).
+    // The de-dup suffix must land on the STEM, not just the final name: an
+    // OBJ's siblings (.mtl, bark image) are all named from the stem, so a
+    // stem that stayed un-suffixed would have the second tree's .mtl
+    // overwrite the first's.
+    const usedStems = new Set<string>();
+    const stems = targets.map((qsm) => {
+      const rawBase = sanitizeQsmFilename(qsmDisplayLabel(qsm));
+      let base = rawBase;
+      let n = 2;
+      while (usedStems.has(base)) base = `${rawBase}_${n++}`;
+      usedStems.add(base);
+      return base;
+    });
+    if (dir && !(await confirmReplaceInFolder(
+      dir, stems.flatMap(stem => qsmExportFileNames(stem, format, qsmColorMode === 'texture'))))) return;
+
     setQSMExporting(true);
     try {
-      const usedNames = new Set<string>();
       let written = 0;
-      for (const qsm of targets) {
-        // De-dup filenames within this batch (two scans can share a fileName).
-        // The de-dup suffix must land on the STEM, not just the final name: an
-        // OBJ's siblings (.mtl, bark image) are all named from the stem, so a
-        // stem that stayed un-suffixed would have the second tree's .mtl
-        // overwrite the first's.
-        const rawBase = sanitizeQsmFilename(qsmDisplayLabel(qsm));
-        let base = rawBase;
-        let n = 2;
-        while (usedNames.has(`${base}.${ext}`)) base = `${rawBase}_${n++}`;
+      for (const [index, qsm] of targets.entries()) {
+        const base = stems[index];
         const name = `${base}.${ext}`;
-        usedNames.add(name);
 
         // Where the siblings go, and under what stem. On a single export the user
         // typed a full path, so the stem must come from THAT — not from the QSM's
@@ -22146,6 +22144,7 @@ export default function PointCloudViewer({
     });
     const dir = typeof picked === 'string' ? picked : null;
     if (!dir) return ''; // canceled
+    if (!(await confirmReplaceInFolder(dir, [csvName, ...alphaRows.map(r => r.meshFile!)]))) return '';
 
     for (const r of alphaRows) {
       // Relative to whole metres near the crown; the serializers add it back as

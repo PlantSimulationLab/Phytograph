@@ -66,6 +66,16 @@ export function sanitizeQsmFilename(name: string): string {
   return sanitizeQsmStem(name.replace(/\.[A-Za-z0-9]{1,5}$/, '')); // drop source ext
 }
 
+/** Every file name a QSM export under `stem` can write (see `serializeQsm`), known
+ *  without building the geometry. The bark image's extension follows its bytes, so
+ *  each possible one is listed. */
+export function qsmExportFileNames(stem: string, format: QSMExportFormat, textured: boolean): string[] {
+  const main = `${stem}.${qsmExtForFormat(format)}`;
+  if (format !== 'obj') return [main];
+  // `.png` / `.jpg` is all `imageExtFromBytes` recognizes.
+  return [main, `${stem}.mtl`, ...(textured ? [`${stem}_bark.png`, `${stem}_bark.jpg`] : [])];
+}
+
 /**
  * Filesystem-sanitize a stem that is ALREADY a stem — the part of a path the user
  * typed, with its extension removed by the caller.

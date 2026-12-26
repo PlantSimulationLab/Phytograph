@@ -1,10 +1,11 @@
 import { test, expect } from '@playwright/test';
 import { join } from 'node:path';
-import { existsSync, readFileSync, mkdtempSync } from 'node:fs';
+import { existsSync, readFileSync, mkdtempSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { launchApp, repoRoot } from './helpers/launchApp';
 import { stubOpenDialog } from './helpers/stubOpenDialog';
 import { stubSaveDialog, getSaveDialogCalls } from './helpers/stubSaveDialog';
+import { stubMessageBox, getMessageBoxCalls } from './helpers/stubMessageBox';
 import { completeImportWizard } from './helpers/importWizard';
 
 // Exporting a gridded LAD result, end to end through the real UI against the
@@ -163,6 +164,39 @@ test('exports the voxel CSV with the known LAD value and a solved flag', async (
     expect(Number.isInteger(parseInt(r.i, 10))).toBe(true);
     expect(['true', 'false']).toContain(r.solved);
     if (r.solved === 'false') expect(r.lad).toBe('');
+  }
+});
+
+// Several variables go into a FOLDER, so no save dialog asks about replacing.
+test('asks before replacing rasters already in the chosen folder', async () => {
+  const { app, page } = ctx;
+  const dir = mkdtempSync(join(tmpdir(), 'phytograph-lad-rasters-'));
+  const extra = page.getByTestId('lad-export-var-leaf_area');
+  await extra.check();
+  try {
+    await stubOpenDialog(app, dir);
+    await page.getByTestId('lad-export-tif').click();
+    await expect.poll(() => readdirSync(dir).filter(f => statSync(join(dir, f)).size > 0).length,
+      { timeout: 20_000 }).toBe(2);
+    const [first, second] = readdirSync(dir).sort().map(f => join(dir, f));
+    writeFileSync(first, 'mine');
+    unlinkSync(second);
+
+    await stubMessageBox(app, 1);
+    await page.getByTestId('lad-export-tif').click();
+    await expect.poll(async () => (await getMessageBoxCalls(app)).length, { timeout: 20_000 }).toBe(1);
+    const [call] = await getMessageBoxCalls(app) as { message: string }[];
+    expect(call.message).toBe(`"${first.slice(dir.length + 1)}" already exists. Replace it?`);
+    await page.waitForTimeout(500);
+    expect(readFileSync(first, 'utf-8')).toBe('mine');
+    expect(existsSync(second), 'Cancel must write nothing').toBe(false);
+
+    await stubMessageBox(app, 0);
+    await page.getByTestId('lad-export-tif').click();
+    await expect.poll(() => existsSync(second) && readFileSync(first).length > 100,
+      { timeout: 20_000 }).toBe(true);
+  } finally {
+    await extra.uncheck();
   }
 });
 

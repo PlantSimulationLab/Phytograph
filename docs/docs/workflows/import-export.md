@@ -584,7 +584,8 @@ under [Exporting several objects](#exporting-several-objects). A selected mesh
 or skeleton shows its own formats instead. Once the options are set you pick the
 destination in a native dialog: a **file** for the exports that write exactly one
 (a single plain cloud, a mesh, a skeleton), a **folder** for the batch export,
-which writes one file per object.
+which writes one file per object. Every export into a folder (scans, QSMs, DEM
+layers, leaf-area rasters, crown meshes) asks before it replaces a file.
 
 ### Point cloud formats
 

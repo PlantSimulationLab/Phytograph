@@ -4,6 +4,7 @@ import {
   qsmToCylinderMeshObj,
   qsmToCylinderMeshPly,
   sanitizeQsmFilename,
+  qsmExportFileNames,
   qsmExtForFormat,
   buildQsmTubes,
   cylinderAxis,
@@ -413,6 +414,9 @@ describe('sanitizeQsmFilename', () => {
   });
 });
 
+const PNG_B64 =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
 describe('qsmExtForFormat / serializeQsm', () => {
   it('returns the format as the extension', () => {
     expect(qsmExtForFormat('csv')).toBe('csv');
@@ -436,6 +440,19 @@ describe('qsmExtForFormat / serializeQsm', () => {
       'oak.obj',
       'oak.mtl',
     ]);
+  });
+
+  it('knows every file a bundle writes before building it', () => {
+    const q = fixtureQsm();
+    for (const fmt of ['csv', 'ply', 'obj'] as const) {
+      expect(qsmExportFileNames('oak', fmt, false))
+        .toEqual(serializeQsm(q, fmt, { baseName: 'oak' }).map(f => f.name));
+    }
+    const textured = serializeQsm(q, 'obj', {
+      baseName: 'oak', colorMode: 'texture', barkTexture: { data: PNG_B64, mime: 'image/png' },
+    }).map(f => f.name);
+    expect(textured).toContain('oak_bark.png');
+    expect(qsmExportFileNames('oak', 'obj', true)).toEqual(expect.arrayContaining(textured));
   });
 });
 
@@ -546,8 +563,6 @@ describe('OBJ materials', () => {
 
 describe('OBJ bark texture', () => {
   // A 1x1 PNG and a 1x1 JPEG, as base64 -- enough for the magic-byte sniff.
-  const PNG_B64 =
-    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
   const JPEG_B64 = btoa(
     String.fromCharCode(0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46),
   );
