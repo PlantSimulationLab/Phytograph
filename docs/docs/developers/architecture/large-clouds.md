@@ -121,9 +121,11 @@ conversion's peak.
 Each committed delete used to push `sess.deleted.copy()` — a full (N,) bool
 mask — onto `deleted_history`, so fifty erase clicks on a 100 M-point cloud
 were 5 GB of undo history, more than the positions. It now records the
-indices each step *newly* deleted and `reset_edits` replays them; when the
-bounded stack (`_MAX_DELETED_HISTORY`) drops its oldest step, that step's
-deletions fold into `deleted_base`, the floor the replay starts from.
+indices each step *newly* deleted and `reset_edits` replays them over
+`deleted_base`, the deletions undo can no longer reach. The stack has no step
+limit: a point can be newly deleted only once, so all the deltas together never
+exceed one int64 per point, and the renderer undoes by stroke count, which a
+dropped step would shift.
 
 ### Session caps that scale with it
 

@@ -37281,10 +37281,6 @@ try:
     _MAX_PLANT_SESSIONS = int(os.environ.get("PHYTOGRAPH_MAX_PLANT_SESSIONS", "8"))
 except (ValueError, TypeError):
     _MAX_PLANT_SESSIONS = 8
-try:
-    _MAX_DELETED_HISTORY = int(os.environ.get("PHYTOGRAPH_MAX_DELETED_HISTORY", "50"))
-except (ValueError, TypeError):
-    _MAX_DELETED_HISTORY = 50
 
 
 def _evict_session_ids(sessions: Dict[str, Any], max_count: int, now: float) -> List[str]:
@@ -38372,7 +38368,7 @@ def _sweep_plant_sessions() -> None:
 
 
 # Manual-labeling undo budget. Capped by BYTES rather than by entry count
-# (the idiom `_MAX_DELETED_HISTORY` uses) because label-edit sizes span four
+# because label-edit sizes span four
 # orders of magnitude: a brush stamp changes a few thousand points (~25 KB)
 # while a bulk/propagate pass rewrites millions. A count cap would either waste
 # hundreds of MB or silently drop undo steps depending on which kind the user
@@ -38561,9 +38557,9 @@ class CloudSession:
     # so direct constructions that predate this field (tests, internal helpers)
     # need no change — a session with no shift behaves exactly as before.
     world_shift: Optional[np.ndarray] = None  # (3,) float64 | None
-    # Deletions that fell off the bounded undo stack (see delete_cloud_region):
-    # the floor `reset_edits` replays the surviving deltas onto. None until the
-    # stack is first truncated; cleared wherever `deleted_history` is.
+    # Deletions undo can no longer reach (committed by a filter or a display
+    # refresh, see `_commit_delete_history_locked`): the floor `reset_edits`
+    # replays the surviving deltas onto. None while there are none.
     deleted_base: Optional[np.ndarray] = None
     # The on-disk columnar store behind this session's arrays, when it has
     # one (large clouds - see `_session_should_use_store`). Its columns are
@@ -41919,24 +41915,15 @@ def delete_cloud_region(session_id: str, request: DeleteRegionRequest):
         # The cut changes the right normal for every surviving point beside it.
         if newly.size:
             _mark_normals_stale_locked(sess)
-        # Bound the undo stack. Deltas are cheap, but a stack of thousands of
-        # tiny erases is still a replay cost on every undo; keep the most recent
-        # _MAX_DELETED_HISTORY steps (older undos are dropped). Dropping the
-        # OLDEST would break replay-from-zero, so the dropped steps are folded
-        # into a permanent base: the mask keeps them, the stack forgets them.
-        #
-        # This cap bounds REPLAY COST, not bytes, and deliberately so: entries
-        # hold the indices NEWLY deleted by each step, and a point can be newly
-        # deleted only once, so the sum over the whole stack can never exceed N
-        # int64 however many steps there are (763 MB on a 100 M-point cloud, and
-        # only if every point was erased). An audit read this as "50 x a full
-        # (N,) mask" and wanted it byte-derived like the session caps; it is
-        # already self-limiting, and `estimate_session_bytes` counts it.
-        if len(sess.deleted_history) > _MAX_DELETED_HISTORY:
-            sess.deleted_history = sess.deleted_history[-_MAX_DELETED_HISTORY:]
-            sess.deleted_base = sess.deleted.copy()
-            for entry in sess.deleted_history:
-                sess.deleted_base[entry] = False
+        # The stack is NOT capped by count. The renderer mirrors it one entry per
+        # stroke and undoes by saying how many to keep, so dropping old steps
+        # here shifted every index: past 50 strokes the first undos did nothing,
+        # later ones restored the wrong stroke, and the oldest could never be
+        # restored, all while the screen showed them undone. Nothing needs the
+        # cap: entries hold the indices each step NEWLY deleted, and a point can
+        # be newly deleted only once, so the whole stack never exceeds N int64
+        # (763 MB on a 100 M-point cloud with every point erased, and
+        # `estimate_session_bytes` counts it), and replaying it costs the same.
         _mark_octree_stale_locked(sess)  # stale until bake; keep the drawn id pinned
         # INVARIANT: `octree_pose` set means "the cached octree is valid,
         # just in an older frame". With no cached octree at all that is false, so
@@ -42216,8 +42203,8 @@ def reset_cloud_edits(session_id: str, request: ResetCloudEditsRequest):
         k = 0 if request.edit_count is None else max(0, int(request.edit_count))
         k = min(k, len(sess.deleted_history))
         sess.deleted_history = sess.deleted_history[:k]
-        # Replay the surviving deltas over the base (empty unless the stack was
-        # ever truncated — see delete_cloud_region).
+        # Replay the surviving deltas over the base (deletions undo no longer
+        # reaches: see `deleted_base`).
         base = getattr(sess, "deleted_base", None)
         sess.deleted = (base.copy() if base is not None
                         else np.zeros(len(sess.positions), dtype=bool))

@@ -381,11 +381,10 @@ the LRU-by-timestamp policy of the on-disk `_evict_octree_cache`:
     evicts on memory pressure, not only on count and idle time. See
     [Large clouds](large-clouds.md#store-backed-sessions-memory-mapped-columns).
 - The per-session undo stack (`deleted_history`, one index delta per erase —
-  the points that step newly deleted, not a full mask) is capped at
-  `PHYTOGRAPH_MAX_DELETED_HISTORY` (default 50) steps; steps that fall off the
-  end fold into `deleted_base`.
+  the points that step newly deleted, not a full mask) has no step limit: its
+  total is bounded by one index per point.
 
-All five limits are environment-overridable.
+The limits are environment-overridable.
 
 ## Backend request guard
 

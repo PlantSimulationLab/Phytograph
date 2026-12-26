@@ -11,6 +11,7 @@ and the history cap through the in-RAM mask logic.
 """
 
 import threading
+import time
 
 import numpy as np
 import pytest
@@ -27,7 +28,6 @@ def _clean_session_state():
         main._SESSION_IDLE_TTL_SECONDS,
         main._MAX_CLOUD_SESSIONS,
         main._MAX_PLANT_SESSIONS,
-        main._MAX_DELETED_HISTORY,
     )
     main._cloud_sessions.clear()
     main._plant_sessions.clear()
@@ -39,7 +39,6 @@ def _clean_session_state():
         main._SESSION_IDLE_TTL_SECONDS,
         main._MAX_CLOUD_SESSIONS,
         main._MAX_PLANT_SESSIONS,
-        main._MAX_DELETED_HISTORY,
     ) = saved
     main._cloud_sessions.update(cs)
     main._plant_sessions.update(ps)
@@ -237,14 +236,23 @@ def test_a_request_that_waited_out_a_teardown_gets_404():
 
 # ---- bounded undo history ---------------------------------------------------
 
-def test_deleted_history_is_bounded():
-    """The delete_region append + trim caps the per-session undo stack so a long
-    erase session can't grow RAM unbounded by full-mask snapshots."""
-    main._MAX_DELETED_HISTORY = 5
-    sess = _make_cloud_session("h", n=20, last_accessed=0.0)
-    for _ in range(20):
-        # mirror the endpoint's append-then-trim
-        sess.deleted_history.append(sess.deleted.copy())
-        if len(sess.deleted_history) > main._MAX_DELETED_HISTORY:
-            sess.deleted_history = sess.deleted_history[-main._MAX_DELETED_HISTORY:]
-    assert len(sess.deleted_history) == 5
+def test_every_erase_can_be_undone_however_many_there_are(client):
+    """The renderer undoes by saying how many strokes to KEEP. The history was
+    capped at 50 steps, so past that the count indexed the wrong ones: the first
+    undos did nothing, the rest restored other strokes, and some points could
+    never come back, while the screen showed them restored."""
+    n, strokes = 400, 130
+    sess = _make_cloud_session("many-strokes", n=n, last_accessed=time.time())
+    sess.positions = np.column_stack([np.arange(n, dtype=float), np.zeros(n), np.zeros(n)])
+    main._cloud_sessions[sess.session_id] = sess
+    url = f"/api/cloud/session/{sess.session_id}"
+    states = [sess.deleted.copy()]
+    for k in range(strokes):
+        r = client.post(f"{url}/delete_region", json={"region": {
+            "kind": "box", "min": [2 * k - 0.5, -1, -1], "max": [2 * k + 2.5, 1, 1]}})
+        assert r.status_code == 200, r.text
+        states.append(sess.deleted.copy())
+    for keep in range(strokes - 1, -1, -1):
+        assert client.post(f"{url}/reset_edits", json={"edit_count": keep}).status_code == 200
+        np.testing.assert_array_equal(sess.deleted, states[keep], err_msg=f"keeping {keep}")
+    assert not sess.deleted.any()
