@@ -337,7 +337,7 @@ def test_intensity_layer_absent_without_intensity():
 def test_slope_aspect_hillshade_from_elevation():
     """Slope/aspect/hillshade are derived from the elevation grid. On a tilted plane
     z = 0.1x + 0.05y the slope is atan(hypot(0.1,0.05)) ≈ 6.4° everywhere, aspect
-    points down-slope (SW-ish), and hillshade is in [0,1]."""
+    points down-slope (about 243°, WSW), and hillshade is in [0,1]."""
     rng = np.random.default_rng(1)
     n = 6000
     x = rng.uniform(0, 20, n); y = rng.uniform(0, 20, n)
@@ -357,6 +357,24 @@ def test_slope_aspect_hillshade_from_elevation():
     asp = _layer_grid(r, "aspect")
     af = asp[np.isfinite(asp)]
     assert af.min() >= 0.0 and af.max() <= 360.0
+    assert float(np.median(af)) == pytest.approx(np.degrees(np.arctan2(-0.1, -0.05)) % 360, abs=3)
+
+
+@pytest.mark.parametrize("east, north, bearing", [
+    (0, 1, 0), (1, 1, 45), (1, 0, 90), (1, -1, 135),
+    (0, -1, 180), (-1, -1, 225), (-1, 0, 270), (-1, 1, 315)])
+def test_aspect_is_the_compass_bearing_downhill(east, north, bearing):
+    """A plane falling toward (east, north) faces that way. The north component's
+    sign was wrong, so aspect was mirrored north-south (right only for due east
+    and west) and the 315 degree sun lit slopes from 225."""
+    y, x = np.mgrid[0:12, 0:12].astype(float)          # row 0 = the south edge
+    layers = main._terrain_derivatives(-0.2 * (east * x + north * y), 1.0)
+    off = (layers["aspect"] - bearing + 180.0) % 360.0 - 180.0
+    assert np.abs(off).max() < 1e-6
+    slope = np.arctan(0.2 * np.hypot(east, north))
+    lit = np.cos(np.pi / 4) * (np.cos(slope)
+                               + np.sin(slope) * np.cos(np.radians(315.0 - bearing)))
+    np.testing.assert_allclose(layers["hillshade"], lit, atol=1e-9)
 
 
 def test_dem_outlier_rejection():

@@ -7687,19 +7687,21 @@ def _terrain_derivatives(elev: np.ndarray, cell: float) -> "dict[str, np.ndarray
     dzdy, dzdx = np.gradient(elev, cell)
     slope_rad = np.arctan(np.hypot(dzdx, dzdy))
     slope = np.degrees(slope_rad)
-    # Aspect: downslope direction = −gradient. atan2 in compass bearing (0=N, CW).
-    aspect = np.degrees(np.arctan2(-dzdx, dzdy))   # 0 = +y (north)
-    aspect = np.where(aspect < 0, aspect + 360.0, aspect)
+    # Aspect: downslope direction = −gradient, both components, as a compass
+    # bearing: atan2(east, north), 0 = +y, clockwise. `dzdy` is per meter NORTH
+    # (row 0 is the south edge), so it needs the minus sign as much as `dzdx`.
+    aspect = np.degrees(np.arctan2(-dzdx, -dzdy)) % 360.0
     aspect = np.where(slope < 1e-6, np.nan, aspect)   # flat cells have no aspect
     # Hillshade: illumination of the surface normal by the sun. Standard formula.
     az_rad = np.radians(315.0)
     alt_rad = np.radians(45.0)
     zenith = np.pi / 2 - alt_rad
-    # Aspect measured CCW from east for the hillshade formula.
-    aspect_e = np.radians(np.where(np.isfinite(aspect), aspect, 0.0))
+    # The sun's azimuth and the aspect are both compass bearings, so their
+    # difference is what the formula needs.
+    aspect_rad = np.radians(np.where(np.isfinite(aspect), aspect, 0.0))
     hillshade = (np.cos(zenith) * np.cos(slope_rad) +
                  np.sin(zenith) * np.sin(slope_rad) *
-                 np.cos(az_rad - aspect_e))
+                 np.cos(az_rad - aspect_rad))
     hillshade = np.clip(hillshade, 0.0, 1.0)
     void = ~np.isfinite(elev)
     for g in (slope, aspect, hillshade):
