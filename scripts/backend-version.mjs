@@ -93,7 +93,7 @@ export const BUNDLED_SOURCE_DIRS = [
 // Together they cover "the pin moved" and "the same pin was rebuilt", which are
 // the only two ways the bundled native code can diverge from the tree.
 const PYHELIOS_SUBMODULES = ['pyhelios', 'pyhelios/helios-core'];
-const LIBHELIOS_NAME =
+export const LIBHELIOS_NAME =
   process.platform === 'win32' ? 'libhelios.dll'
     : process.platform === 'darwin' ? 'libhelios.dylib'
       : 'libhelios.so';
@@ -151,10 +151,12 @@ export function readExpectedBackendVersion() {
  * packed, and git resolves all three. A submodule that isn't initialized, or a
  * tree with no git at all (an unpacked source tarball), yields 'absent' — a
  * stable value, so the digest stays deterministic instead of throwing.
+ *
+ * `tree` is the checkout to read, here and below: the tests pass a copy they can edit.
  */
-export function pyheliosSubmoduleRevisions() {
+export function pyheliosSubmoduleRevisions(tree = root) {
   return PYHELIOS_SUBMODULES.map((rel) => {
-    const dir = join(root, ...rel.split('/'));
+    const dir = join(tree, ...rel.split('/'));
     if (!existsSync(dir)) return `${rel}=absent`;
     const r = spawnSync('git', ['rev-parse', 'HEAD'], {
       cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
@@ -172,8 +174,8 @@ export function pyheliosSubmoduleRevisions() {
  * the lib is stale) leaves both submodule pointers untouched while changing the
  * native code the bundle ships.
  */
-export function hashLibhelios() {
-  const lib = join(root, 'pyhelios', 'pyhelios_build', 'build', 'lib', LIBHELIOS_NAME);
+export function hashLibhelios(tree = root) {
+  const lib = join(tree, 'pyhelios', 'pyhelios_build', 'build', 'lib', LIBHELIOS_NAME);
   if (!existsSync(lib)) return null;
   return createHash('sha256').update(readFileSync(lib)).digest('hex');
 }
@@ -191,8 +193,8 @@ export function hashLibhelios() {
  * tens of milliseconds, the whole point being that it costs nothing next to a
  * 10-minute rebuild.
  */
-export function hashBackendSources() {
-  const backendDir = join(root, 'backend-api');
+export function hashBackendSources(tree = root) {
+  const backendDir = join(tree, 'backend-api');
   // [label, absolutePath]. The label is what gets hashed alongside the bytes,
   // so it must be stable across platforms and independent of where the repo
   // lives. Files under backend-api/ keep their historical backend-relative
@@ -209,7 +211,7 @@ export function hashBackendSources() {
     }
   }
   for (const rel of BUNDLED_EXTRA_DIRS) {
-    const dir = join(root, ...rel.split('/'));
+    const dir = join(tree, ...rel.split('/'));
     if (!existsSync(dir)) continue;
     for (const name of readdirSync(dir)) {
       if (!name.endsWith('.py')) continue;
@@ -218,7 +220,7 @@ export function hashBackendSources() {
     }
   }
   for (const rel of BUNDLED_EXTRA_SOURCES) {
-    const full = join(root, ...rel.split('/'));
+    const full = join(tree, ...rel.split('/'));
     if (!existsSync(full) || !statSync(full).isFile()) continue;
     files.push([rel, full]);
   }
@@ -236,7 +238,7 @@ export function hashBackendSources() {
   // PyHelios's contribution (see PYHELIOS_SUBMODULES above). Namespaced and
   // appended rather than mixed into the file loop, so a submodule bump reads as
   // a distinct input and can never collide with a backend-api path.
-  for (const rev of pyheliosSubmoduleRevisions()) {
+  for (const rev of pyheliosSubmoduleRevisions(tree)) {
     h.update('pyhelios-rev:');
     h.update(rev);
     h.update('\0');

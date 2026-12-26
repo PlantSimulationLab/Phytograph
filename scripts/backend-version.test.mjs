@@ -10,43 +10,81 @@
 // catch, because a hang is loud and this is silent. It was observed exactly
 // that way: a bundle built 2026-08-22 sailed through the check against sources
 // edited 2026-08-23.
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync, unlinkSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import {
+  appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync,
+  renameSync, rmSync, writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 
 import {
-  BUNDLED_EXTRA_DIRS, BUNDLED_EXTRA_SOURCES, BUNDLED_SOURCE_DIRS,
+  BUNDLED_EXTRA_DIRS, BUNDLED_EXTRA_SOURCES, BUNDLED_SOURCE_DIRS, LIBHELIOS_NAME,
   hashBackendSources, hashLibhelios, pyheliosSubmoduleRevisions,
 } from './backend-version.mjs';
 
-const MAIN_PY = join(process.cwd(), 'backend-api', 'main.py');
+// Everything that edits, edits a COPY of the bundle's inputs. These tests used to edit the
+// checkout itself and put it back, while other suites and sessions were using it. Checking
+// pyhelios/ out to its parent commit and back left its C++ newer than libhelios, so the next
+// backends to start rebuilt it, collided, and failed 46 tests of another suite.
+let tree;
+const at = (...parts) => join(tree, ...parts);
+
+function git(cwd, ...args) {
+  // A git hook running the suite sets GIT_DIR, which would aim this at the real repository.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')));
+  const r = spawnSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid',
+    '-c', 'commit.gpgsign=false', ...args], { cwd, env, encoding: 'utf8' });
+  if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+}
+
+beforeAll(() => {
+  tree = mkdtempSync(join(tmpdir(), 'phytograph-backend-version-'));
+  const copy = (rel) => {
+    mkdirSync(dirname(at(rel)), { recursive: true });
+    copyFileSync(join(process.cwd(), rel), at(rel));
+  };
+  for (const dir of [...BUNDLED_SOURCE_DIRS.map((d) => join('backend-api', d)), ...BUNDLED_EXTRA_DIRS]) {
+    for (const name of readdirSync(join(process.cwd(), dir))) {
+      if (name.endsWith('.py')) copy(join(dir, name));
+    }
+  }
+  BUNDLED_EXTRA_SOURCES.forEach(copy);
+  mkdirSync(at('backend-api', 'research'));
+  mkdirSync(at('pyhelios', 'pyhelios_build', 'build', 'lib'), { recursive: true });
+  writeFileSync(at('pyhelios', 'pyhelios_build', 'build', 'lib', LIBHELIOS_NAME), 'compiled');
+  mkdirSync(at('pyhelios', 'helios-core'));
+  for (const sub of [at('pyhelios'), at('pyhelios', 'helios-core')]) {
+    git(sub, 'init', '--quiet');
+    git(sub, 'commit', '--quiet', '--allow-empty', '-m', 'pinned');
+  }
+});
+
+afterAll(() => {
+  if (tree) rmSync(tree, { recursive: true, force: true });
+});
+
+/** The digest before and after `edit`. */
+function digests(edit) {
+  const before = hashBackendSources(tree);
+  edit();
+  return [before, hashBackendSources(tree)];
+}
 
 describe('hashBackendSources', () => {
   it('changes when a bundled source is edited without a version bump', () => {
     // The blind spot itself: BACKEND_VERSION is untouched by this edit.
-    const before = hashBackendSources();
-    const orig = readFileSync(MAIN_PY);
-    try {
-      writeFileSync(MAIN_PY, Buffer.concat([orig, Buffer.from('\n# probe\n')]));
-      expect(hashBackendSources()).not.toBe(before);
-    } finally {
-      writeFileSync(MAIN_PY, orig);
-    }
-    expect(hashBackendSources()).toBe(before);
+    const [before, after] = digests(() => appendFileSync(at('backend-api', 'main.py'), '\n# probe\n'));
+    expect(after).not.toBe(before);
   });
 
-  it('changes when a source file is ADDED', () => {
-    const before = hashBackendSources();
-    const probe = join(process.cwd(), 'backend-api', 'zz_hash_probe.py');
-    expect(existsSync(probe)).toBe(false);
-    try {
-      writeFileSync(probe, '# probe\n');
-      expect(hashBackendSources()).not.toBe(before);
-    } finally {
-      if (existsSync(probe)) unlinkSync(probe);
-    }
-    expect(hashBackendSources()).toBe(before);
+  it('changes when a source file is ADDED, and back when it is deleted', () => {
+    const probe = at('backend-api', 'zz_hash_probe.py');
+    const [before, after] = digests(() => writeFileSync(probe, '# probe\n'));
+    expect(after).not.toBe(before);
+    rmSync(probe);
+    expect(hashBackendSources(tree)).toBe(before);
   });
 
   it('changes when a source file is RENAMED but its content is identical', () => {
@@ -54,83 +92,35 @@ describe('hashBackendSources', () => {
     // bundle are unchanged, only the module name is, and PyInstaller would
     // produce a different bundle. A content-only digest passes this silently,
     // which is why the path goes into the hash too.
-    const before = hashBackendSources();
-    const a = join(process.cwd(), 'backend-api', 'zz_probe_a.py');
-    const b = join(process.cwd(), 'backend-api', 'zz_probe_b.py');
-    const body = '# identical body\n';
-    try {
-      writeFileSync(a, body);
-      const withA = hashBackendSources();
-      unlinkSync(a);
-      writeFileSync(b, body);
-      const withB = hashBackendSources();
-      expect(withB).not.toBe(withA);
-    } finally {
-      for (const f of [a, b]) if (existsSync(f)) unlinkSync(f);
-    }
-    expect(hashBackendSources()).toBe(before);
+    const a = at('backend-api', 'zz_probe_a.py');
+    writeFileSync(a, '# identical body\n');
+    const [before, after] = digests(() => renameSync(a, at('backend-api', 'zz_probe_b.py')));
+    expect(after).not.toBe(before);
   });
 
-  it('changes when the RIEGL reader is edited', () => {
-    // The reader lives OUTSIDE backend-api/, in the Docker build context, but a
-    // native runtime compiles it into the bundle and runs it as a child of the
-    // backend — so an edit changes the shipped binary exactly like an edit to
-    // main.py does.
-    //
-    // It is called out separately because the directory walk above cannot see
-    // it, and the hole would be the precise shape this whole check exists to
-    // close: the stamp still matching after a reader change, `check:backend`
-    // printing a tick, and E2E passing against a bundle built from older code.
-    const reader = join(process.cwd(), 'docker', 'riegl', 'rxp_reader.py');
-    const before = hashBackendSources();
-    const orig = readFileSync(reader);
-    try {
-      writeFileSync(reader, Buffer.concat([orig, Buffer.from('\n# probe\n')]));
-      expect(hashBackendSources()).not.toBe(before);
-    } finally {
-      writeFileSync(reader, orig);
-    }
-    expect(hashBackendSources()).toBe(before);
-  });
-
-  it('changes when the miss-recovery shim sources are edited', () => {
-    // rxp_shim.cpp and rxpshim.def ship as bundle DATA and are compiled on the
-    // user's machine on first use. A stale bundle would hand them an older
-    // shim source than the reader expects, and the mismatch would surface as a
-    // missing ctypes symbol rather than as a staleness message.
-    for (const name of ['rxp_shim.cpp', 'rxpshim.def']) {
-      const f = join(process.cwd(), 'docker', 'riegl', name);
-      const before = hashBackendSources();
-      const orig = readFileSync(f);
-      try {
-        writeFileSync(f, Buffer.concat([orig, Buffer.from('\n; probe\n')]));
-        expect(hashBackendSources(), name).not.toBe(before);
-      } finally {
-        writeFileSync(f, orig);
-      }
-      expect(hashBackendSources(), name).toBe(before);
+  it('changes when a RIEGL reader source is edited', () => {
+    // These live OUTSIDE backend-api/, in the Docker build context, where the directory
+    // walk cannot see them. A native runtime compiles rxp_reader.py into the bundle, and
+    // rxp_shim.cpp and rxpshim.def ship as bundle DATA, compiled on the user's machine on
+    // first use: a stale one would surface as a missing ctypes symbol, not as staleness.
+    expect(BUNDLED_EXTRA_SOURCES).toHaveLength(3);
+    for (const rel of BUNDLED_EXTRA_SOURCES) {
+      const [before, after] = digests(() => appendFileSync(at(rel), '\n; probe\n'));
+      expect(after, rel).not.toBe(before);
     }
   });
 
   it('ignores dev-only trees that never enter the bundle', () => {
     // research/ and tools/ are not compiled in, so hashing them would force
     // pointless 10-minute rebuilds for changes that cannot affect the binary.
-    const before = hashBackendSources();
-    const probe = join(process.cwd(), 'backend-api', 'research', 'zz_hash_probe.py');
-    try {
-      writeFileSync(probe, '# probe\n');
-      expect(hashBackendSources()).toBe(before);
-    } finally {
-      if (existsSync(probe)) unlinkSync(probe);
-    }
+    const [before, after] = digests(
+      () => writeFileSync(at('backend-api', 'research', 'zz_hash_probe.py'), '# probe\n'));
+    expect(after).toBe(before);
   });
 
-  it('is stable across repeated calls', () => {
-    expect(hashBackendSources()).toBe(hashBackendSources());
-  });
-
-  it('returns a full sha256 hex digest', () => {
+  it('gives the checkout one stable full sha256', () => {
     expect(hashBackendSources()).toMatch(/^[0-9a-f]{64}$/);
+    expect(hashBackendSources()).toBe(hashBackendSources());
   });
 });
 
@@ -146,12 +136,6 @@ describe('hashBackendSources', () => {
 // still held the PREVIOUS PyHelios — the exact silent-green failure this file
 // exists to prevent, through a path it wasn't watching.
 describe('hashBackendSources — PyHelios inputs', () => {
-  const LIB = join(
-    process.cwd(), 'pyhelios', 'pyhelios_build', 'build', 'lib',
-    process.platform === 'win32' ? 'libhelios.dll'
-      : process.platform === 'darwin' ? 'libhelios.dylib' : 'libhelios.so',
-  );
-
   it('tracks the compiled libhelios in its OWN digest, not in the sources digest', () => {
     // The lib catches what the submodule pins cannot: editing the Helios C++ in
     // place and recompiling (main.py does this automatically when the lib is
@@ -164,79 +148,37 @@ describe('hashBackendSources — PyHelios inputs', () => {
     // "sources + lib" could not agree between the two machines. The sources
     // digest has to be a function of the CHECKOUT alone; the lib is compared
     // separately, and only by a checkout that has one.
-    if (!existsSync(LIB)) {
-      // A tree that has never run build-pyhelios has nothing to perturb; the
-      // no-lib branch is exactly the CI-shard case, covered by the stability
-      // test below (the digest must not depend on the lib's absence either).
-      expect(hashLibhelios()).toBeNull();
-      return;
-    }
-    const sourcesBefore = hashBackendSources();
-    const libBefore = hashLibhelios();
+    const lib = at('pyhelios', 'pyhelios_build', 'build', 'lib', LIBHELIOS_NAME);
+    const libBefore = hashLibhelios(tree);
     expect(libBefore).toMatch(/^[0-9a-f]{64}$/);
-    const orig = readFileSync(LIB);
-    try {
-      writeFileSync(LIB, Buffer.concat([orig, Buffer.from([0])]));
-      expect(hashLibhelios()).not.toBe(libBefore);
-      expect(hashBackendSources()).toBe(sourcesBefore);
-    } finally {
-      writeFileSync(LIB, orig);
-    }
-    // Restored byte-for-byte, so the lib digest must return to its original value.
-    expect(hashLibhelios()).toBe(libBefore);
+    const [before, after] = digests(() => appendFileSync(lib, 'again'));
+    expect(hashLibhelios(tree)).not.toBe(libBefore);
+    expect(after).toBe(before);
+    rmSync(lib);
+    expect(hashLibhelios(tree)).toBeNull();
+    expect(hashBackendSources(tree)).toBe(before);
   });
 
   it('reports a 40-hex commit for each initialized submodule', () => {
     // `git rev-parse` rather than reading .git/HEAD, so a branch (symbolic
     // ref), a detached HEAD (raw SHA), and packed refs all resolve.
-    const revs = pyheliosSubmoduleRevisions();
-    expect(revs).toHaveLength(2);
-    expect(revs[0]).toMatch(/^pyhelios=([0-9a-f]{40}|absent)$/);
-    expect(revs[1]).toMatch(/^pyhelios\/helios-core=([0-9a-f]{40}|absent)$/);
+    for (const revs of [pyheliosSubmoduleRevisions(), pyheliosSubmoduleRevisions(tree)]) {
+      expect(revs).toHaveLength(2);
+      expect(revs[0]).toMatch(/^pyhelios=([0-9a-f]{40}|absent)$/);
+      expect(revs[1]).toMatch(/^pyhelios\/helios-core=([0-9a-f]{40}|absent)$/);
+    }
+    expect(pyheliosSubmoduleRevisions(tree).join()).not.toContain('absent');
   });
 
-  it('changes when the submodule pin moves', () => {
-    // The bump case itself, driven through the REAL git state rather than a
+  it('changes when a submodule pin moves', () => {
+    // The bump case itself, driven through REAL git state rather than a
     // reconstructed string — a test that rebuilt the digest by hand would pass
     // even if hashBackendSources() ignored the revisions entirely.
-    //
-    // `git checkout` on the submodule's PARENT commit moves HEAD without
-    // touching backend-api/ at all, which is precisely the shape that used to
-    // slip through. Restored in `finally`, and the digest must come back.
-    const sub = join(process.cwd(), 'pyhelios');
-    if (!existsSync(sub)) return; // submodule not initialized
-
-    const head = spawnSync('git', ['rev-parse', 'HEAD'], {
-      cwd: sub, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    const parent = spawnSync('git', ['rev-parse', 'HEAD~1'], {
-      cwd: sub, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    if (head.status !== 0 || parent.status !== 0) return; // shallow / no history
-
-    // Remember how to get back: a branch name if we're on one, else the SHA.
-    const branch = spawnSync('git', ['symbolic-ref', '--quiet', '--short', 'HEAD'], {
-      cwd: sub, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    const restoreTo = branch.status === 0 ? branch.stdout.trim() : head.stdout.trim();
-
-    const before = hashBackendSources();
-    try {
-      const co = spawnSync('git', ['checkout', '--quiet', parent.stdout.trim()], {
-        cwd: sub, encoding: 'utf8', stdio: ['ignore', 'ignore', 'ignore'],
-      });
-      if (co.status !== 0) return; // dirty tree — don't fight it, just skip
-      expect(hashBackendSources()).not.toBe(before);
-    } finally {
-      spawnSync('git', ['checkout', '--quiet', restoreTo], {
-        cwd: sub, encoding: 'utf8', stdio: ['ignore', 'ignore', 'ignore'],
-      });
+    for (const sub of [at('pyhelios'), at('pyhelios', 'helios-core')]) {
+      const [before, after] = digests(
+        () => git(sub, 'commit', '--quiet', '--allow-empty', '-m', 'bumped'));
+      expect(after, sub).not.toBe(before);
     }
-    expect(hashBackendSources()).toBe(before);
-  });
-
-  it('is deterministic — the same tree hashes identically', () => {
-    expect(hashBackendSources()).toBe(hashBackendSources());
   });
 });
 
