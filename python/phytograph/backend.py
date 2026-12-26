@@ -1330,7 +1330,8 @@ class Backend:
     def export_scans(self, scans: Sequence[Scan], folder: PathLike, *,
                      format: str = "xyz", base_name: Optional[str] = None,
                      base_position: str = "prefix", write_xml: bool = False,
-                     include_misses: bool = True, labels: Optional[Sequence[str]] = None) -> List[Path]:
+                     include_misses: bool = True, labels: Optional[Sequence[str]] = None,
+                     overwrite: bool = True) -> List[Path]:
         """The app's scan export (File -> Export, scans): one file per scan in
         ``folder``, and with ``write_xml`` a Helios scan XML that records each
         scanner's position, angular grid and beam (``xyz`` data then, which
@@ -1340,7 +1341,9 @@ class Backend:
         scan's grid). Files are named ``<base>_<label>`` (``base_position``
         ``"suffix"``: ``<label>_<base>``); ``labels`` defaults to the clouds'
         names. ``include_misses`` writes the sky/miss points with an
-        ``is_miss`` column. Returns the files written."""
+        ``is_miss`` column. Files are written in world coordinates, and only
+        once every scan has been exported. ``overwrite=False`` raises instead of
+        replacing files of the same names. Returns the files written."""
         import numpy as np
         dest = Path(folder).expanduser().resolve()
         dest.mkdir(parents=True, exist_ok=True)
@@ -1359,7 +1362,7 @@ class Backend:
         res = self._transport.post_stream("/api/scan/export-xml", {
             "scans": entries, "base_name": base_name, "base_position": base_position,
             "include_misses": bool(include_misses), "write_xml": bool(write_xml),
-            "data_format": format, "dest_dir": str(dest)})
+            "data_format": format, "dest_dir": str(dest), "overwrite": bool(overwrite)})
         if not isinstance(res, dict) or not res.get("success"):
             err = res.get("error") if isinstance(res, dict) else res
             raise PhytographError(f"scan export failed: {err}", detail=res)

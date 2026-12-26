@@ -3272,6 +3272,19 @@ export interface ScanExportRequest {
   // fails as "Unexpected end of JSON input". With dest_dir the backend writes the
   // files and returns names + sizes only.
   dest_dir?: string;
+  // Replace files of the same names already in dest_dir. Without it the backend
+  // refuses (`FilesExistError`) before doing any work.
+  overwrite?: boolean;
+}
+
+/** The export would replace files already in the chosen folder. Nothing was
+ *  written: ask the user, then resend with `overwrite`. */
+export class FilesExistError extends Error {
+  readonly status = 409;
+  constructor(readonly files: string[], message?: string) {
+    super(message || `Already in the destination folder: ${files.join(', ')}`);
+    this.name = 'FilesExistError';
+  }
 }
 
 export interface ScanExportFile {
@@ -3317,6 +3330,7 @@ export async function exportScanXml(
     return await fetchJsonWithProgress<ScanExportResponse>(
       '/api/scan/export-xml', request, signal, 600000, onProgress, onRunId);
   } catch (error) {
+    if (error instanceof FilesExistError) throw error;   // a question, not a failure
     console.error('Scan export failed:', error);
     // Same treatment the point-cloud export gets: a raw fetch failure here is
     // almost always "the backend went away", which needs saying in those words.
@@ -4200,6 +4214,11 @@ export async function fetchJsonWithProgress<T>(
           new CostWarningError((detail as { cost_warning: TreeCostWarning }).cost_warning),
           { status: response.status },
         );
+      }
+      if (response.status === 409 && detail && typeof detail === 'object'
+          && (detail as { code?: string }).code === 'files_exist') {
+        const d = detail as { existing_files?: string[]; message?: string };
+        throw new FilesExistError(d.existing_files ?? [], d.message);
       }
       // `status` lets a caller tell a refusal it can route around (a 409) from
       // a real failure without matching on the message text. An object detail

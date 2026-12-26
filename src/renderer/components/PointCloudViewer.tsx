@@ -226,7 +226,7 @@ import {
 import { categoricalSchemeForCloud, categoricalSchemeForRange, buildGenericCategoricalSchemeFromValues, isCategoricalAttribute, registerCategoricalSlug, registerContinuousSlug, classColorHex, GROUND_CLASS_ATTRIBUTE, HEIGHT_ABOVE_GROUND_ATTRIBUTE, WOOD_CLASS_ATTRIBUTE, TREE_INSTANCE_ATTRIBUTE, PLANT_ORGAN_ATTRIBUTE, LEAFLET_ID_ATTRIBUTE, MISS_ATTRIBUTE, NOISE_CLASS_ATTRIBUTE, NOISE_CLEAN, NOISE_NOISE, NORMAL_ATTRIBUTES, CURVATURE_ATTRIBUTE } from '../lib/classification';
 import { robustScalarRange } from '../lib/robustColorRange';
 import { buildNoiseParams, formatFlaggedSummary, formatMultiScanSummary, noiseRemovalConfirmMessage, noiseRemovalNeedsConfirmation } from '../lib/noiseFilter';
-import { exportScanXml, type ScanExportEntry, type MeshToCloudBuffers } from '../utils/backendApi';
+import { exportScanXml, FilesExistError, type ScanExportEntry, type MeshToCloudBuffers } from '../utils/backendApi';
 import { denoisePoints, sessionDenoise, type DenoiseStats, type NoiseMethod, type NoiseParams } from '../utils/backendApi';
 import { CURATED_BARK_TEXTURES, getBarkTextures, getBarkTexture } from '../utils/backendApi';
 import { DEFAULT_TEXTURE_TILE_SIZE } from '../lib/qsmTube';
@@ -13366,7 +13366,7 @@ export default function PointCloudViewer({
       // pill before the network + backend work begins (same reason the
       // point-cloud export does it).
       await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
-      const resp = await exportScanXml({
+      const runExport = (overwrite: boolean) => exportScanXml({
         scans: entries, base_name: chosenBase, base_position: basePosition,
         include_misses: includeMisses,
         write_xml: writeXml, data_format: dataFormat,
@@ -13374,6 +13374,7 @@ export default function PointCloudViewer({
         // back as base64 put every scan's bytes in one JSON body, which overran
         // V8's string cap on a multi-scan export ("Unexpected end of JSON input").
         dest_dir: dir,
+        overwrite,
         ...(grids.length ? { grids } : {}),
       }, controller.signal, (fraction, message) => {
         setExportProgress({ fraction, label: message || 'Exporting…' });
@@ -13383,6 +13384,41 @@ export default function PointCloudViewer({
         const w = window as unknown as { __exportStages?: string[] };
         if (w.__exportStages && message) w.__exportStages.push(`${fraction ?? ''}|${message}`);
       }, (runId) => { exportRunIdRef.current = runId; });
+      let resp: Awaited<ReturnType<typeof runExport>>;
+      try {
+        resp = await runExport(false);
+      } catch (error) {
+        if (!(error instanceof FilesExistError)) throw error;
+        // A folder picker never asks about replacing, and a lone scan's default
+        // name is its own, so the file in the way may be the raw data it was
+        // imported from. Say so when it is.
+        setExportProgress(null);
+        setIsExportingScan(false);
+        const samePath = (p: string) => p.replace(/\\/g, '/').toLowerCase();
+        const sources = new Set(scans.flatMap(s =>
+          [s.sourcePath, s.data?.octree?.sourceXyzPath].filter((p): p is string => !!p).map(samePath)));
+        const originals = error.files.filter(f => sources.has(samePath(`${dir}${sep}${f}`)));
+        const shown = (names: string[]) => names.slice(0, 5).join(', ')
+          + (names.length > 5 ? ` and ${names.length - 5} more` : '');
+        const answer = await window.electronAPI?.dialog.messageBox({
+          type: 'warning', title: 'Export',
+          message: error.files.length === 1
+            ? `"${error.files[0]}" already exists. Replace it?`
+            : `${error.files.length} files already exist. Replace them?`,
+          detail: (error.files.length > 1 ? `${shown(error.files)}.\n\n` : '')
+            + (originals.length > 0
+              ? `${shown(originals)} ${originals.length === 1 ? 'is a file' : 'are files'} an open scan was imported from. Replacing cannot be undone.`
+              : 'Replacing cannot be undone.'),
+          buttons: ['Replace', 'Cancel'], defaultId: 1, cancelId: 1,
+        });
+        if (answer?.response !== 0) {
+          showToast({ title: 'Export canceled', type: 'info' });
+          return;
+        }
+        setIsExportingScan(true);
+        setExportProgress({ fraction: null, label: 'Exporting…' });
+        resp = await runExport(true);
+      }
       if (!resp.success || !resp.files) {
         showToast({ title: 'Export Failed', type: 'error', message: resp.error || 'Unknown error' });
         return;
@@ -13416,7 +13452,7 @@ export default function PointCloudViewer({
       exportAbortRef.current = null;
       exportRunIdRef.current = null;
     }
-  }, [clouds, buildScanExportEntry]);
+  }, [clouds, scans, buildScanExportEntry]);
 
   // Export mesh in various formats.
   //

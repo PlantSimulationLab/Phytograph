@@ -8,6 +8,7 @@ import {
   deletePlantSession,
   exportPointCloudLasLaz,
   exportScanXml,
+  FilesExistError,
   extractSkeleton,
   generatePlantCanopy,
   generatePlantModel,
@@ -885,6 +886,16 @@ describe('point cloud LAS/LAZ import/export', () => {
     const spy = mockFetchOk({ success: true, files: [{ name: 'out_0.e57', data: 'eA==', is_xml: false }] });
     await exportScanXml(req);
     expect(JSON.parse(spy.mock.calls[0][1]?.body as string)).toEqual(req);
+  });
+
+  it('exportScanXml surfaces a refusal to replace files as a FilesExistError', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ detail: {
+      code: 'files_exist', existing_files: ['bean.xyz'], message: 'Already there.',
+    } }), { status: 409 }));
+    const err = await exportScanXml({ scans: [], include_misses: true, write_xml: false, dest_dir: '/d' })
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(FilesExistError);
+    expect((err as FilesExistError).files).toEqual(['bean.xyz']);
   });
 
   it('exportScanXml forwards dest_dir so a multi-scan bundle never returns base64', async () => {

@@ -742,6 +742,11 @@ default) or trails (`ScanPos002_myscan.laz`) each object's name. Clear the base 
 name every file after its object alone (`ScanPos002.laz`); an XML bundle then
 calls its own file `scans.xml`.
 
+If files with those names are already in the folder, Phytograph lists them and
+asks before replacing them, and says so when one is a file an open scan was
+imported from. Files are moved into place only once every object has been
+exported, so canceling, or running out of disk space, leaves the folder as it was.
+
 The list holds every cloud in the scene, scans and plain imports alike, with a
 **Select all** checkbox above it and a count of how many of them are checked.
 Plain clouds (a `.xyz` / `.las` / `.ply` import with no scanner metadata) can be

@@ -22,6 +22,7 @@ import signal
 import atexit
 import subprocess
 import shutil
+import tempfile
 import struct
 # Aliased: `warnings` is used as a local variable name in several converters.
 import warnings as warnings_module
@@ -17040,6 +17041,9 @@ class ScanExportRequest(BaseModel):
     # JSON input". With dest_dir the response carries names + sizes only, `data` is
     # null, and the renderer writes nothing.
     dest_dir: Optional[str] = None
+    # Replace files of the same names already in `dest_dir`. Off, the export is
+    # refused with a 409 (`code: files_exist`) that lists them, before any work.
+    overwrite: bool = False
 
 
 # Standard scalar columns we try to preserve on export, in a stable order. Any of
@@ -18305,6 +18309,73 @@ def _rename_scan_bundle_files(tmpdir: str, base: str, stems: "list[str]") -> Non
         fh.write(text)
 
 
+def _scan_export_base(request: "ScanExportRequest") -> str:
+    """The typed base name as a bare stem: no folder, no extension. Empty is
+    legitimate: the files are then named by the objects' labels alone. Only the
+    XML bundle's own file needs a name, and it falls back to "scans"."""
+    raw = (request.base_name or "").strip()
+    return os.path.splitext(os.path.basename(raw))[0].strip()
+
+
+def _scan_export_file_names(request: "ScanExportRequest") -> "list[str]":
+    """Every file name this export will write, known before any work is done."""
+    base = _scan_export_base(request)
+    stems = _scan_export_stems(request.scans, base, request.base_position)
+    if not request.write_xml:
+        return [f"{stem}.{(request.data_format or 'xyz').lower()}" for stem in stems]
+    names = [f"{base or 'scans'}.xml"]
+    for stem, scan_entry in zip(stems, request.scans):
+        names.append(f"{stem}.xyz")
+        if scan_entry.scan_pattern == "spinning_multibeam":
+            names.append(f"{stem}_traj.csv")
+    return names
+
+
+def _files_exist_error(names: "list[str]") -> HTTPException:
+    """409 naming the files an export would replace, for the client to confirm and
+    resend with `overwrite`."""
+    listed = ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+    return HTTPException(status_code=409, detail={
+        "code": "files_exist",
+        "existing_files": names,
+        "message": f"Already in the destination folder: {listed}. Nothing was written.",
+    })
+
+
+def _refuse_scan_export_overwrite(request: "ScanExportRequest", dest: Path) -> None:
+    """Raise a 409 if the export would replace files it was not told to replace.
+
+    The destination is picked as a FOLDER, so no save dialog ever asked, and a lone
+    scan's default name is its own: exporting a cropped `bean.xyz` into the folder
+    it came from replaced the user's raw data without a word.
+    """
+    if request.overwrite:
+        return
+    existing = [n for n in _scan_export_file_names(request) if (dest / n).exists()]
+    if existing:
+        raise _files_exist_error(existing)
+
+
+def _commit_scan_export(staging: Path, dest: Path, names: "list[str]",
+                        overwrite: bool) -> None:
+    """Move a finished export from its staging folder into place, one atomic
+    rename per file. Not cancelable: from here on it either finishes or fails."""
+    if not overwrite:
+        # Something appeared since the check that opened the export.
+        existing = [n for n in names if (dest / n).exists()]
+        if existing:
+            raise _files_exist_error(existing)
+    for i, name in enumerate(names):
+        try:
+            # Retried: on Windows a virus scanner may hold a file just written.
+            _replace_with_retry(staging / name, dest / name)
+        except OSError as e:
+            done = f" ({', '.join(names[:i])} already written)" if i else ""
+            raise RuntimeError(
+                f"could not write {name}: {e.strerror or e}. It may be open in "
+                f"another program{done}.") from e
+
+
 def _do_scan_export(request: "ScanExportRequest", progress=None,
                     cancel_event=None) -> dict:
     """Export the request's scans, one data file per scan. Two modes:
@@ -18327,21 +18398,36 @@ def _do_scan_export(request: "ScanExportRequest", progress=None,
     if not request.scans:
         return {"success": False, "error": "No scans to export"}
 
-    # An empty base is legitimate: the files are then named by the objects'
-    # labels alone. Only the XML bundle's own file needs a name of its own, and
-    # it falls back to "scans" (see _do_scan_export_xml).
-    raw = (request.base_name or "").strip()
-    base = os.path.splitext(os.path.basename(raw))[0].strip()
+    base = _scan_export_base(request)
 
     # Validate before doing any work, so a bad destination fails in milliseconds
     # rather than after serializing several million points. Its HTTPException must
     # propagate as a 400 rather than be flattened into a generic error below.
     dest = _resolve_export_dest_dir(request.dest_dir) if request.dest_dir else None
+    if dest is not None:
+        _refuse_scan_export_overwrite(request, dest)
 
+    export = _do_scan_export_xml if request.write_xml else _do_scan_export_data
     try:
-        if request.write_xml:
-            return _do_scan_export_xml(request, base, dest, progress=progress)
-        return _do_scan_export_data(request, base, dest, progress=progress)
+        if dest is None:
+            return export(request, base, None, progress=progress)
+        # Everything is written to a staging folder inside the destination (so
+        # the final renames stay on one volume) and moved into place only when the
+        # whole batch is done. A cancel, a full disk or an error part-way leaves
+        # the destination as it was: writing in place truncated the file being
+        # replaced, and a cancel then deleted it.
+        staging = Path(tempfile.mkdtemp(prefix=".phytograph-export-", dir=dest))
+        try:
+            result = export(request, base, staging, progress=progress)
+            if result.get("success"):
+                # The last chance to stop: a cancel during the last file, or in a
+                # writer with no poll point, must not go on to replace anything.
+                _cancel_checkpoint(progress)
+                _commit_scan_export(staging, dest, [f["name"] for f in result["files"]],
+                                    overwrite=request.overwrite)
+            return result
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
     except HTTPException:
         raise
     except ScanCanceled:
@@ -18580,63 +18666,48 @@ def _do_scan_export_data(request: "ScanExportRequest", base: str,
     n = len(request.scans)
     weights = _scan_export_weights(request.scans)
     stems = _scan_export_stems(request.scans, base, request.base_position)
-    # Files already on disk, so a cancel can take them back out again: a
-    # half-written batch that LOOKS complete is worse than no batch at all.
-    written: "list[Path]" = []
-    try:
-        for i, scan_entry in enumerate(request.scans):
-            lo, hi = weights[i]
-            label = _scan_entry_label(scan_entry, i)
+    for i, scan_entry in enumerate(request.scans):
+        lo, hi = weights[i]
+        label = _scan_entry_label(scan_entry, i)
+        _cancel_checkpoint(progress)
+        if progress is not None:
+            progress(lo, f"Reading {label} ({i + 1}/{n})")
+        resolved = _resolve_scan_for_format(scan_entry, want_misses, force_slugs=force)
+        total_points += int(resolved["positions"].shape[0])
+        # Writers report their own inner chunk loops through this: it maps a
+        # 0..1 within-object fraction onto the object's slice of the bar, and
+        # doubles as the cancel poll for a long single-object export.
+        span = hi - lo
+        head = lo + 0.15 * span
+
+        def sub(frac, message, _head=head, _span=span, _label=label):
             _cancel_checkpoint(progress)
             if progress is not None:
-                progress(lo, f"Reading {label} ({i + 1}/{n})")
-            resolved = _resolve_scan_for_format(scan_entry, want_misses, force_slugs=force)
-            total_points += int(resolved["positions"].shape[0])
-            # Writers report their own inner chunk loops through this: it maps a
-            # 0..1 within-object fraction onto the object's slice of the bar, and
-            # doubles as the cancel poll for a long single-object export.
-            span = hi - lo
-            head = lo + 0.15 * span
+                progress(_head + max(0.0, min(1.0, frac)) * (_span * 0.85),
+                         f"{_label}: {message}")
 
-            def sub(frac, message, _head=head, _span=span, _label=label):
-                _cancel_checkpoint(progress)
-                if progress is not None:
-                    progress(_head + max(0.0, min(1.0, frac)) * (_span * 0.85),
-                             f"{_label}: {message}")
-
-            if progress is not None:
-                progress(head, f"Writing {label} ({i + 1}/{n})")
-            if is_ptx or is_e57:
-                # Both bypass _write_scan_to_bytes' (name, bytes) contract: they
-                # need the scan entry's pose and grid, and both write straight to
-                # disk rather than materializing the whole file as bytes — see
-                # _emit_ptx_file / _emit_e57_file.
-                if is_ptx:
-                    entry = _emit_ptx_file(f"{stems[i]}.ptx", resolved, scan_entry,
-                                           dest, progress=sub)
-                else:
-                    entry = _emit_e57_file(f"{stems[i]}.e57", resolved, scan_entry,
-                                           stems[i], dest, progress=sub)
-                files.append(entry)
-                if dest is not None:
-                    written.append(dest / entry["name"])
-                continue
-            name, raw_bytes = _write_scan_to_bytes(resolved, fmt, stems[i],
-                                                   progress=sub)
-            files.append(_emit_scan_export_file(name, raw_bytes, False, dest))
-            if dest is not None:
-                written.append(dest / name)
-            # Drop the reference before resolving the next scan: with dest set the
-            # bytes are already on disk, so holding them would rebuild the very
-            # all-scans-in-memory peak dest_dir exists to avoid.
-            del raw_bytes
-    except ScanCanceled:
-        for path in written:
-            try:
-                path.unlink()
-            except OSError:
-                pass
-        raise
+        if progress is not None:
+            progress(head, f"Writing {label} ({i + 1}/{n})")
+        if is_ptx or is_e57:
+            # Both bypass _write_scan_to_bytes' (name, bytes) contract: they
+            # need the scan entry's pose and grid, and both write straight to
+            # disk rather than materializing the whole file as bytes — see
+            # _emit_ptx_file / _emit_e57_file.
+            if is_ptx:
+                entry = _emit_ptx_file(f"{stems[i]}.ptx", resolved, scan_entry,
+                                       dest, progress=sub)
+            else:
+                entry = _emit_e57_file(f"{stems[i]}.e57", resolved, scan_entry,
+                                       stems[i], dest, progress=sub)
+            files.append(entry)
+            continue
+        name, raw_bytes = _write_scan_to_bytes(resolved, fmt, stems[i],
+                                               progress=sub)
+        files.append(_emit_scan_export_file(name, raw_bytes, False, dest))
+        # Drop the reference before resolving the next scan: with dest set the
+        # bytes are already on disk, so holding them would rebuild the very
+        # all-scans-in-memory peak dest_dir exists to avoid.
+        del raw_bytes
 
     if progress is not None:
         progress(1.0, f"Wrote {len(files)} file(s)")
@@ -18653,8 +18724,8 @@ def scan_export_xml(request: "ScanExportRequest", http_request: Request):
     every checked object, so without this the UI could only show an
     indeterminate spinner for what is routinely tens of seconds of formatting —
     and had no way to stop it. The markers also make the run CANCELABLE via
-    /api/cancel/{run_id}; a cancel unwinds through ScanCanceled and takes the
-    already-written files back out with it.
+    /api/cancel/{run_id}; a cancel unwinds through ScanCanceled and leaves the
+    destination folder as it was.
 
     The JSON tail is the same ScanExportResponse shape as before; only the
     transport changed.
@@ -18663,8 +18734,10 @@ def scan_export_xml(request: "ScanExportRequest", http_request: Request):
     # chunk is out, an HTTPException can only reach the client as a truncated
     # body, so a bad path would surface as a decode error instead of its own
     # message. Resolving here also means the worker's later call is a no-op.
+    # The same goes for a refusal to replace existing files, which the client
+    # answers by asking the user.
     if request.dest_dir:
-        _resolve_export_dest_dir(request.dest_dir)
+        _refuse_scan_export_overwrite(request, _resolve_export_dest_dir(request.dest_dir))
 
     run_id, cancel_event = _new_cancel_token()
     return _bin_frame_streaming_response(
