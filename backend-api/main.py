@@ -50531,9 +50531,10 @@ class CloudToCloudICPRequest(BaseModel):
     # Optional coarse pose to start from, as a row-major flat 4x4 (16 floats) —
     # the same layout `transformation_matrix` comes back in. This is how
     # /api/c2c/global-register hands its result to the fine stage: ICP refines
-    # the coarse alignment instead of starting from identity. Omit it (the
-    # default) for the original behavior: identity init after centroid
-    # pre-alignment. Supplying identity explicitly is equivalent to omitting it.
+    # the coarse alignment. Omit it (the default) to start from the clouds where
+    # they are now. Only if nothing overlaps there does the fit start again from
+    # matched centers, with a `quality_warning` saying so; a supplied pose is
+    # never second-guessed that way. See `_c2c_align`.
     init_transform: Optional[List[float]] = None
 
 
@@ -50555,6 +50556,11 @@ def _fine_progress(progress):
                  f"Aligning at {voxel * 100:.0f} cm detail")
 
     return report
+
+
+# Overlap (share of source points matched) below which the clouds are taken not
+# to meet at all at their current pose. Real registered pairs score 0.3 or more.
+_ICP_NO_OVERLAP_FITNESS = 0.01
 
 
 def _c2c_align(target_points, source_points, init_transform=None,
@@ -50598,18 +50604,23 @@ def _c2c_align(target_points, source_points, init_transform=None,
     # STEP 1: the starting pose.
     #
     # A caller-supplied `init_transform` is a WORLD-frame pose for the
-    # original source and is used as-is. With none, fall back to matching
-    # centroids, which is the only free information about where the source
-    # belongs. Both are ordinary initial poses for the ladder, so there is
-    # no center-offset frame to compose out afterwards — the old code had
-    # to rebase a caller's matrix by `M @ inv(T_center)` and applying the
-    # offset twice was a live footgun.
-    if init_transform is None:
+    # original source and is used as-is. With none, start from where the clouds
+    # ARE: this tool polishes a pair that is already roughly lined up.
+    #
+    # It used to start by matching the two medians. A terrestrial scan's median
+    # sits beside its own tripod, so that stacked the tripods of two scans taken
+    # from different positions, and the ladder then locked onto the ground
+    # there. Scans RiSCAN had already registered came out 1.4 m (olive) and
+    # 12-14 m (UC Davis) off, with no warning; from the current pose the same
+    # pairs move 3-13 mm.
+    #
+    # Nor may the two starts compete on fitness: stacking the tripods is what
+    # MAXIMIZES the overlap of two scan footprints, so over flat ground the wrong
+    # pose can score higher. Matched centers are only the fallback for clouds
+    # that do not meet at all where they are (STEP 3).
+    start_from_current = init_transform is None
+    if start_from_current:
         init_transform = np.eye(4)
-        init_transform[:3, 3] = (np.median(target_points, axis=0)
-                                 - np.median(source_points, axis=0))
-        logger.debug("Center alignment: moved source by [%.4f, %.4f, %.4f]",
-                     *init_transform[:3, 3])
 
     _cancel_checkpoint(progress)
 
@@ -50619,9 +50630,27 @@ def _c2c_align(target_points, source_points, init_transform=None,
         tuning["max_iterations"] = max_iterations
     if rmse_threshold is not None:
         tuning["rmse_threshold"] = rmse_threshold
-    outcome = fine_registration.refine(
-        target_points, source_points, init=init_transform, pull_in=pull_in,
-        progress=_fine_progress(progress), **tuning)
+    def fit(init):
+        return fine_registration.refine(
+            target_points, source_points, init=init, pull_in=pull_in,
+            progress=_fine_progress(progress), **tuning)
+
+    outcome = fit(init_transform)
+
+    # STEP 3: nothing met where the clouds are (two copies in different local
+    # frames, say), so there is no pose to preserve and matched centers are the
+    # only free guess. It is a guess, so the result always says so.
+    centered = False
+    if start_from_current and outcome["fitness"] < _ICP_NO_OVERLAP_FITNESS:
+        _cancel_checkpoint(progress)
+        centers = np.eye(4)
+        centers[:3, 3] = (np.median(target_points, axis=0)
+                          - np.median(source_points, axis=0))
+        logger.debug("No overlap at the current pose; center alignment moved "
+                     "source by [%.4f, %.4f, %.4f]", *centers[:3, 3])
+        retry = fit(centers)
+        if retry["fitness"] > outcome["fitness"]:
+            outcome, centered = retry, True
 
     combined_transform = outcome["transformation"]
     translation = [float(combined_transform[0, 3]),
@@ -50637,6 +50666,12 @@ def _c2c_align(target_points, source_points, init_transform=None,
 
     rmse_ratio, quality_warning = _icp_quality(
         float(outcome["rmse"]), diagonal, float(outcome["fitness"]))
+    if centered:
+        quality_warning = " ".join(filter(None, [
+            "The clouds did not overlap where they were, so the source was first "
+            "moved to put its center on the target's. For two scans taken from "
+            "different positions that is usually the wrong place: check the "
+            "result, or use Auto-Register instead.", quality_warning]))
 
     return dict(
         success=True,
@@ -50717,7 +50752,8 @@ def icp_register_cloud_to_cloud(request: CloudToCloudICPRequest, http_request: R
     Perform ICP (Iterative Closest Point) registration to align one point cloud to another.
 
     The target cloud stays fixed, the source cloud will be transformed.
-    Pre-aligns by moving source center to target center, then runs ICP until convergence.
+    Starts from the clouds' current positions (or `init_transform`); matched centers are
+    only tried, with a warning, when nothing overlaps there.
     Streams PHP1 progress markers ahead of the JSON result (cancelable pill).
     """
     run_id, cancel_event = _new_cancel_token()
@@ -50729,7 +50765,7 @@ def icp_register_cloud_to_cloud(request: CloudToCloudICPRequest, http_request: R
 # ==================== Global (coarse) registration ====================
 #
 # Plain ICP is a LOCAL method: it needs a starting pose already close to the
-# answer. `_do_c2c_icp` only pre-aligns centroids, so a large relative rotation
+# answer. `_do_c2c_icp` starts from the current pose, so a large relative rotation
 # between two scans is never recovered — and on real multi-view vegetation scans
 # (where the two views sample different surfaces rather than sharing points) it
 # fails outright, returning fitness 0.

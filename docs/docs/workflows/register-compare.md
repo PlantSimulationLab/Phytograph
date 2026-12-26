@@ -517,7 +517,8 @@ RiSCAN — if a result looks wrong, switching method is the first thing to try.
 
 Align one cloud to another by matching local surfaces, coarsest detail first
 and then progressively finer. Use this to **polish** a pair that is already
-roughly lined up; if the clouds start far apart or rotated, use
+roughly lined up (within about 10 cm and a few degrees): the fit starts from
+where the clouds are now. If they start farther apart or rotated, use
 **Auto-Register** above instead.
 
 1. Open **Align Clouds (ICP)** from the **Pre-processing** toolbar group
@@ -650,6 +651,11 @@ wrong:
    — translate and rotate to within ~10 cm and a few degrees before running ICP.
 2. **Crop away non-overlapping regions** so the correspondence search isn't
    dominated by geometry the other input doesn't contain.
+
+If the clouds don't overlap at all where they are, ICP first moves the source so
+that the two centers match, and the result carries a warning to check it. That
+is right for two copies of one cloud and usually wrong for scans taken from
+different positions.
 
 The ICP dialogs are deliberately minimal — pick a source, pick a target, run.
 There are no voxel-size or iteration-count settings to tune, so improving a

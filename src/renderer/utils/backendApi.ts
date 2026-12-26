@@ -4445,8 +4445,8 @@ export interface CloudToCloudICPRequest {
    * Optional starting pose as a row-major flat 4x4 (16 numbers) — the same
    * layout `transformation_matrix` comes back in. Pass the result of
    * `globalRegisterCloudToCloud` here to refine a coarse alignment instead of
-   * starting from identity. Omit for the default behavior (identity init after
-   * centroid pre-alignment).
+   * starting from the clouds' current positions, which is the default. (Only when
+   * nothing overlaps there does the backend try matched centers, with a warning.)
    */
   init_transform?: number[];
 }

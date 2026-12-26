@@ -300,14 +300,21 @@ def test_plain_icp_handles_the_easy_synthetic_case():
     needed, and a test claiming otherwise would be testing a fiction.
 
     Pinning that here keeps the synthetic scenes honest about what they prove:
-    they exercise the anchor/matching machinery, not ICP's failure mode."""
+    they exercise the anchor/matching machinery, not ICP's failure mode.
+
+    The centered start is supplied: for a copy it IS the right one. ICP itself
+    starts from the clouds' current positions, because for scans from two tripod
+    positions matched centers are wrong (see test_icp_register.py)."""
     target = _with_ground(_orchard_row(count=5, spacing=4.0))
     applied = _rigid(_rot_z(25.0), [2.5, -1.5, 0.0])
     source = _apply(target, applied)
+    centered = np.eye(4)
+    centered[:3, 3] = np.median(target, axis=0) - np.median(source, axis=0)
 
     icp = main._do_c2c_icp(main.CloudToCloudICPRequest(
         target_points=target.ravel().tolist(),
         source_points=source.ravel().tolist(),
+        init_transform=centered.ravel().tolist(),
     ), progress=None)
 
     assert icp["success"] is True

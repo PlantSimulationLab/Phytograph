@@ -79,6 +79,66 @@ def test_c2c_worker_recovers_known_offset():
     assert result["fitness"] > 0.9
 
 
+def _orchard_view(scanner, n=60_000):
+    """One terrestrial scan of a small orchard: uneven ground whose returns thin
+    out with range, and the sides of the trunks facing `scanner`."""
+    rng = np.random.default_rng(int(scanner[0] * 10) + 7)
+    r = 1.5 * np.exp(rng.random(n // 2) * np.log(40 / 1.5))
+    a = rng.random(n // 2) * 2 * np.pi
+    x, y = scanner[0] + r * np.cos(a), scanner[1] + r * np.sin(a)
+    ground = np.column_stack([x, y, 0.05 * np.sin(0.7 * x) + 0.05 * np.cos(0.5 * y)])
+    gx, gy = np.meshgrid(np.arange(-20, 25, 5.0), np.arange(-20, 25, 5.0))
+    trunks = np.column_stack([gx.ravel(), gy.ravel()])
+    trunks = trunks + np.random.default_rng(3).normal(0, 0.3, trunks.shape)
+    d = np.linalg.norm(trunks - scanner, axis=1)
+    trunks, d = trunks[d > 1], d[d > 1]
+    t = trunks[rng.choice(len(trunks), n // 2, p=(1 / d) / (1 / d).sum())]
+    face = np.arctan2(scanner[1] - t[:, 1], scanner[0] - t[:, 0]) + rng.uniform(-1.5, 1.5, n // 2)
+    stems = np.column_stack([t[:, 0] + 0.1 * np.cos(face), t[:, 1] + 0.1 * np.sin(face),
+                             rng.random(n // 2) * 2.5])
+    return np.vstack([ground, stems]) + rng.normal(0, 0.002, (2 * (n // 2), 3))
+
+
+def _displacement(result, points):
+    m = np.array(result["transformation_matrix"]).reshape(4, 4)
+    return float(np.median(np.linalg.norm(points @ m[:3, :3].T + m[:3, 3] - points, axis=1)))
+
+
+def test_c2c_leaves_registered_scans_from_two_positions_where_they_are():
+    """Align Clouds polishes a pair that is already lined up. It used to start by
+    matching medians, and a terrestrial scan's median is beside its own tripod:
+    two registered positions 10 m apart came back 9 m off with fitness 0.7 and no
+    warning (12-14 m on real UC Davis scans; on two GrapeX pairs the pose 24-27 m
+    off even scored the HIGHER overlap, so the two starts must not compete on it)."""
+    target, source = _orchard_view((1.0, 2.0)), _orchard_view((11.0, 2.0))
+    # The trap itself, so the scene cannot stop exercising it.
+    assert np.linalg.norm(np.median(target, axis=0) - np.median(source, axis=0)) > 5.0
+    result = main._c2c_align(target, source)
+    assert _displacement(result, source) < 0.05
+    assert result["quality_warning"] is None
+
+    # ...and it does polish: a 10 cm nudge is taken back out.
+    nudged = source + [0.08, -0.06, 0.02]
+    result = main._c2c_align(target, nudged)
+    m = np.array(result["transformation_matrix"]).reshape(4, 4)
+    back = nudged @ m[:3, :3].T + m[:3, 3]
+    assert np.median(np.linalg.norm(back - source, axis=1)) < 0.05
+
+
+def test_c2c_falls_back_to_centers_only_when_nothing_overlaps_and_says_so():
+    target = _orchard_view((1.0, 2.0), n=20_000)
+    source = target + [300.0, 50.0, 4.0]
+    result = main._c2c_align(target, source)
+    np.testing.assert_allclose(result["translation"], [-300.0, -50.0, -4.0], atol=0.02)
+    assert "did not overlap" in result["quality_warning"]
+
+    # A caller's own starting pose is never replaced by a guess.
+    result = main._c2c_align(target, source, init_transform=np.eye(4))
+    assert result["fitness"] == 0.0
+    np.testing.assert_allclose(result["translation"], [0.0, 0.0, 0.0], atol=1e-9)
+    assert "no overlapping points" in result["quality_warning"]
+
+
 def test_m2m_worker_recovers_known_offset():
     verts, tris = _cube_mesh()
     offset = np.array([0.3, 0.2, -0.2])

@@ -1631,9 +1631,12 @@ test.describe('translate cloud', () => {
     await dialog.getByTestId('align-run').click();
     await expect(dialog).toBeHidden();
 
-    // Alignment completes.
-    const toast = page.locator('[data-testid="toast-success"]').last();
-    await expect(toast.getByTestId('toast-title')).toContainText(/Cloud Alignment Complete/i, { timeout: 60_000 });
+    // Alignment completes. ICP starts from where the clouds are, and 5 m puts this
+    // small cloud clear of its copy, so it falls back to matching the centers and
+    // says so: right here, usually wrong for scans from two tripod positions.
+    const toast = page.locator('[data-testid="toast-warning"]').last();
+    await expect(toast.getByTestId('toast-title')).toContainText(/Cloud Alignment/i, { timeout: 60_000 });
+    await expect(toast).toContainText('did not overlap where they were');
 
     // The origin rode the recovered transform back toward its original
     // (0.5, -1.0, 0.25). ICP on identical (offset) geometry recovers ~exactly
