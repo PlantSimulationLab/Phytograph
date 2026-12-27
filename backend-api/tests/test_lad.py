@@ -2836,3 +2836,24 @@ def test_a_scan_without_misses_is_named_even_beside_one_that_has_them(drop_sessi
     assert ("Run Backfill Misses" in note) == timed
     both = _two_scan_lad(_leafcube_entry("has"), _leafcube_entry("has2", timed=timed))
     assert not [w for w in both["warnings"] if "no sky/miss points" in w]
+
+
+@pytest.mark.parametrize("other", [[1.0, 0.0, 0.0], None])
+def test_scans_under_different_global_shifts_are_refused(drop_sessions, other):
+    """Two scans of one site imported separately; 1 m apart, LAD read 45% low."""
+    pytest.importorskip("pyhelios")
+    shift = np.array([2.0, 0.0, 0.0])
+    a, b = _leafcube_entry("a", shift=shift), _leafcube_entry("b", shift=other)
+    grid = main.HeliosGrid(center=[-2.0, 0, 0.5], size=[1, 1, 1], nx=1, ny=1, nz=1)
+    lad = main._do_lad_computation(main.LADComputeRequest(
+        scans=[a, b], grid=grid, lmax=0.04, min_voxel_hits=1, gtheta=0.5, gtheta_override=True))
+    assert lad["success"] is False and "different global shifts" in lad["error"]
+    tri = main._do_helios_computation(main.HeliosTriangulationRequest(
+        scans=[a, b], grid=grid, lmax=0.04))
+    assert tri["success"] is False and "different global shifts" in tri["error"]
+
+    # The same shift on both, or a lone scan, is what it always was.
+    c = _leafcube_entry("c", shift=shift)
+    request = main.LADComputeRequest(scans=[a, c], grid=grid, lmax=0.04, min_voxel_hits=1,
+                                     gtheta=0.5, gtheta_override=True)
+    assert main._do_lad_computation(request)["success"] is True

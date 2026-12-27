@@ -17,6 +17,7 @@ import {
   type ScanConfig,
   type WizardResult,
   type WizardScanInput,
+  type SceneShift,
 } from '../lib/pointCloudImportOptions';
 
 // The model (WizardScanInput / WizardResult / ScanConfig and every pure rule)
@@ -40,11 +41,13 @@ export {
 
 interface PointCloudImportWizardProps {
   inputs: WizardScanInput[];
+  // Global shifts already in the scene, so another file of the same site joins them.
+  sceneShifts: readonly SceneShift[];
   onCancel: () => void;
   onComplete: (results: WizardResult[]) => void;
 }
 
-export function PointCloudImportWizard({ inputs, onCancel, onComplete }: PointCloudImportWizardProps) {
+export function PointCloudImportWizard({ inputs, sceneShifts, onCancel, onComplete }: PointCloudImportWizardProps) {
   const [stepIdx, setStepIdx] = useState(0);
   const [configs, setConfigs] = useState<ScanConfig[]>(() => inputs.map(blankScanConfig));
   const [applyToAll, setApplyToAll] = useState(false);
@@ -80,7 +83,7 @@ export function PointCloudImportWizard({ inputs, onCancel, onComplete }: PointCl
           const preview = await previewPointCloud(input.path, input.asciiFormatHint ?? null);
           if (canceled) return;
           setConfigs((prev) => {
-            const seeded = applyPreview(prev, i, preview);
+            const seeded = applyPreview(prev, i, preview, sceneShifts);
             // With "apply to all" on, a preview landing late must not leave its
             // scan at defaults: the box was already ticked, Import is already
             // enabled on the strength of it, and this scan was never shown the

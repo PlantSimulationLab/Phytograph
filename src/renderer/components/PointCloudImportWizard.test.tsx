@@ -72,6 +72,7 @@ async function open(columns: PreviewColumn[], kind = 'ascii') {
   render(
     <PointCloudImportWizard
       inputs={[{ path: `/p/scan.${kind === 'ascii' ? 'xyz' : 'las'}`, fileName: 'scan' }]}
+      sceneShifts={[]}
       onCancel={vi.fn()}
       onComplete={onComplete}
     />,
@@ -445,6 +446,7 @@ async function openMany(
     <PointCloudImportWizard
       inputs={layouts.map((_, i) => ({
         path: `/p/scan${i}.${kind === 'ascii' ? 'xyz' : 'las'}`, fileName: `scan${i}` }))}
+      sceneShifts={[]}
       onCancel={vi.fn()}
       onComplete={onComplete}
     />,

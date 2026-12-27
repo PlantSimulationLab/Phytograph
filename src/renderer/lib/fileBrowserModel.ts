@@ -15,9 +15,11 @@ import {
   hasXYZ,
   layoutSignature,
   propagateSettings,
+  shiftForScene,
   toWizardResult,
   withPreviewError,
   type ScanConfig,
+  type SceneShift,
   type WizardResult,
 } from './pointCloudImportOptions';
 
@@ -366,10 +368,13 @@ function carryGlobals(src: ScanConfig, target: ScanConfig): ScanConfig {
  * made the dialog crawl. When units disagree, each file keeps its own
  * suggestion; the primary's is the one the batch then carries.
  */
-export function seedBatch(paths: string[], previews: ReadonlyMap<string, PreviewState>): ScanConfig[] {
+export function seedBatch(
+  paths: string[], previews: ReadonlyMap<string, PreviewState>,
+  sceneShifts: readonly SceneShift[] = [],
+): ScanConfig[] {
   const configs = paths.map((p) => {
     const st = previews.get(p);
-    if (st?.status === 'ok') return applyPreview([blankScanConfig()], 0, st.preview)[0];
+    if (st?.status === 'ok') return applyPreview([blankScanConfig()], 0, st.preview, sceneShifts)[0];
     if (st?.status === 'error') return withPreviewError(blankScanConfig(), st.message);
     return blankScanConfig();
   });
@@ -384,8 +389,8 @@ export function seedBatch(paths: string[], previews: ReadonlyMap<string, Preview
     shared = shared ? [Math.min(shared[0], m[0]), Math.min(shared[1], m[1])] : m;
   }
   if (!shared) return configs;
-  const [x, y] = shared;
-  return configs.map((c) => (c.loading ? c : { ...c, shiftEnabled: true, shift: { x, y, z: 0 } }));
+  const shift = shiftForScene(shared, sceneShifts);
+  return configs.map((c) => (c.loading ? c : { ...c, shiftEnabled: true, shift: { ...shift } }));
 }
 
 /**
@@ -404,8 +409,9 @@ export function buildBatch(
   paths: string[],
   previews: ReadonlyMap<string, PreviewState>,
   editsFor: (path: string) => readonly BrowserEdit[],
+  sceneShifts: readonly SceneShift[] = [],
 ): Batch {
-  const configs = seedBatch(paths, previews);
+  const configs = seedBatch(paths, previews, sceneShifts);
   if (configs.length === 0) {
     return { configs, sameLayout: 0, ownLayout: 0, loading: false, ready: false, unready: [] };
   }

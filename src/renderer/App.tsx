@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef, useEffect } from "react";
+import { useState, useCallback, useMemo, useRef, useEffect } from "react";
 import { clearOverlayColumnCache } from './components/viewer/renderers/octreeOverlayColumns';
 import { Box, FileUp, Bug, Lightbulb } from "lucide-react";
 import * as THREE from 'three';
@@ -49,6 +49,7 @@ import { orderRemovesForUndo } from "./state/sceneActions";
 import { PointCloudImportWizard, type WizardScanInput, type WizardResult } from "./components/PointCloudImportWizard";
 import { FileBrowserDialog, type BrowserMenuHandler, type FileBrowserResult } from "./components/fileBrowser/FileBrowserDialog";
 import { registerCategoricalSlug, registerContinuousSlug } from "./lib/classification";
+import type { SceneShift } from './lib/pointCloudImportOptions';
 import { parseHeliosScanXml, HeliosXmlParseError } from "./lib/heliosScanXml";
 import { resolveTargets } from "./lib/bulkActions";
 import { FeedbackDialog } from "./components/FeedbackDialog";
@@ -457,6 +458,11 @@ function App({ onResetScene }: { onResetScene: () => void }) {
     wizardResolveRef.current = null;
     resolve?.(results);
   }, []);
+
+  // What the import options seed a new cloud's global shift from (shiftForScene).
+  const sceneShifts = useMemo<SceneShift[]>(
+    () => scans.map(s => s.data?.octree?.worldShift ?? null).filter((v): v is [number, number, number] => !!v),
+    [scans]);
 
   // File -> Import browser (FileBrowserDialog): same promise-in-a-ref shape as
   // the wizard. Remembers the last folder per import type and the ten most
@@ -2816,6 +2822,7 @@ function App({ onResetScene }: { onResetScene: () => void }) {
           initialDir={browserRequest.initialDir}
           recentDirs={browserRequest.recentDirs}
           initialMeshAxes={browserRequest.meshAxes}
+          sceneShifts={sceneShifts}
           menuHandlerRef={browserMenuRef}
           onCancel={() => settleBrowser(null)}
           onImport={(r) => settleBrowser(r)}
@@ -2825,6 +2832,7 @@ function App({ onResetScene }: { onResetScene: () => void }) {
       {wizardInputs && (
         <PointCloudImportWizard
           inputs={wizardInputs}
+          sceneShifts={sceneShifts}
           onCancel={() => settleWizard(null)}
           onComplete={(results) => settleWizard(results)}
         />

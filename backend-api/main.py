@@ -11363,6 +11363,9 @@ def _do_helios_computation(request: HeliosTriangulationRequest, edges_only: bool
     try:
         from pyhelios import LiDARCloud
 
+        mixed = _mixed_shift_error(request.scans)
+        if mixed:
+            raise ValueError(mixed)
         _report(0.05, "Reading scans")
         tmpdir = tempfile.mkdtemp(prefix="phytograph_helios_")
 
@@ -14499,6 +14502,29 @@ def _resolve_wood_split(scans_arrays, scan_xyz_for_counts, scan_class_for_counts
     }
 
 
+def _mixed_shift_error(scans) -> Optional[str]:
+    """Why scans stored under different global shifts cannot be used together, or None.
+
+    Each scan's points, origin and beams are in its own stored frame (world minus its
+    shift), but a run has ONE grid, so scans whose shifts differ sit displaced from each
+    other by the difference. The import suggests a shift per file, so two scans of one
+    site imported separately can disagree by a few meters: LAD on such a pair read 45%
+    low without a word. Auto-Register and the Python client already refuse them."""
+    if len(scans) < 2:
+        return None
+    shifts = []
+    for s in scans:
+        sess = _peek_cloud_session(s.session_id) if s.session_id else None
+        shift = getattr(sess, "world_shift", None)
+        shifts.append(np.zeros(3) if shift is None else np.asarray(shift, dtype=np.float64))
+    apart = max(float(np.linalg.norm(s - shifts[0])) for s in shifts)
+    if apart <= 1e-6:
+        return None
+    return (f"These scans were imported with different global shifts (up to {apart:,.0f} m "
+            "apart), so they are in different coordinate frames and cannot share a grid. "
+            "Re-import them together, or with the same global shift.")
+
+
 def _do_lad_computation(request: "LADComputeRequest", progress=None,
                         reuse_mesh: "Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]]" = None,
                         _mrc: "Optional[dict]" = None) -> dict:
@@ -14589,6 +14615,10 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
 
         if request.grid is None:
             raise ValueError("A voxel grid is required for leaf area density.")
+        mixed = _mixed_shift_error(request.scans)
+        if mixed:
+            return {"success": False, "cells": [], "method_used": "helios",
+                    "error": mixed, "warnings": warnings}
 
         # Per-scan angular geometry / resolution: prefer the scan's own values,
         # fall back to request-level (mirrors _do_helios_computation).

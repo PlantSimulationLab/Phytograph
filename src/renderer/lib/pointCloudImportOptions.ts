@@ -613,6 +613,31 @@ export function propagateFrom(configs: ScanConfig[], srcIdx: number): ScanConfig
 // Pure (cfg) -> cfg transforms, so the wizard's per-scan stepping and the file
 // browser's one-set-for-all model apply exactly the same rules.
 
+/** A global shift already used by a cloud in the scene, world meters. */
+export type SceneShift = readonly [number, number, number];
+
+// How far a file's own suggestion may be from a shift in the scene and still be the
+// same site. Well inside what makes coordinates large in the first place (10 km).
+const SAME_SITE_M = 5_000;
+
+/**
+ * The global shift to seed for a suggestion of `[x, y]`: the scene's own, when a cloud
+ * of the same site is already open. A suggestion is floor(min) of the FILE, so scans of
+ * one site imported one at a time each got their own, a few meters apart. They were
+ * then drawn displaced, and nothing that combines scans could use them together.
+ */
+export function shiftForScene(
+  suggested: readonly [number, number], sceneShifts: readonly SceneShift[],
+): { x: number; y: number; z: number } {
+  let best: SceneShift | null = null;
+  let bestAway = SAME_SITE_M;
+  for (const s of sceneShifts) {
+    const away = Math.hypot(s[0] - suggested[0], s[1] - suggested[1]);
+    if (away <= bestAway) { best = s; bestAway = away; }
+  }
+  return best ? { x: best[0], y: best[1], z: best[2] } : { x: suggested[0], y: suggested[1], z: 0 };
+}
+
 // Fold one scan's preview into a batch. `prev[i]` receives the preview's
 // columns, warning and detected unit; every untouched scan in the batch is
 // (re)seeded with the batch's SHARED global shift.
@@ -620,6 +645,7 @@ export function applyPreview(
   prev: ScanConfig[],
   i: number,
   preview: PointCloudPreviewResponse,
+  sceneShifts: readonly SceneShift[] = [],
 ): ScanConfig[] {
   const columns = dedupeExclusiveRoles(preview.columns.map(configFromColumn));
   // Seed the global shift from the backend's suggestion (present only for
@@ -702,7 +728,7 @@ export function applyPreview(
     return {
       ...base,
       shiftEnabled: true,
-      shift: { x: shared[0], y: shared[1], z: 0 },
+      shift: shiftForScene(shared, sceneShifts),
     };
   });
 }

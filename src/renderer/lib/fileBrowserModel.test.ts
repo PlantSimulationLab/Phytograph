@@ -262,6 +262,23 @@ describe('buildBatch', () => {
     expect(b.configs[1].units).toBe('ftUS');
   });
 
+  it('imports a file of a site already open under the shift that site has', () => {
+    // floor(min) is per file, so scans of one site imported one at a time each got
+    // their own shift, a few meters apart, and LAD on them read 45% low.
+    const scene = [[812_000, 4_900_000, 0], [600_010, 4_200_000, 35]] as const;
+    const shiftOf = (suggested: [number, number, number], shifts: Parameters<typeof buildBatch>[3]) => {
+      const p = preview(XYZI, { suggested_shift: suggested });
+      const { configs } = buildBatch([paths[0]], new Map([[paths[0], p]]), none, shifts);
+      expect(configs[0].shiftEnabled).toBe(true);
+      const { x, y, z } = configs[0].shift;
+      return [x, y, z];
+    };
+    expect(shiftOf([600_024, 4_199_988, 0], scene)).toEqual([600_010, 4_200_000, 35]);
+    // Another site keeps its own, and so does the first file of any site.
+    expect(shiftOf([700_000, 4_200_000, 0], scene)).toEqual([700_000, 4_200_000, 0]);
+    expect(shiftOf([600_024, 4_199_988, 0], [])).toEqual([600_024, 4_199_988, 0]);
+  });
+
   it('puts every file in one frame: the smallest suggested shift, and a hand-edited one for all', () => {
     const previews = new Map<string, PreviewState>([
       [paths[0], preview(XYZI, { suggested_shift: [600_020, 4_200_010, 0] })],

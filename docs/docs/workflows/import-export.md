@@ -274,7 +274,10 @@ dropdowns in; you correct anything that's wrong before importing:
   coordinates. Turning it **off keeps the original large coordinates** — and
   that's perfectly fine to do: the viewer renders large-coordinate scenes
   cleanly either way (see the note below). Z defaults to 0/off, matching the
-  common case where only the horizontal coordinates are large.
+  common case where only the horizontal coordinates are large. When a cloud of
+  the same site (within 5 km) is already open, its shift is suggested instead:
+  Auto-Register, Helios triangulation and leaf area density need every scan they
+  combine to have the same one.
 
     The suggestion is measured over **returns only**. Sky/miss points are rays
     that hit nothing, drawn about a kilometer out along the beam, so a scan's

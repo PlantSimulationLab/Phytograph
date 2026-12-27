@@ -11,7 +11,7 @@ import { DEFAULT_MESH_AXES, type MeshAxes } from '../../lib/meshAxes';
 import { showToast } from '../Toast';
 import { pickAndParseTrajectory } from '../../lib/trajectoryImport';
 import { PoseStreamParseError } from '../../lib/poseStream';
-import type { ScanConfig, WizardResult } from '../../lib/pointCloudImportOptions';
+import type { ScanConfig, SceneShift, WizardResult } from '../../lib/pointCloudImportOptions';
 import { useScanPreviews } from '../../hooks/useScanPreviews';
 import {
   EMPTY_SELECTION,
@@ -77,6 +77,8 @@ interface FileBrowserDialogProps {
   recentDirs: string[];
   // The mesh axes last used, so a run of Y-up imports doesn't need re-picking.
   initialMeshAxes?: MeshAxes;
+  // Global shifts already in the scene (see PointCloudImportWizard).
+  sceneShifts: readonly SceneShift[];
   onCancel: () => void;
   onImport: (result: FileBrowserResult) => void;
 }
@@ -103,7 +105,7 @@ function formatDate(ms: number): string {
 }
 
 export function FileBrowserDialog({
-  importType, initialDir, recentDirs, initialMeshAxes, onCancel, onImport, menuHandlerRef,
+  importType, initialDir, recentDirs, initialMeshAxes, sceneShifts, onCancel, onImport, menuHandlerRef,
 }: FileBrowserDialogProps) {
   const api = window.electronAPI;
   const [places, setPlaces] = useState<BrowserPlaces | null>(null);
@@ -285,7 +287,7 @@ export function FileBrowserDialog({
       const list = byFile.get(e.path);
       if (list) list.push(e); else byFile.set(e.path, [e]);
     }
-    return buildBatch(pcPaths, previews, (p) => byFile.get(p) ?? []);
+    return buildBatch(pcPaths, previews, (p) => byFile.get(p) ?? [], sceneShifts);
     // `version` stands for the contents of the long-lived `previews` map.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pcPaths, version, edits]);
