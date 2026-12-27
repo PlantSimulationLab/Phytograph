@@ -63,6 +63,11 @@ export type SceneAction =
       object: SceneObject;
       transform?: TransformState;
       index?: number;
+      // The object's sidecar state, set only on an add that has been UNDONE (see
+      // `captureUndoneAdds`), so redo brings back the object as it was.
+      editState?: CloudEditState;
+      filters?: CloudFilters;
+      labelState?: LabelEditState;
       // Same role as on `remove` (octree clouds only): the backend session to
       // free when this action is EVICTED or purged — never when it is applied.
       //

@@ -105,6 +105,9 @@ export type SceneCommand =
   | { c: 'redo' }
   | { c: 'boundary'; ids: string[] }
   | { c: 'labelBoundary'; id: string; slug: string }
+  // Drop erase steps from history: the newest one per cloud (undone some other way),
+  // or all of them (their points are no longer there to bring back).
+  | { c: 'forgetErases'; ids: string[]; which: 'last' | 'all' }
   | { c: 'replaceCollection'; apply: (s: SceneState) => Partial<SceneState> };
 
 // Apply ONE action to the collections (no history bookkeeping). Used by `commit`
@@ -315,8 +318,13 @@ function applyReplaceObject(
 // undo/redo re-apply the WHOLE transaction's actions; for a 'remove' inverse we
 // detect editState/filters on the source action and restore them here.
 function restoreSidecarsForUndo(state: SceneState, action: SceneAction): SceneState {
-  if (action.t !== 'remove') return state;
+  if (action.t !== 'remove' && action.t !== 'add') return state;
   let next = state;
+  if (action.t === 'add' && action.labelState) {
+    const labelStates = new Map(next.labelStates);
+    labelStates.set(action.id, cloneLabelEditState(action.labelState));
+    next = { ...next, labelStates };
+  }
   if (action.editState) {
     const editStates = new Map(next.editStates);
     editStates.set(action.id, cloneCloudEditState(action.editState));
@@ -328,6 +336,64 @@ function restoreSidecarsForUndo(state: SceneState, action: SceneAction): SceneSt
     next = { ...next, cloudFilters };
   }
   return next;
+}
+
+// A transaction about to be undone, with each `add` carrying its object as it is NOW.
+//
+// An add records the object as created, and plenty happens to it that no later
+// transaction records: a segmentation, a baked label column, computed normals. Redo
+// used to put back the creation-time object: a cloud came back drawn from its import
+// octree, its erased points on screen again although the session still had them
+// deleted, and its new columns gone from the UI.
+function captureUndoneAdds(state: SceneState, tx: HistoryTransaction): HistoryTransaction {
+  const lists: Record<ObjectKind, { id: string }[]> = {
+    scan: state.scans, mesh: state.meshes, skeleton: state.skeletons,
+    qsm: state.qsms, lad: state.ladResults,
+  };
+  const actions = tx.actions.map((a): SceneAction => {
+    const live = a.t === 'add' ? lists[a.kind].find((o) => o.id === a.id) : undefined;
+    if (a.t !== 'add' || !live) return a;
+    const next = { ...a, object: live as typeof a.object };
+    if (a.kind === 'scan') {
+      const edit = state.editStates.get(a.id);
+      const labels = state.labelStates.get(a.id);
+      next.editState = edit && cloneCloudEditState(edit);
+      next.labelState = labels && cloneLabelEditState(labels);
+      next.filters = state.cloudFilters.get(a.id);
+      next.sessionId = (live as Scan).data?.octree?.sessionId ?? a.sessionId;
+    } else if (a.kind === 'mesh' || a.kind === 'skeleton') {
+      const position = (a.kind === 'mesh' ? state.meshPositions : state.skeletonPositions).get(a.id);
+      if (position) {
+        next.transform = cloneTransform({
+          position,
+          ...(a.kind === 'mesh' ? {
+            rotation: state.meshRotations.get(a.id), scale: state.meshScales.get(a.id),
+          } : {}),
+        });
+      }
+    }
+    return next;
+  });
+  return { ...tx, actions };
+}
+
+const isErase = (a: SceneAction): boolean => a.t === 'maskEdit'
+  && (a.after.pendingDeletes?.length ?? 0) !== (a.before.pendingDeletes?.length ?? 0);
+
+function forgetErases(history: HistoryTransaction[], ids: string[], which: 'last' | 'all'): HistoryTransaction[] {
+  const wanted = new Set(ids);
+  const out: HistoryTransaction[] = [];
+  // Newest first, so 'last' takes the newest one per cloud.
+  for (const tx of [...history].reverse()) {
+    const actions = tx.actions.filter((a) => {
+      if (!isErase(a) || !wanted.has(a.id)) return true;
+      if (which === 'last') wanted.delete(a.id);
+      return false;
+    });
+    if (actions.length === tx.actions.length) out.push(tx);
+    else if (actions.length > 0) out.push({ ...tx, actions });
+  }
+  return out.reverse();
 }
 
 // Free backend sessions owned by evicted/purged transactions — but ONLY for
@@ -486,7 +552,7 @@ export function sceneReducer(
       return {
         ...next,
         past: state.past.slice(0, -1),
-        future: [tx, ...state.future],
+        future: [captureUndoneAdds(state, tx), ...state.future],
       };
     }
     case 'redo': {
@@ -495,6 +561,7 @@ export function sceneReducer(
       let next = state;
       for (const action of tx.actions) {
         next = applyAction(next, action);
+        if (action.t === 'add') next = restoreSidecarsForUndo(next, action);
       }
       return {
         ...next,
@@ -513,6 +580,15 @@ export function sceneReducer(
       const future = state.future.filter((tx) => !touches(tx));
       freeEvictedSessions(evicted, ctx?.freeSession, state.scans, [...past, ...future]);
       return { ...state, past, future };
+    }
+    case 'forgetErases': {
+      const past = forgetErases(state.past, command.ids, command.which);
+      // A redo re-applies its strokes on top of the stack it recorded, which is no
+      // longer the stack there is, so none of the cloud's erases can be redone.
+      const future = forgetErases(state.future, command.ids, 'all');
+      return past.length === state.past.length && future.length === state.future.length
+        && past.every((tx, i) => tx === state.past[i]) && future.every((tx, i) => tx === state.future[i])
+        ? state : { ...state, past, future };
     }
     case 'labelBoundary': {
       // A label Commit ends the undo history of ONE column on ONE cloud: the

@@ -374,6 +374,61 @@ describe('create-then-edit-then-undo-redo (grid bug)', () => {
 
 // ── batching ─────────────────────────────────────────────────────────────────
 
+describe('redo of an undone add', () => {
+  it('brings back the object as it was when undone, not as it was created', () => {
+    // A segmentation, a baked column or computed normals replaces a cloud's data with
+    // no transaction. Redo re-inserted the object captured at import: its old octree,
+    // with erased points on screen that the session still had deleted.
+    const created = { ...makeScan('s1'), data: { octree: { cacheId: 'import', sessionId: 'a' } } } as unknown as Scan;
+    const worked = { ...created, data: { octree: { cacheId: 'segmented', sessionId: 'b' } } } as unknown as Scan;
+    const edit = { ...editState([]), pendingDeletes: [{ kind: 'box' as const, min: [0, 0, 0] as [number, number, number], max: [1, 1, 1] as [number, number, number] }], pendingDeletedCount: 9 };
+    let s = run(makeInitialSceneState(),
+      { c: 'commit', tx: tx('add', [{ t: 'add', kind: 'scan', id: 's1', object: created, sessionId: 'a' }]) },
+      { c: 'replaceCollection', apply: () => ({ scans: [worked], editStates: new Map([['s1', edit]]) }) },
+      { c: 'undo' });
+    expect(s.scans).toHaveLength(0);
+    expect(sessionsHeldByScene(s).clouds).toEqual(new Set(['b']));
+    s = run(s, { c: 'replaceCollection', apply: () => ({ editStates: new Map() }) }, { c: 'redo' });
+    expect(s.scans[0]).toBe(worked);
+    expect(s.editStates.get('s1')).toEqual(expect.objectContaining({ pendingDeletedCount: 9, pendingDeletes: edit.pendingDeletes }));
+  });
+});
+
+describe('forgetErases command', () => {
+  const REGION = { kind: 'box' as const, min: [0, 0, 0] as [number, number, number], max: [1, 1, 1] as [number, number, number] };
+  const erase = (id: string, had: number): SceneAction => ({
+    t: 'maskEdit', id,
+    before: { ...editState([]), pendingDeletes: Array(had).fill(REGION) },
+    after: { ...editState([]), pendingDeletes: Array(had + 1).fill(REGION) },
+  });
+  const history = () => run(makeInitialSceneState(),
+    { c: 'commit', tx: tx('first', [erase('a', 0), erase('b', 0)]) },
+    { c: 'commit', tx: tx('move', [{ t: 'maskEdit', id: 'a', before: editState([]), after: editState([], { x: 1, y: 0, z: 0 }) }]) },
+    { c: 'commit', tx: tx('second', [erase('a', 1)]) });
+
+  it('drops the newest stroke of a cloud, and only strokes', () => {
+    const s = run(history(), { c: 'forgetErases', ids: ['a'], which: 'last' });
+    expect(s.past.map((t) => t.label)).toEqual(['first', 'move']);
+    expect(s.past[0].actions).toHaveLength(2);
+  });
+
+  it('drops every stroke of a cloud, leaving the other clouds of a shared one', () => {
+    const s = run(history(), { c: 'forgetErases', ids: ['a'], which: 'all' });
+    expect(s.past.map((t) => [t.label, t.actions.map((a) => a.id)])).toEqual([['first', ['b']], ['move', ['a']]]);
+  });
+
+  it('never leaves a stroke to redo onto a stack that has changed', () => {
+    const s = run(history(), { c: 'undo' }, { c: 'forgetErases', ids: ['a'], which: 'last' });
+    expect(s.future).toEqual([]);
+    expect(s.past.map((t) => [t.label, t.actions.map((a) => a.id)])).toEqual([['first', ['b']], ['move', ['a']]]);
+  });
+
+  it('changes nothing, and re-renders nothing, when there is nothing to forget', () => {
+    const s = history();
+    expect(run(s, { c: 'forgetErases', ids: ['zzz'], which: 'all' })).toBe(s);
+  });
+});
+
 describe('batched transaction', () => {
   it('one transaction with N removes is a single undo', () => {
     const scans = [makeScan('a'), makeScan('b'), makeScan('c')];

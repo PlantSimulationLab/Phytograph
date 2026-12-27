@@ -11,6 +11,7 @@ import { classViewFilters } from '../lib/octreeFilterSpec';
 import { octreeMaskStatsKey } from './viewer/renderers/octreeCropMask';
 import { poseFromMatrix, renderPivot } from '../lib/octreePoseDecompose';
 import { committedEditState } from '../lib/editStateReset';
+import { dataReplaced, scansHoldingUnrecordedEdits } from '../state/unrecordedEdits';
 import { askToReplace, confirmReplaceInFolder } from '../lib/confirmReplace';
 import { commitStoredPose, composeCloudPose, hasStoredPose, movedGroundZ, poseMatrixOf, poseToMatrix, transformAabbByMatrix, transformBoundsAabb, transformGroundZ, transformPoint } from '../lib/octreePoseCompose';
 import { type AffineDelta, IDENTITY_DELTA, conjugateByShift, isIdentityDelta, isUniformScale, rotationQuat, toRowMajor, transformNormalFields, transformScanParamsToWorld, worldToStoredMatrix } from '../lib/affineDelta';
@@ -3929,13 +3930,40 @@ export default function PointCloudViewer({
   const handleUndo = useCallback(() => {
     const go = () => {
       isUndoingRef.current = true;
-      const tx = sceneRef.current?.state.past[sceneRef.current.state.past.length - 1];
+      const state = sceneRef.current?.state;
+      const tx = state?.past[state.past.length - 1];
+      const kept = scansHoldingUnrecordedEdits(tx, state?.scans ?? []);
+      if (tx && kept.length > 0) {
+        // This step can no longer be undone without losing work, so it leaves the
+        // history and the one before it is next.
+        scene.boundary(tx.actions.map(a => a.id));
+        showToast({
+          type: 'info',
+          title: 'Nothing was undone',
+          message: `${kept.map(scanDisplayName).slice(0, 3).join(', ')}`
+            + `${kept.length > 3 ? ` and ${kept.length - 3} more` : ''} changed since being added in a way undo `
+            + `can't reverse. To remove ${kept.length === 1 ? 'it' : 'them'}, use Delete.`,
+        });
+        setTimeout(() => { isUndoingRef.current = false; }, 0);
+        return;
+      }
       scene.undo();
       syncSessionEditsRef.current(tx, 'undo');
       setTimeout(() => { isUndoingRef.current = false; }, 0);
     };
     if (labelQueue.pending() > 0) void labelQueue.idle().then(go); else go();
   }, [scene, labelQueue]);
+
+  // An erase can be undone only while the octree on screen still holds the erased
+  // points and the session still has the step. Anything that replaces the cloud's data
+  // (a display rebuild, a segmentation, a label bake) may end either, so the steps go.
+  const lastDataRef = useRef(new Map<string, PointCloudEntry['data']>());
+  useEffect(() => {
+    const seen = lastDataRef.current;
+    const ended = clouds.filter(c => seen.has(c.id) && dataReplaced(seen.get(c.id), c.data)).map(c => c.id);
+    lastDataRef.current = new Map(clouds.map(c => [c.id, c.data]));
+    if (ended.length > 0) sceneRef.current?.dispatch({ c: 'forgetErases', ids: ended, which: 'all' });
+  }, [clouds]);
 
   // Redo
   const handleRedo = useCallback(() => {
@@ -5761,6 +5789,8 @@ export default function PointCloudViewer({
       };
       const emptied: PointCloudEntry[] = [];
       const failures: string[] = [];
+      // One stroke is one undo step, however many clouds it cut.
+      const steps: SceneAction[] = [];
       for (const cloud of targets) {
         const sessionId = cloud.data.octree?.sessionId;
         if (!sessionId) { failures.push(cloud.data.fileName || cloud.id); continue; }
@@ -5784,17 +5814,16 @@ export default function PointCloudViewer({
         // KEEP the committed delete in edit-state so the persistent clip-volume
         // preview hides the erased points (finishUp / undo manage the stack),
         // and record the backend-reported count so the scan row drops now.
-        setEditStates(prev => {
-          const next = new Map(prev);
-          const kept = committedEditState(next.get(cloud.id), { keepDeletionMasks: true });
-          next.set(cloud.id, {
-            ...kept,
-            pendingDeletes: [...(kept.pendingDeletes ?? []), deleteRegion],
-            pendingDeletedCount: deletedCount,
-          });
-          return next;
-        });
+        const before = committedEditState(editStatesRef.current.get(cloud.id), { keepDeletionMasks: true });
+        const after: CloudEditState = {
+          ...before,
+          pendingDeletes: [...(before.pendingDeletes ?? []), deleteRegion],
+          pendingDeletedCount: deletedCount,
+        };
+        steps.push({ t: 'maskEdit', id: cloud.id, before, after });
+        setEditStates(prev => new Map(prev).set(cloud.id, after));
       }
+      if (steps.length > 0) scene.commit({ label: 'erase points', actions: steps });
       if (failures.length > 0) {
         showToast({ title: `Erase failed for ${failures.join(', ')}`, type: 'error' });
       }
@@ -6283,10 +6312,10 @@ export default function PointCloudViewer({
 
         if (op.op === 'resetDeletes') {
           void resetCloudEdits(sessionId, op.keep)
-            .then((r) => {
-              setDeletedCount(r.pending_deleted_count ?? r.deleted_count);
-              octreeRefreshQueueRef.current?.enqueue(op.cloudId, sessionId);
-            })
+            // No octree refresh: the octree still holds the erased points, only
+            // masked, so dropping the stroke shows them. A refresh would also END
+            // the erase history, leaving the strokes before this one stuck.
+            .then((r) => setDeletedCount(r.pending_deleted_count ?? r.deleted_count))
             .catch(fail);
         } else if (op.op === 'redoDeletes') {
           void (async () => {
@@ -6298,7 +6327,6 @@ export default function PointCloudViewer({
               last = await deleteCloudRegion(sessionId, region as CropOctreeRegion);
             }
             if (last) setDeletedCount(last.pending_deleted_count ?? last.deleted_count);
-            octreeRefreshQueueRef.current?.enqueue(op.cloudId, sessionId);
           })().catch(fail);
         } else {
           const apply = (res: { class_counts: Record<string, number> }) => {
@@ -28648,7 +28676,17 @@ export default function PointCloudViewer({
             onUndoPending={async () => {
               // Undo the most recent committed delete on each checked cloud:
               // recompute the backend mask from the shortened stack, and drop it
-              // from the local stack so the GPU preview updates.
+              // from the local stack so the GPU preview updates. When that is also
+              // the last step in the history, undo that step, so it can be redone.
+              const past = sceneRef.current?.state.past ?? [];
+              const last = past[past.length - 1];
+              const ids = new Set(pendingTargets.map(c => c.id));
+              if (last && last.actions.length === ids.size
+                  && last.actions.every(a => a.t === 'maskEdit' && ids.has(a.id)
+                    && (a.after.pendingDeletes?.length ?? 0) > (a.before.pendingDeletes?.length ?? 0))) {
+                handleUndo();
+                return;
+              }
               for (const c of pendingTargets) {
                 const oct = c.data.octree;
                 if (!oct?.sessionId) continue;
@@ -28666,6 +28704,7 @@ export default function PointCloudViewer({
                     });
                     return next;
                   });
+                  scene.dispatch({ c: 'forgetErases', ids: [c.id], which: 'last' });
                 } catch (err) {
                   showToast({ title: `Undo failed: ${err instanceof Error ? err.message : String(err)}`, type: 'error' });
                 }

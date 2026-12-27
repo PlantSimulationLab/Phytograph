@@ -297,8 +297,10 @@ erase/crop edits, stitching, and renaming/recoloring. Deleting several selected
 objects undoes in a single step. View settings (visibility, color mode, point
 size, camera) are not undoable. A few destructive operations that rewrite point
 data or recreate a backend session — baking edits, segmentation, ICP
-registration, and plant morph/age changes — are one-way: instead of being
-reversible they clear the undo history for the affected object.
+registration, and plant morph/age changes — are one-way: they can't be undone,
+and neither can the edits made to that object before them. If the next step back
+would remove a cloud that holds such work (undoing its import, say), Phytograph
+keeps the cloud and says so. Delete it if you do want it gone.
 
 ## What's next
 

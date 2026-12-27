@@ -591,7 +591,8 @@ behind a surface. Because deletes are masked (not yet written to a new
 octree), they're cheap and reversible:
 
 - **Undo last deletion** restores the most recent erase (on each checked
-  cloud that has one).
+  cloud that has one). <kbd>⌘/Ctrl</kbd>+<kbd>Z</kbd> does the same, one erase
+  at a time, and <kbd>⌘/Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> redoes it.
 - **Permanently apply deletions** bakes the survivors of every checked cloud
   into a fresh octree, one cloud after another —
   the one slower step, and the point at which the deletions become permanent
