@@ -88,7 +88,8 @@ class StreamedBeams:
             raise
 
     def _add_scan(self, sid: int, scan) -> None:
-        skip = self._dropped | ({"timestamp"} if self._untimed[sid] else set())
+        # Both, always: `target_index` without times counts a pulse's returns twice.
+        skip = self._dropped | ({"timestamp", "target_index"} if self._untimed[sid] else set())
         names, columns = self._pick(scan, [n for n in self._inversion_labels if n not in skip])
         n = len(scan["xyz"])
         if "timestamp" in names:

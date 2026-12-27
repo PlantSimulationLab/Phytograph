@@ -1587,6 +1587,46 @@ def _multi_session_request(session_id: str):
 
 
 
+@pytest.mark.skipif(not os.path.isfile(_MULTI_XYZ),
+                    reason="multi-return leafcube fixture not present")
+class TestReturnsWithNoTime:
+    """One blank GPS time used to make the whole scan untimed while `target_count`
+    still said each pulse's other returns were missing: LAD 2.24 read 0.71, with only
+    a message saying the crop had not biased it."""
+
+    @pytest.fixture(params=[0, 1], ids=["numbered-from-0", "numbered-from-1"])
+    def scan(self, request, tmp_path):
+        pytest.importorskip("pyhelios")
+        sess = _build_multi_session(tmp_path, "untimed")
+        _backfill_session("untimed")
+        if request.param:
+            sess.extras["target_index"] = np.asarray(sess.extras["target_index"]) + 1
+        yield sess
+        main._cloud_sessions.pop("untimed", None)
+
+    @pytest.mark.parametrize("stream", ["1", "0"])
+    @pytest.mark.parametrize("missing", [1, 1000])
+    def test_a_few_missing_times_barely_move_the_result(self, scan, monkeypatch, missing, stream):
+        monkeypatch.setenv("PHYTOGRAPH_LAD_STREAM", stream)
+        whole = main._do_lad_computation(_multi_session_request("untimed"))
+        assert not [w for w in whole["warnings"] if "with no time" in w]
+        times = np.array(scan.timestamps)
+        times[np.random.default_rng(0).choice(len(times), missing, False)] = np.nan
+        scan.timestamps = times
+        index_before = np.array(scan.extras["target_index"])
+        r = main._do_lad_computation(_multi_session_request("untimed"))
+        assert r["success"] is True, r.get("error")
+        assert r["return_mode"] == "multi"
+        assert r["cells"][0]["lad"] == pytest.approx(
+            whole["cells"][0]["lad"], rel=0.005 if missing == 1 else 0.08)
+        note, = [w for w in r["warnings"] if "with no time" in w]
+        assert f"{missing:,} of {len(times):,}" in note
+        assert ("less certain" in note) == (missing == 1000)
+        # The cloud itself is read, never changed.
+        np.testing.assert_array_equal(scan.extras["target_index"], index_before)
+        assert int(np.isnan(scan.timestamps).sum()) == missing
+
+
 class TestMultiReturnImportColumnMapping:
     """Regression guard for the import-wizard losing the per-pulse multi-return
     columns.
@@ -2751,3 +2791,48 @@ class TestLADAuthoritativeOffsets:
         result = main._do_lad_computation(req)
         assert result["success"] is False
         assert "no valid columns" in result["error"].lower()
+
+
+def _leafcube_entry(sid, *, misses=True, timed=False, shift=None, label=None):
+    """The single-return leaf cube as a session, stored under `shift`."""
+    d = np.loadtxt(_FIXTURE_XYZ)
+    d = d if misses else d[d[:, 3] == 0]
+    move = np.zeros(3) if shift is None else np.asarray(shift, float)
+    main._cloud_sessions[sid] = main.CloudSession(
+        session_id=sid, source_path="", ascii_format=None, column_plan=None,
+        positions=d[:, :3] - move, colors=None, intensity=None,
+        extras={"is_miss": d[:, 3].astype(np.uint8)} if misses else {}, extra_dims_meta=[],
+        timestamps=np.arange(len(d)) * 1e-5 if timed else None,
+        deleted=np.zeros(len(d), bool), deleted_history=[], octree_cache_id=None,
+        created_at=0.0, world_shift=None if shift is None else move)
+    return main.HeliosScanEntry(
+        session_id=sid, label=label or sid, origin=(np.array([-5.0, 0.0, 0.5]) - move).tolist(),
+        n_theta=2600, n_phi=5200, theta_min=0, theta_max=180, phi_min=0, phi_max=360,
+        return_type="single")
+
+
+@pytest.fixture
+def drop_sessions():
+    before = set(main._cloud_sessions)
+    yield
+    for sid in set(main._cloud_sessions) - before:
+        main._cloud_sessions.pop(sid)
+
+
+def _two_scan_lad(a, b):
+    return main._do_lad_computation(main.LADComputeRequest(
+        scans=[a, b], grid=main.HeliosGrid(center=[0, 0, 0.5], size=[1, 1, 1], nx=1, ny=1, nz=1),
+        lmax=0.04, max_aspect_ratio=10, min_voxel_hits=1, gtheta=0.5, gtheta_override=True))
+
+
+@pytest.mark.parametrize("timed", [True, False])
+def test_a_scan_without_misses_is_named_even_beside_one_that_has_them(drop_sessions, timed):
+    """Its times silenced the warning, from when LAD recovered misses itself."""
+    pytest.importorskip("pyhelios")
+    r = _two_scan_lad(_leafcube_entry("has"), _leafcube_entry("lacks", misses=False, timed=timed))
+    assert r["success"] is True, r.get("error")
+    note, = [w for w in r["warnings"] if "no sky/miss points" in w]
+    assert "'lacks'" in note
+    assert ("Run Backfill Misses" in note) == timed
+    both = _two_scan_lad(_leafcube_entry("has"), _leafcube_entry("has2", timed=timed))
+    assert not [w for w in both["warnings"] if "no sky/miss points" in w]

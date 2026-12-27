@@ -12875,6 +12875,10 @@ def _lad_labels_vals(column_getter, n: int, strip_rounded_timestamps: bool = Fal
     labels, flags = _lad_label_plan(
         lambda c: cols[c] is not None, audit,
         miss is not None and bool(np.any(np.asarray(miss) != 0)), strip_rounded_timestamps)
+    if 'timestamp' in labels:
+        cols = {c: np.asarray(v, dtype=np.float64) for c, v in cols.items() if c in labels}
+        _untimed_returns_as_own_pulses(
+            cols, 0, 0 if 'target_index' not in cols or np.any(cols['target_index'] == 0) else 1)
     vals = (np.column_stack([np.asarray(cols[c], dtype=np.float64) for c in labels])
             if labels else None)
     return labels, vals, flags
@@ -13113,6 +13117,35 @@ def _backfilled_miss_column(backfilled, slug, rows, miss_ts):
     if slug in ('origin_x', 'origin_y', 'origin_z') and backfilled.get("origins") is not None:
         return np.asarray(backfilled["origins"], dtype=np.float64)[rows, 'xyz'.index(slug[-1])]
     return np.zeros(len(rows), np.float64)
+
+
+# Pulse ids for returns with no time, clear of any clock and of the misses' own ids.
+_UNTIMED_SENTINEL_TIMESTAMP_BASE = -2.0e12
+
+
+def _untimed_returns_as_own_pulses(columns: dict, seen: int, first_index: int) -> int:
+    """Make each return without a time (NaN) in `columns` a single-return pulse of its
+    own, in place; returns how many. `seen` counts those before this chunk and
+    `first_index` is what the scan's `target_index` counts from.
+
+    Helios groups returns into pulses by time, and one missing time used to make the
+    whole scan untimed: every return became its own pulse while `target_count` still
+    said its siblings were missing, so Helios placed them beyond the grid as beams
+    that passed through. One blank cell in 9,301 rows turned LAD 2.24 into 0.71. The
+    return's own index and count go for the same reason: they name siblings nothing
+    can find. Measured against the complete scan, this stays within 8% with a third
+    of the times missing; leaving those returns out drifts to 43% low."""
+    import numpy as np
+    bad = ~np.isfinite(columns['timestamp'])
+    n = int(np.count_nonzero(bad))
+    if n:
+        for label, value in (
+                ('timestamp', _UNTIMED_SENTINEL_TIMESTAMP_BASE - seen - np.arange(n, dtype=np.float64)),
+                ('target_index', first_index), ('target_count', 1)):
+            if label in columns:
+                columns[label] = np.array(columns[label])     # the source may be the session's
+                columns[label][bad] = value
+    return n
 
 
 def _append_backfilled_misses(xyz, dirs, labels, vals, flags, backfilled):
@@ -13385,6 +13418,12 @@ class _LadScanReader:
         self.labels, self.flags = _lad_label_plan(
             lambda c: has_wood if c == WOOD_CLASS_SLUG else c in rows,
             audit, has_misses, strip_rounded_timestamps)
+        self._first_index = 0
+        self.untimed_returns = untimed = 0 if 'timestamp' not in self.labels else sum(
+            int(np.count_nonzero(~np.isfinite(t))) for t in self._row_times())
+        if untimed and 'target_index' in self.labels:
+            self._first_index = 0 if any(
+                np.any(c.column('target_index') == 0) for c in rows.chunks()) else 1
         self._buffer, self._miss_rows, self._miss_ts = None, np.empty(0, np.int64), None
         if (backfilled is not None and backfilled.get("positions") is not None
                 and len(backfilled["positions"]) > 0):
@@ -13504,6 +13543,7 @@ class _LadScanReader:
                 columns[name] = origins[:, k]
             return xyz, _directions_from_origin(xyz, origins), columns, origins
 
+        untimed = 0
         for chunk in self.rows.chunks():
             columns = {}
             for c in own_labels:
@@ -13515,6 +13555,8 @@ class _LadScanReader:
                 columns[c] = np.zeros(len(chunk)) if values is None else values
             if 'timestamp' in columns:
                 columns['timestamp'] = np.asarray(columns['timestamp'], dtype=np.float64)
+                if self.untimed_returns:
+                    untimed += _untimed_returns_as_own_pulses(columns, untimed, self._first_index)
             xyz = chunk.xyz()
             # A static scan's directions are taken before the shift. The buffer's misses
             # bring their own, which a moved cloud's positions no longer reproduce.
@@ -14798,6 +14840,14 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
                 scan_flags.get("pulse_audit"),
                 f"Scan '{getattr(scan_entry, 'label', None) or os.path.basename(scan_entry.file_path or '') or scan_idx + 1}'",
                 at_import=False, stripped=bool(scan_flags.get("timestamps_stripped"))))
+            if reader.untimed_returns:
+                _n = reader.untimed_returns
+                warnings.append(
+                    f"Scan '{getattr(scan_entry, 'label', None) or os.path.basename(scan_entry.file_path or '') or scan_idx + 1}' "
+                    f"has {_n:,} of {reader.rows.count:,} returns with no time. Each was counted "
+                    "as a pulse of its own"
+                    + (", which makes the result less certain." if _n > 0.05 * reader.rows.count
+                       else "."))
 
             # Resolve a per-beam emission origin so the beam-based (Gtheta) inversion
             # can read each beam's own origin (carried as origin_x/y/z, frustum-culled
@@ -14933,13 +14983,19 @@ def _lad_from_beam_store(request: "LADComputeRequest", beams_dir, progress, reus
                     "Misses on the cloud first; LAD without misses cannot count "
                     "beams that hit the sky and is likely to be inaccurate."
                 )
-            elif not scan_flags["has_misses"] and not scan_flags["has_timestamp"]:
+            elif not scan_flags["has_misses"]:
+                # Whether or not it has times: LAD no longer recovers misses itself.
+                # With another scan's misses in the run nothing else stops it, and
+                # one such scan of two read 31% high without a word.
                 warnings.append(
-                    f"Scan '{scan_label}' has no sky/miss points and no timestamp "
-                    "column, so LAD cannot account for beams that hit the sky and is "
-                    "likely to be inaccurate. Re-import a scan that carries miss "
-                    "points (E57 / structured PLY) or a timestamp column so misses "
-                    "can be recovered by gapfilling."
+                    f"Scan '{scan_label}' has no sky/miss points"
+                    + (", so LAD cannot count its beams that hit the sky and will read "
+                       "high. Run Backfill Misses on it first."
+                       if scan_flags["has_timestamp"] else
+                       " and no timestamp column, so LAD cannot account for beams that hit "
+                       "the sky and is likely to be inaccurate. Re-import a scan that "
+                       "carries miss points (E57 / structured PLY) or a timestamp column "
+                       "so misses can be recovered by gapfilling.")
                 )
             # Backfilled misses that predate a later crop. This only survives to
             # here when the crop deleted hits INSIDE the voxel grid (the block
