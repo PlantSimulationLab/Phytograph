@@ -360,3 +360,44 @@ def test_a_small_column_is_still_fetched_whole(client, cache_root, ground_scene)
                        json={"cloth_resolution": 0.1}).json()
     [ov] = body["overlay_columns"]
     assert ov["fetch"] == "whole"
+
+
+def test_applying_deletions_to_a_split_parent_retires_its_children_s_lookups(
+        client, cache_root, ground_scene):
+    """The children are drawn from the parent's octree, looking their class up in the
+    parent's column by row number. Applying the parent's deletions renumbers its rows
+    but kept the column's token, so once a reopened project fetched it again each
+    child was drawn from other points: half plants in the ground cloud."""
+    sid = _create(client, ground_scene)["session_id"]
+    seg = decode_streamed_json(client.post(f"/api/cloud/session/{sid}/segment_ground", json={
+        "cloth_resolution": 0.1, "class_threshold": 0.05}).content)
+    split = decode_streamed_json(client.post(f"/api/cloud/session/{sid}/extract_by_column", json={
+        "slug": "ground_class", "exclude_values": [], "build_children": False}).content)
+    child = split["children"][0]
+    ref, = [c for c in child["overlay_columns"] if c["slug"] == "ground_class"]
+    assert child["drawn_from_parent"] and ref["session_id"] == sid
+
+    def fetch(token):
+        whole = client.get(f"/api/cloud/session/{sid}/column/ground_class", params={"token": token})
+        rows = client.post(f"/api/cloud/session/{sid}/column_rows", content=np.array(
+            [0, 1, 2], "<u4").tobytes(), params={"slugs": "ground_class", "tokens": token})
+        return whole.status_code, rows.status_code
+
+    assert fetch(ref["token"]) == (200, 200)
+    # Nothing deleted: the rows stay where they are, and so does the token.
+    decode_streamed_json(client.post(f"/api/cloud/session/{sid}/bake").content)
+    assert main._cloud_sessions[sid].column_tokens["ground_class"] == ref["token"]
+
+    before = np.array(main._cloud_sessions[sid].extras["ground_class"])
+    x = np.median(main._cloud_sessions[sid].positions[:, 0])
+    client.post(f"/api/cloud/session/{sid}/delete_region", json={"region": {
+        "kind": "box", "min": [-1e6, -1e6, -1e6], "max": [float(x), 1e6, 1e6]}})
+    decode_streamed_json(client.post(f"/api/cloud/session/{sid}/bake").content)
+    after = main._cloud_sessions[sid]
+    assert 0 < len(after.positions) < len(before)
+    assert not np.array_equal(after.extras["ground_class"], before[:len(after.positions)])
+    assert fetch(ref["token"]) == (409, 409)
+    # The parent's own display still resolves its columns.
+    assert client.get(f"/api/cloud/session/{sid}/column/ground_class",
+                      params={"token": after.column_tokens["ground_class"]}).status_code == 200
+    assert all(after.column_tokens[s] == t for s, t in after.overlay_columns.items())

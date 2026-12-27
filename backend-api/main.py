@@ -43003,8 +43003,25 @@ def _do_bake_cloud_session(session_id: str, progress=None, compact: bool = True)
         remaining = _compact_baked_session(sess, cache_key, built_mask, built_gen)
         with _cloud_session_lock:
             _prune_overlay_locked(sess, built_tokens)
+            if built_mask.any():
+                _retoken_columns_locked(sess)
 
     return _finish_bake(sess, session_id, remaining, cache_key, cache_dir, meta)
+
+
+def _retoken_columns_locked(sess: "CloudSession") -> None:
+    """Give every column a new token, because the session's ROWS were renumbered.
+
+    A token stands for "these values, in this row order". A split child is drawn from
+    its parent's octree by looking its class up in the parent's column by row number,
+    so after the parent's rows were compacted the same token returned values for other
+    points: once the project was reopened, a ground cloud showed half plants. A stale
+    token gets a 409, which the renderer answers by building the child an octree from
+    the child's own session. Caller holds the lock."""
+    for slug in sess.extras:
+        sess.column_tokens[slug] = uuid.uuid4().hex[:12]
+    for slug in sess.overlay_columns:
+        sess.overlay_columns[slug] = sess.column_tokens.get(slug, "")
 
 
 def _compact_baked_session(sess: "CloudSession", cache_key: str,
