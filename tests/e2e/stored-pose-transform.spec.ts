@@ -240,6 +240,13 @@ test.describe('stored-pose transform', () => {
     // once instead of twice. Polled rather than asserted immediately: that is
     // the whole point, the apply no longer waits for it.
     await expect(row()).not.toHaveAttribute('data-octree-cache-id', before!, { timeout: 240_000 });
+    // The row's id changes in the same commit that registers the new octree, a
+    // frame before the sampler can see it. Stop only once it has, or a slow
+    // machine ends the recording just short of the handover.
+    await expect.poll(
+      () => page.evaluate((old) => (window as any).__cropPoses.some(([id]: [string]) => id !== old), before),
+      { timeout: 15_000, message: 'the handover was never sampled' },
+    ).toBe(true);
     const poses: [string, number[]][] = await page.evaluate(() => {
       cancelAnimationFrame((window as any).__cropPoseTimer);
       return (window as any).__cropPoses;

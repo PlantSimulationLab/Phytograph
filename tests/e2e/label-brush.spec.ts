@@ -212,18 +212,42 @@ test('the cursor follows the pointer, and the wheel resizes it in place', async 
 
   // Now hold the pointer still and scroll. No mouse.move between the readings —
   // that is the whole point.
+  //
+  // The other Playwright worker shares this display, and on Linux its app opening
+  // or closing a window can take the pointer off this one. The brush then hides
+  // its cursor, correctly, and only a mouse move brings it back. So count real
+  // leaves and take the reading again after one. A radius that does not follow
+  // the wheel with the pointer still on the canvas fails, with no second try.
+  await canvas.evaluate((el) => {
+    (window as any).__canvasLeaves = 0;
+    el.addEventListener('mouseleave', (e) => {
+      const to = (e as MouseEvent).relatedTarget as Node | null;
+      if (!(to && el.contains(to))) (window as any).__canvasLeaves++;
+    });
+  });
   const sizeEl = page.getByTestId('label-brush-size');
-  const beforePx = Number(await sizeEl.getAttribute('data-brush-px'));
-  const before = (await page.evaluate(() => (globalThis as any).__labelBrushCursor)).r;
-  for (let i = 0; i < 6; i++) await page.mouse.wheel(0, -100);
-  await expect.poll(async () => Number(await sizeEl.getAttribute('data-brush-px')),
-    { timeout: 10_000 }).toBeGreaterThan(beforePx);
-  // The SPHERE, not just the readout: the radius the viewer is drawing has to
-  // track the pixel size it was told about.
-  await expect.poll(
-    () => page.evaluate(() => (globalThis as any).__labelBrushCursor?.r ?? 0),
-    { timeout: 10_000, message: 'the drawn radius never followed the wheel' },
-  ).toBeGreaterThan(before * 1.2);
+  for (let attempt = 1; ; attempt++) {
+    await page.evaluate(() => { (window as any).__canvasLeaves = 0; });
+    if (attempt > 1) await cursorAt(page, b.x + b.width * 0.52, cy);
+    const beforePx = Number(await sizeEl.getAttribute('data-brush-px'));
+    const before = await page.evaluate(() => (globalThis as any).__labelBrushCursor?.r ?? 0);
+    for (let i = 0; i < 6; i++) await page.mouse.wheel(0, -100);
+    await expect.poll(async () => Number(await sizeEl.getAttribute('data-brush-px')),
+      { timeout: 10_000 }).toBeGreaterThan(beforePx);
+    // The SPHERE, not just the readout: the radius the viewer is drawing has to
+    // track the pixel size it was told about.
+    let outcome = '';
+    await expect.poll(async () => {
+      const { r, leaves } = await page.evaluate(() => ({
+        r: (globalThis as any).__labelBrushCursor?.r ?? 0,
+        leaves: (window as any).__canvasLeaves as number,
+      }));
+      outcome = before > 0 && r > before * 1.2 ? 'followed' : leaves > 0 ? 'pointer taken' : '';
+      return outcome;
+    }, { timeout: 10_000, message: 'the drawn radius never followed the wheel' }).not.toBe('');
+    if (outcome === 'followed') break;
+    expect(attempt, 'the pointer was taken off the canvas on every attempt').toBeLessThan(3);
+  }
 });
 
 test('a drag paints, and does not sweep the whole cloud', async () => {

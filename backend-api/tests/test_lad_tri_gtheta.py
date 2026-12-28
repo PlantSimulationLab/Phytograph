@@ -139,8 +139,11 @@ def test_fitted_share_is_the_unmeshable_fraction():
 def test_streaming_in_chunks_gives_the_same_answer():
     cv = _canopy("spherical", n=3000)
     a, b = _correct(cv, chunks=1), _correct(cv, chunks=7)
-    np.testing.assert_allclose(a.gtheta, b.gtheta, rtol=1e-9)
-    np.testing.assert_allclose(a.fitted_share, b.fitted_share, rtol=1e-9)
+    # The same answer to float32, not bit for bit: chunking reorders the sums, the
+    # optimizer turns that into ~4e-7 on the fitted parameters, and G is evaluated in
+    # float32. Measured up to 1.2e-7 over 2-41 chunks; which counts show it varies by CPU.
+    np.testing.assert_allclose(a.gtheta, b.gtheta, rtol=1e-6)
+    np.testing.assert_allclose(a.fitted_share, b.fitted_share, rtol=1e-6)
 
 
 def test_is_deterministic():

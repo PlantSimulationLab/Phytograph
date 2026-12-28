@@ -328,9 +328,12 @@ def test_plain_icp_fails_on_real_multiview_scans(scanned_canopy):
     """Guard on the PREMISE, part 2 — the case that actually justifies this work.
 
     Two REAL scanner positions sample different surfaces of the same canopy, so
-    no exact correspondence exists. Measured against the current implementation:
-    plain ICP returns fitness=0.0 on these pairs and leaves a large pose error,
-    including on views that are already correctly co-registered.
+    no exact correspondence exists. Measured over 21 canopies, plain ICP leaves
+    3.5-58 deg and 0.22-3.8 m of pose error.
+
+    The bar is what counts as registered at all, well under the best of those.
+    It was 5 deg / 1 m, inside the spread, so about 1 canopy in 20 failed here
+    by chance (the canopy is not reproducible, see the fixture).
 
     If this ever starts passing, plain ICP has genuinely improved and the coarse
     stage's justification should be re-examined rather than assumed."""
@@ -344,7 +347,7 @@ def test_plain_icp_fails_on_real_multiview_scans(scanned_canopy):
     ), progress=None)
 
     rot_err, trans_err = _pose_error(icp["transformation_matrix"], applied)
-    assert rot_err > 5.0 or trans_err > 1.0, (
+    assert rot_err > 2.0 or trans_err > 0.15, (
         f"plain ICP now registers real multi-view scans ({rot_err:.2f}°, "
         f"{trans_err:.3f} m) — re-check whether the coarse stage is still needed")
 
