@@ -44,7 +44,20 @@ export async function resetToFreshScene(app: ElectronApplication, page: Page): P
     await sendNew();
     return dialog.isVisible();
   }, { intervals: [250, 500, 1000, 1000, 2000], timeout: 30_000 }).toBe(true);
+  const old = await page.evaluateHandle(() => ({
+    canvas: document.querySelector('canvas'), hook: (window as any).__orientToAxis,
+  }));
   await page.getByTestId('new-confirm-clear').click();
+
+  // The scene that was just cleared may have been empty already, in which case the
+  // checks below pass before anything has happened. A test that then clears the
+  // scene again unmounts a 3D view that is still starting up, and that view is
+  // never cleaned up. So wait for the old view to go and the new one to be live.
+  await page.waitForFunction((o) => {
+    const hook = (window as any).__orientToAxis;
+    return !o.canvas?.isConnected && typeof hook === 'function' && hook !== o.hook;
+  }, old, { timeout: 20_000 });
+  await old.dispose();
 
   // Back to the fresh empty state: hint visible, zero layer rows of any kind.
   await expect(page.getByTestId('empty-viewer-hint')).toBeVisible({ timeout: 20_000 });
