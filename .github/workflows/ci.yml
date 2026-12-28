@@ -136,7 +136,9 @@ jobs:
   # --------------------------------------------------------------------------
   pytest:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    # Setup ~10 min, backend suite ~36, client suite ~5. At 45 the job was cut off
+    # at 99%, which also swallowed the tracebacks of the tests that had failed.
+    timeout-minutes: 75
     env:
       # build-potree-converter.mjs fetches upstream PR #686 via the GH API.
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
