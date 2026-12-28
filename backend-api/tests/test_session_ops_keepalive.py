@@ -179,9 +179,35 @@ def test_a_split_that_fails_after_its_commit_is_undone(isolated, monkeypatch):
     monkeypatch.setattr(main, "_session_rebuild", fail_on_first)
     with pytest.raises(RuntimeError, match="converter exploded"):
         main.session_split(sid, main.SessionSplitRequest(**HALF))
-    assert calls and calls[0] != sid, "the leftover was never built: the split did nothing"
+    assert any(c != sid for c in calls), "the leftover was never built: the split did nothing"
     assert _survivors(sid) == whole, "the parent did not get its points back"
     assert set(main._cloud_sessions) == before_sessions, "the leftover session was left behind"
+
+
+@pytest.mark.parametrize("failing", ["leftover", "parent"])
+def test_a_split_builds_both_halves_at_once_and_reports_the_real_failure(isolated, monkeypatch, failing):
+    """The halves are converted side by side. When one fails, the other is told to
+    stop, the split is undone only after it HAS stopped, and the error raised is the
+    failure, not the cancellation it caused."""
+    sid = _cloud("a")
+    whole, before = _survivors(sid), set(main._cloud_sessions)
+    together, ended = threading.Barrier(2, timeout=10), []
+
+    def build(sess, *a, cancel_event=None, **k):
+        together.wait()     # breaks unless both builds are running at the same time
+        if (sess.session_id == sid) == (failing == "parent"):
+            raise RuntimeError("converter exploded")
+        stopped = cancel_event.wait(10)
+        time.sleep(0.2)     # a converter takes a moment to die
+        ended.append((stopped, _survivors(sid)))
+        raise RuntimeError("canceled")
+
+    monkeypatch.setattr(main, "_session_rebuild", build)
+    with pytest.raises(RuntimeError, match="converter exploded"):
+        main.session_split(sid, main.SessionSplitRequest(**HALF))
+    assert ended and ended[0][0], "the other build was left running"
+    assert ended[0][1] < whole, "the split was undone while a build was still reading it"
+    assert _survivors(sid) == whole and set(main._cloud_sessions) == before
 
 
 def test_an_undone_split_gives_back_the_undo_state_it_ended(isolated, monkeypatch):
