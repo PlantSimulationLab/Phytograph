@@ -3,7 +3,7 @@ import * as THREE from 'three';
 
 import {
   bakeResidualIntoMeshData, bakeTransformIntoMeshData, composeMeshDelta, forEachWorldVertex, matrix4FromRowMajor, meshWorldMatrix,
-  meshWorldVertices, polarRotation,
+  meshWorldBox, meshWorldVertices, polarRotation,
 } from './meshTransform';
 import { poseToMatrix } from './octreePoseCompose';
 import type { MeshData } from './pointCloudTypes';
@@ -12,6 +12,58 @@ function close(a: ArrayLike<number>, b: ArrayLike<number>, digits = 6) {
   expect(a.length).toBe(b.length);
   for (let i = 0; i < a.length; i++) expect(a[i]).toBeCloseTo(b[i], digits);
 }
+
+describe('meshWorldBox', () => {
+  const at = (x: number, y: number, z: number) => ({ x, y, z });
+  // Counts reads, so "no vertices were read" is measured rather than assumed.
+  const counted = (values: number[]) => {
+    const state = { reads: 0 };
+    const v = new Proxy(values, { get: (t, k) => {
+      if (typeof k === 'string' && /^\d+$/.test(k)) state.reads++;
+      return Reflect.get(t, k);
+    } });
+    return { v, state };
+  };
+  const TRI = [0, 0, 0, 2, 0, 1, 0, 3, -1];
+  const brute = (p: ReturnType<typeof at>, r: ReturnType<typeof at>, s: ReturnType<typeof at>) => {
+    const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+    forEachWorldVertex(TRI, 3, meshWorldMatrix(p, r, s), (...w) => {
+      for (let k = 0; k < 3; k++) { min[k] = Math.min(min[k], w[k]); max[k] = Math.max(max[k], w[k]); }
+    });
+    return { min, max };
+  };
+
+  it('is the box of the drawn vertices after every kind of change', () => {
+    const { v } = counted(TRI);
+    const steps: Array<[ReturnType<typeof at>, ReturnType<typeof at>, ReturnType<typeof at>]> = [
+      [at(0, 0, 0), at(0, 0, 0), at(1, 1, 1)], [at(5, -6, 7), at(0, 0, 0), at(1, 1, 1)],
+      [at(5, -6, 7), at(30, 40, 50), at(1, 1, 1)], [at(1, 2, 3), at(30, 40, 50), at(2, 0.5, -1)],
+      [at(0, 0, 0), at(0, 0, 0), at(1, 1, 1)],
+    ];
+    for (const [p, r, s] of steps) {
+      const box = meshWorldBox(v, 3, p, r, s)!;
+      close(box.min, brute(p, r, s).min);
+      close(box.max, brute(p, r, s).max);
+    }
+  });
+
+  it('reads no vertices when only the position changes', () => {
+    const { v, state } = counted(TRI);
+    meshWorldBox(v, 3, at(0, 0, 0), at(10, 0, 0), at(1, 1, 1));
+    expect(state.reads).toBeGreaterThan(0);
+    state.reads = 0;
+    for (let i = 0; i < 50; i++) meshWorldBox(v, 3, at(i, 0, 0), at(10, 0, 0), at(1, 1, 1));
+    expect(state.reads).toBe(0);
+  });
+
+  it('hands out a box the caller may change, and null for an empty mesh', () => {
+    const { v } = counted(TRI);
+    const args = [v, 3, at(0, 0, 0), at(0, 0, 0), at(1, 1, 1)] as const;
+    meshWorldBox(...args)!.min[0] = -999;
+    expect(meshWorldBox(...args)!.min[0]).toBe(0);
+    expect(meshWorldBox([], 0, at(0, 0, 0), at(0, 0, 0), at(1, 1, 1))).toBeNull();
+  });
+});
 
 describe('meshWorldMatrix', () => {
   it('matches the matrix three.js draws a mesh group with', () => {

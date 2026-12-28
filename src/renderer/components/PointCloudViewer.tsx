@@ -16,7 +16,7 @@ import { askToReplace, confirmReplaceInFolder } from '../lib/confirmReplace';
 import { commitStoredPose, composeCloudPose, hasStoredPose, movedGroundZ, poseMatrixOf, poseToMatrix, transformAabbByMatrix, transformBoundsAabb, transformGroundZ, transformPoint } from '../lib/octreePoseCompose';
 import { type AffineDelta, IDENTITY_DELTA, conjugateByShift, isIdentityDelta, isUniformScale, rotationQuat, toRowMajor, transformNormalFields, transformScanParamsToWorld, worldToStoredMatrix } from '../lib/affineDelta';
 import { diffTargets, exclusiveFlatTargets, idsOfKind, parseTargetKey, pruneTargets, seedFromSelection, seedTransformTargets, targetKey, transformPickerItems } from '../lib/transformTargets';
-import { bakeResidualIntoMeshData, bakeTransformIntoMeshData, composeMeshDelta, forEachWorldVertex, matrix4FromRowMajor, meshWorldMatrix, meshWorldVertices } from '../lib/meshTransform';
+import { bakeResidualIntoMeshData, bakeTransformIntoMeshData, composeMeshDelta, forEachWorldVertex, matrix4FromRowMajor, meshWorldBox, meshWorldMatrix, meshWorldVertices } from '../lib/meshTransform';
 import { mergeMeshData, mergedMeshName, meshMergeBlockReason, meshMergeSetBlockReason } from '../lib/meshMerge';
 import { countMask, cropMeshEntry, meshCropBlockReason, meshTriangleRegionMask, meshWorldBounds, subsetMaterials, subsetMeshData } from '../lib/meshCrop';
 import { groupDisplayColor, groupLocalCentroid, groupTriangleMask, hasGroups, intersectTriangleMasks, recolorGroups, remapHiddenGroups, splitGroups, transformGroups, visibleTriangleMask } from '../lib/meshGroups';
@@ -9597,16 +9597,8 @@ export default function PointCloudViewer({
       const pos = meshPositions.get(mesh.id) || { x: 0, y: 0, z: 0 };
       const scl = meshScales.get(mesh.id) || { x: 1, y: 1, z: 1 };
       const rot = meshRotations.get(mesh.id) || { x: 0, y: 0, z: 0 };
-      const b: TupleBox = { min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] };
-      forEachWorldVertex(vertices, vertexCount, meshWorldMatrix(pos, rot, scl), (wx, wy, wz) => {
-        b.min[0] = Math.min(b.min[0], wx);
-        b.min[1] = Math.min(b.min[1], wy);
-        b.min[2] = Math.min(b.min[2], wz);
-        b.max[0] = Math.max(b.max[0], wx);
-        b.max[1] = Math.max(b.max[1], wy);
-        b.max[2] = Math.max(b.max[2], wz);
-      });
-      if (!isFinite(b.min[0])) continue;
+      const b = meshWorldBox(vertices, vertexCount, pos, rot, scl);  // cached: this runs per drag step
+      if (!b) continue;
       min.x = Math.min(min.x, b.min[0]); max.x = Math.max(max.x, b.max[0]);
       min.y = Math.min(min.y, b.min[1]); max.y = Math.max(max.y, b.max[1]);
       min.z = Math.min(min.z, b.min[2]); max.z = Math.max(max.z, b.max[2]);

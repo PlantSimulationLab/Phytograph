@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 
+import type { TupleBox } from './cameraScale';
 import type { MeshData } from './pointCloudTypes';
 
 type Vec3 = { x: number; y: number; z: number };
@@ -46,6 +47,43 @@ export function forEachWorldVertex(
       i,
     );
   }
+}
+
+// The box of a vertex array under a rotation and scale, BEFORE translation.
+// Keyed on the array itself: vertices are filled when created and replaced, never
+// edited in place, so a new shape is a new key.
+const linearBoxes = new WeakMap<object, { key: string; box: TupleBox }>();
+
+/**
+ * A mesh's world-space bounding box; null when it has no finite vertex.
+ *
+ * The scene bounds ask for this on every step of any drag, for every visible mesh,
+ * and a pass over 5 M vertices is ~45 ms. So the last answer is kept per vertex
+ * array, without the translation, which only shifts the box: dragging a cloud or
+ * moving a mesh reads no vertices. Turning or resizing a mesh still does.
+ */
+export function meshWorldBox(
+  vertices: ArrayLike<number> & object, vertexCount: number,
+  position: Vec3, rotationDeg: Vec3, scale: Vec3,
+): TupleBox | null {
+  const key = [vertexCount, rotationDeg.x, rotationDeg.y, rotationDeg.z, scale.x, scale.y, scale.z].join();
+  let box = linearBoxes.get(vertices);
+  if (box?.key !== key) {
+    const min: [number, number, number] = [Infinity, Infinity, Infinity];
+    const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+    forEachWorldVertex(vertices, vertexCount, meshWorldMatrix({ x: 0, y: 0, z: 0 }, rotationDeg, scale), (x, y, z) => {
+      min[0] = Math.min(min[0], x); min[1] = Math.min(min[1], y); min[2] = Math.min(min[2], z);
+      max[0] = Math.max(max[0], x); max[1] = Math.max(max[1], y); max[2] = Math.max(max[2], z);
+    });
+    box = { key, box: { min, max } };
+    linearBoxes.set(vertices, box);
+  }
+  const { min, max } = box!.box;
+  if (!isFinite(min[0])) return null;
+  return {
+    min: [min[0] + position.x, min[1] + position.y, min[2] + position.z],
+    max: [max[0] + position.x, max[1] + position.y, max[2] + position.z],
+  };
 }
 
 /**
