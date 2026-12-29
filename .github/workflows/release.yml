@@ -263,17 +263,13 @@ jobs:
           set -euo pipefail
           brew install xerces-c swig
           # pye57's setup.py hardcodes the xerces-c SONAME it copies into the
-          # wheel — `libxerces-c-3.2.dylib`. Homebrew has since moved to
-          # xerces-c 3.3, which installs `libxerces-c-3.3.dylib`, so the build
-          # dies with:
-          #   FileNotFoundError: '/usr/local/lib/libxerces-c-3.2.dylib'
-          # That is upstream version drift, not anything about this repo: it
-          # broke a tag that CI had just proved green. pye57 ships no prebuilt
-          # x86_64 macOS wheel (sdist only, through 0.4.19), so the source build
-          # is unavoidable and we make the installed library answer to the name
-          # pye57 expects. The 3.2 → 3.3 ABI is compatible for the libE57Format
-          # XML surface pye57 uses.
-          # Version-agnostic: link whatever major.minor brew actually installed.
+          # wheel, and which one depends on its version: `libxerces-c-3.2.dylib`
+          # through 0.4.19, `libxerces-c-3.3.dylib` since 0.5/0.6. Homebrew
+          # installs 3.3. pye57 ships no x86_64 macOS wheel, so the source build
+          # is unavoidable, and pye57 is not pinned, so stage BOTH names: the
+          # wrong one missing (FileNotFoundError) or read-only (below) kills the
+          # build. Each has broken a tag that CI had just proved green. The
+          # 3.2 -> 3.3 ABI is compatible for the libE57Format surface pye57 uses.
           real="$(ls /usr/local/lib/libxerces-c-3.*.dylib 2>/dev/null | head -1 || true)"
           if [ -z "$real" ]; then
             echo "xerces-c dylib not found under /usr/local/lib after brew install" >&2
@@ -281,24 +277,31 @@ jobs:
             exit 1
           fi
           echo "xerces-c installed as: $real"
-          # COPY, don't symlink, and make it writable. pye57's setup.py does a
-          # shutil.copy2() of this file into its own source tree; copy2 preserves
-          # the source mode, and Homebrew's dylib is r-xr-xr-x. pip retries
-          # metadata generation, so the second copy hits an unwritable
-          # destination and dies with:
-          #   PermissionError: .../src/pye57/libxerces-c-3.2.dylib
-          # A 0644 copy makes that overwrite succeed.
-          cp -f "$real" /usr/local/lib/libxerces-c-3.2.dylib
-          chmod 0644 /usr/local/lib/libxerces-c-3.2.dylib
           # pye57 also links with `-lxerces-c` and includes /usr/local/include,
           # which on Intel resolve through brew's keg symlinks. `brew install`
           # normally creates them, but link them explicitly so a partially
-          # linked keg can't fail the build after the copy above succeeded.
+          # linked keg can't fail the build. BEFORE the copies: --overwrite
+          # would put brew's read-only symlink back over the 3.3 one.
           brew link --overwrite --force xerces-c || true
+          # COPY, don't symlink, and make it writable. pye57's setup.py does a
+          # shutil.copy2() of this file into its own source tree; copy2 preserves
+          # the source mode, and Homebrew's dylib is r--r--r--. pip runs setup.py
+          # more than once, so the second copy hits an unwritable destination and
+          # dies with:
+          #   PermissionError: .../src/pye57/libxerces-c-3.3.dylib
+          # Staged through a temp file because $real is one of the two names, and
+          # rm'd first so cp replaces brew's symlink instead of following it.
+          staged="$(mktemp)"
+          cp "$real" "$staged"
+          for name in libxerces-c-3.2.dylib libxerces-c-3.3.dylib; do
+            rm -f "/usr/local/lib/$name"
+            cp "$staged" "/usr/local/lib/$name"
+            chmod 0644 "/usr/local/lib/$name"
+          done
           ls -la /usr/local/lib/libxerces-c*.dylib
           test -e /usr/local/include/xercesc/util/XercesVersion.hpp \
             || { echo "xerces headers missing under /usr/local/include" >&2; exit 1; }
-          echo "staged libxerces-c-3.2.dylib from $real"
+          echo "staged libxerces-c-3.2.dylib and -3.3.dylib from $real"
 
       # cut_pursuit_py has NO x86_64 macOS wheel — every macOS wheel it
       # publishes is arm64 — and its 1.0.12 sdist is unusable: upstream's
