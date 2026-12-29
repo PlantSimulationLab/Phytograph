@@ -21,8 +21,8 @@
 //   POTREE_REPO=https://... npm run build:potree-converter   # alternate source repo
 //
 // Prerequisites:
-//   macOS / Linux: cmake, a C++20 compiler, Intel TBB
-//     - macOS: brew install cmake tbb
+//   macOS / Linux: cmake, a C++20 compiler; Linux also needs Intel TBB
+//     - macOS: brew install cmake
 //     - Linux: apt install cmake libtbb-dev patchelf   (patchelf makes the
 //       installed binary find its bundled libs — see install())
 //   Windows: Visual Studio 2019+, CMake. TBB is pulled via vcpkg if present.
@@ -87,12 +87,11 @@ function preflight() {
     throw new Error('cmake not found on PATH. Install: macOS `brew install cmake`, Linux `apt install cmake`.');
   }
 
-  if (platform() === 'darwin') {
-    // TBB is the trickiest part — verify before kicking off a long build.
-    if (spawnSync('brew', ['list', 'tbb'], { stdio: 'ignore' }).status !== 0) {
-      throw new Error('Intel TBB not installed. Run `brew install tbb` and retry.');
-    }
-  } else if (platform() === 'linux') {
+  // TBB is a Linux-only dependency: it backs libstdc++'s parallel algorithms, and
+  // upstream's CMakeLists asks for it only there. macOS builds with libc++, which
+  // brings its own, so nothing here may require it. A `brew install tbb` nobody
+  // needed failed a release once Homebrew stopped shipping Intel binaries.
+  if (platform() === 'linux') {
     if (spawnSync('pkg-config', ['--exists', 'tbb'], { stdio: 'ignore' }).status !== 0) {
       throw new Error('Intel TBB headers/lib not found via pkg-config. Run `apt install libtbb-dev` or your distro equivalent.');
     }

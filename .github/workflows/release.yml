@@ -619,10 +619,6 @@ jobs:
           # tracking a different patchset.
           key: potree-${{ runner.os }}-${{ matrix.arch }}-pr686-${{ steps.potree-key-unix.outputs.key || steps.potree-key-win.outputs.key }}${{ matrix.macos_deployment_target && format('-macos{0}', matrix.macos_deployment_target) || '' }}
 
-      - name: Install TBB (macOS)
-        if: steps.potree-cache.outputs.cache-hit != 'true' && startsWith(matrix.platform, 'macos') && !inputs.signing_test
-        run: brew install tbb
-
       - name: Build PotreeConverter
         if: steps.potree-cache.outputs.cache-hit != 'true' && !inputs.signing_test
         env:

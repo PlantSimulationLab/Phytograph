@@ -33,7 +33,7 @@ function checkExists(path, desc) {
 }
 
 checkExists(VENV_PY, 'backend venv python (run: cd backend-api && python3 -m venv venv && pip install -r requirements.txt)');
-checkExists(CONVERTER, 'PotreeConverter binary (run: brew install tbb && cd tmp/potree-converter-src && cmake --build build)');
+checkExists(CONVERTER, 'PotreeConverter binary (run: npm run build:potree-converter)');
 
 mkdirSync(join(repoRoot, 'tmp'), { recursive: true });
 
