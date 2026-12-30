@@ -49,7 +49,11 @@ BACKOFF=(30 90)
 
 # Symptoms of the timestamp service being unreachable, rather than a verdict on
 # the artifact. Matched case-insensitively against codesign's stderr.
-TRANSPORT_RE='timestamp service is not available|timestamp service|The network connection was lost|The request timed out|Connection reset|could not be reached|temporarily unavailable'
+#
+# "A timestamp was expected but was not found" is the same outage in other words:
+# codesign asked for a countersignature and none came back. It failed a v0.101.0
+# rehearsal on a runner whose other downloads were timing out too.
+TRANSPORT_RE='timestamp service is not available|timestamp service|timestamp was expected but was not found|The network connection was lost|The request timed out|Connection reset|could not be reached|temporarily unavailable'
 
 attempt=1
 while :; do
