@@ -164,14 +164,48 @@ async function dragAcross(page: LaunchedApp['page'], steps = 6) {
 }
 
 /** The brush's world-space anchor right now, once it has resolved one. */
+type BrushCursor = { ok: boolean; r: number; c: [number, number, number] };
+
+/**
+ * Count the times the canvas really lost the pointer, in `__canvasLeaves`.
+ *
+ * The other Playwright worker shares this display, and on Linux its app opening
+ * or closing a window can take the pointer off this one. The brush then hides
+ * its cursor, correctly, and only a mouse move brings it back. A reading is
+ * taken again after a counted leave, and only then, so a brush that loses its
+ * cursor or its radius with the pointer still on the canvas fails.
+ */
+async function countCanvasLeaves(page: LaunchedApp['page']) {
+  await page.locator('canvas[data-engine]').first().evaluate((el) => {
+    (window as any).__canvasLeaves = 0;
+    el.addEventListener('mouseleave', (e) => {
+      const to = (e as MouseEvent).relatedTarget as Node | null;
+      if (!(to && el.contains(to))) (window as any).__canvasLeaves++;
+    });
+  });
+}
+
+const brushState = (page: LaunchedApp['page']) => page.evaluate(() => ({
+  cursor: (globalThis as any).__labelBrushCursor as BrushCursor | undefined,
+  leaves: (window as any).__canvasLeaves as number,
+}));
+
+/** Park the pointer at x,y and read the brush cursor there, in one evaluate. */
 async function cursorAt(page: LaunchedApp['page'], x: number, y: number) {
+  let { leaves } = await brushState(page);
   await page.mouse.move(x, y);
-  await expect.poll(
-    () => page.evaluate(() => (globalThis as any).__labelBrushCursor?.ok ?? false),
-    { timeout: 10_000, message: `brush found no surface at ${x},${y}` },
-  ).toBe(true);
-  return page.evaluate(() => (globalThis as any).__labelBrushCursor as
-    { ok: boolean; r: number; c: [number, number, number] });
+  let cursor: BrushCursor | undefined;
+  await expect.poll(async () => {
+    const now = await brushState(page);
+    cursor = now.cursor;
+    if (!cursor?.ok && now.leaves > leaves) {
+      leaves = now.leaves;
+      await page.mouse.move(x + 1, y);
+      await page.mouse.move(x, y);
+    }
+    return cursor?.ok ?? false;
+  }, { timeout: 10_000, message: `brush found no surface at ${x},${y}` }).toBe(true);
+  return cursor!;
 }
 
 test('the cursor follows the pointer, and the wheel resizes it in place', async () => {
@@ -200,6 +234,7 @@ test('the cursor follows the pointer, and the wheel resizes it in place', async 
   // Both samples stay in the LEFT half: the label panel floats over the right
   // of the viewport, and a pointer parked on it is off the canvas (the brush
   // correctly reports no anchor there).
+  await countCanvasLeaves(page);
   const left = await cursorAt(page, b.x + b.width * 0.40, cy);
   const right = await cursorAt(page, b.x + b.width * 0.52, cy);
   const moved = Math.hypot(
@@ -212,25 +247,11 @@ test('the cursor follows the pointer, and the wheel resizes it in place', async 
 
   // Now hold the pointer still and scroll. No mouse.move between the readings —
   // that is the whole point.
-  //
-  // The other Playwright worker shares this display, and on Linux its app opening
-  // or closing a window can take the pointer off this one. The brush then hides
-  // its cursor, correctly, and only a mouse move brings it back. So count real
-  // leaves and take the reading again after one. A radius that does not follow
-  // the wheel with the pointer still on the canvas fails, with no second try.
-  await canvas.evaluate((el) => {
-    (window as any).__canvasLeaves = 0;
-    el.addEventListener('mouseleave', (e) => {
-      const to = (e as MouseEvent).relatedTarget as Node | null;
-      if (!(to && el.contains(to))) (window as any).__canvasLeaves++;
-    });
-  });
   const sizeEl = page.getByTestId('label-brush-size');
   for (let attempt = 1; ; attempt++) {
-    await page.evaluate(() => { (window as any).__canvasLeaves = 0; });
-    if (attempt > 1) await cursorAt(page, b.x + b.width * 0.52, cy);
+    const { leaves } = await brushState(page);
+    const before = (await cursorAt(page, b.x + b.width * 0.52, cy)).r;
     const beforePx = Number(await sizeEl.getAttribute('data-brush-px'));
-    const before = await page.evaluate(() => (globalThis as any).__labelBrushCursor?.r ?? 0);
     for (let i = 0; i < 6; i++) await page.mouse.wheel(0, -100);
     await expect.poll(async () => Number(await sizeEl.getAttribute('data-brush-px')),
       { timeout: 10_000 }).toBeGreaterThan(beforePx);
@@ -238,11 +259,9 @@ test('the cursor follows the pointer, and the wheel resizes it in place', async 
     // track the pixel size it was told about.
     let outcome = '';
     await expect.poll(async () => {
-      const { r, leaves } = await page.evaluate(() => ({
-        r: (globalThis as any).__labelBrushCursor?.r ?? 0,
-        leaves: (window as any).__canvasLeaves as number,
-      }));
-      outcome = before > 0 && r > before * 1.2 ? 'followed' : leaves > 0 ? 'pointer taken' : '';
+      const now = await brushState(page);
+      outcome = (now.cursor?.r ?? 0) > before * 1.2 ? 'followed'
+        : now.leaves > leaves ? 'pointer taken' : '';
       return outcome;
     }, { timeout: 10_000, message: 'the drawn radius never followed the wheel' }).not.toBe('');
     if (outcome === 'followed') break;
